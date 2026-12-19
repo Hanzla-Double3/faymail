@@ -140,6 +140,28 @@ impl Grant {
     }
 }
 
+/// For the process supervisor. Confirms that the database answers.
+async fn healthz(State(app): State<App>) -> Reply {
+    sqlx::query("SELECT 1").execute(&app.pool).await?;
+    Ok(Json(json!({"status":"ok"})))
+}
+
+fn port() -> anyhow::Result<u16> {
+    Ok(env::var("FAY_API_PORT")
+        .unwrap_or_else(|_| "8080".into())
+        .parse()?)
+}
+
+pub async fn health_check() -> anyhow::Result<()> {
+    let url = format!("http://127.0.0.1:{}/healthz", port()?);
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(std::time::Duration::from_secs(5))
+        .build()?;
+    client.get(url).send().await?.error_for_status()?;
+    Ok(())
+}
+
 async fn me(g: Grant) -> Reply {
     let result = json!({"tenant_id":g.tenant,"key_id":g.key,"mailbox_id":g.mailbox,"scope":g.scope,"push_register":g.push});
     g.finish(result).await
@@ -181,6 +203,7 @@ pub async fn run() -> anyhow::Result<()> {
         sns: Arc::new(callbacks::Sns::new()?),
     };
     let router = Router::new()
+        .route("/healthz", get(healthz))
         .route("/v1/me", get(me))
         .route(
             "/v1/session",
@@ -249,12 +272,50 @@ pub async fn run() -> anyhow::Result<()> {
             },
         ))
         .with_state(state)
-        .merge(crate::web::router());
-    let port: u16 = env::var("FAY_API_PORT")
-        .unwrap_or_else(|_| "8080".into())
-        .parse()?;
-    let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;
+        .merge(crate::web::router())
+        .layer(axum::middleware::from_fn_with_state(
+            crate::limit::Limit::configured()?,
+            crate::limit::enforce,
+        ));
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", port()?)).await?;
     println!("FayMail listening on {}", listener.local_addr()?);
-    axum::serve(listener, router).await?;
+    axum::serve(listener, router)
+        .with_graceful_shutdown(crate::stopped())
+        .await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn openapi_lists_every_route() {
+        use std::collections::BTreeSet;
+        const METHODS: [&str; 4] = ["get", "post", "put", "delete"];
+        let source = include_str!("api.rs");
+        let source = &source[..source.find("#[cfg(test)]").unwrap()];
+        let mut served = BTreeSet::new();
+        for route in source.split(".route(").skip(1) {
+            let path = route.split('"').nth(1).unwrap();
+            for method in METHODS {
+                let used = route
+                    .match_indices(&format!("{method}("))
+                    .any(|(i, _)| !route[..i].ends_with(|c: char| c.is_alphanumeric() || c == '_'));
+                if used {
+                    served.insert((path, method));
+                }
+            }
+        }
+        let (mut path, mut documented) = ("", BTreeSet::new());
+        for line in include_str!("../openapi.yaml").lines() {
+            if let Some(name) = line.strip_prefix("  /") {
+                path = &line[2..name.len() + 2];
+            } else if let Some(method) = line.strip_prefix("    ").and_then(|l| l.strip_suffix(':'))
+                && METHODS.contains(&method)
+            {
+                documented.insert((path, method));
+            }
+        }
+        assert!(served.len() > 30);
+        assert_eq!(served, documented);
+    }
 }

@@ -87,6 +87,16 @@ def checks():
             assert not (inbox / "bad@two.test").exists()
             print("PASS queue recovery after container replacement, mixed RCPT and dot transparency")
 
+            # A burst beyond the session limit waits. It is not turned away.
+            clients = [socket.socket(socket.AF_UNIX) for _ in range(12)]
+            for client in clients:
+                client.settimeout(5)
+                client.connect(".local/sockets/inbox.sock")
+            for client in clients:
+                assert client.recv(100).startswith(b"220 ")
+                client.close()
+            print("PASS deliveries beyond the session limit wait for a free slot")
+
             marker = Path(f".local/inbox-{BOB}.defer")
             marker.touch()
             send("inbound", EXTERNAL, [(ALICE, 250), (BOB, 250)], "partial")

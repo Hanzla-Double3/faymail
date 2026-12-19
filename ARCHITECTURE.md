@@ -1,6 +1,6 @@
 # FayMail architecture and delivery plan
 
-**Phases 1–5 complete locally · Phase 6 next**
+**Phases 1–6 complete locally · Live checks open**
 
 [Phase history and test evidence](PHASES.md) · [Setup and API examples](SETUP.md) · [Agent guide](agent.md)
 
@@ -30,12 +30,13 @@ PostgreSQL notification jobs → faymail notify-worker → webhook endpoints and
 
 The supplied [Maddy configuration](config/maddy.conf) runs stock [Maddy](https://github.com/foxcpp/maddy) 0.9.8 with container networking disabled. The Rust binary runs separate API, receiver, send worker and notification worker processes. All use the same PostgreSQL database and storage settings. The API binds to loopback on port 8080 by default. The separate `serve` command runs the original capture lab and mock relays. It shares the inbox socket with `receive`, so run only one at a time.
 
-### Planned production paths
+### Production paths
 
-- Publish inbound SMTP on port 25 and serve the API over HTTPS. Keep LMTP and relay submission private.
+The [deployment guide](docs/deployment.md) runs everything on one server. Caddy serves HTTPS, a second Maddy configuration accepts SMTP on port 25, and LMTP and relay submission stay private. These checks remain:
+
 - Verify Phase 4 sending and callbacks with controlled Resend and SES accounts. Expose the callback routes over HTTPS.
 - Verify Web Push with real browsers. Browsers offer push only on HTTPS or localhost.
-- Phase 6 covers release packaging, operations and production safeguards.
+- Run the deployment on a public server with a real certificate and MX record.
 
 ### What changes from the reference architecture
 
@@ -199,8 +200,10 @@ Configure provider DKIM, SPF, DMARC and return-path DNS for each domain.
 
 - **Local database** — The dedicated Compose file starts PostgreSQL with a named volume, health check and loopback-only port.
 - **External database** — set `DATABASE_URL` in `.env` and omit Compose. Supply a separate migration owner URL to operator commands. Require verified TLS for remote connections. Run the same migrations in either mode.
-- Before public deployment, configure MX, STARTTLS, SPF, DKIM, DMARC, rate limits and connection limits. Publish only HTTPS and inbound SMTP. Keep LMTP, relay submission, database and worker interfaces private. Persist the Maddy queue separately. Document certificate renewal, DNS checks and port requirements.
-- Track queue age, retry counts, ingestion errors, notification failures, provider rejections and per-tenant storage usage. Set alert thresholds and test database restore, queue recovery and key rotation. Back up PostgreSQL, the raw store and the encryption key. Coordinate retention across snapshots and verify restore with checksums.
+- **Server** — `./deploy` builds one image and runs each process with only the credentials it needs. FayMail containers share the host network so that the API and database stay on loopback. Maddy reads the certificate that Caddy obtains. A `maintain` process holds the owner login for recipient exports and retention.
+- **Shutdown** — On SIGTERM the API finishes open requests, and workers finish the job they hold. A send worker gets eight minutes, because stopping after DATA would leave an unknown outcome.
+- **Restore** — A backup holds the database and local raw mail, but not the master key. A restore verifies checksums, marks unfinished sends unknown and moves mailbox cursors forward by a million.
+- Track queue age, retry counts, ingestion errors, notification failures, provider rejections and per-tenant storage usage. Set alert thresholds. FayMail exposes these numbers through `GET /v1/admin` and logs, but sends no alerts. The master key cannot be rotated yet.
 
 ### Storage quotas
 
@@ -221,9 +224,12 @@ The receiver holds over-quota copies and deliveries to disabled addresses separa
 | 3 · Complete · Receive and sync | MIME storage, atomic quota accounting, attachment downloads and cursor API | Tenant and mailbox limits under concurrent commits, empty pages, Bcc, malformed MIME and lost LMTP acknowledgements pass |
 | 4 · Complete locally · Send API | Durable jobs and both relay configurations | Duplicate requests, throttling, ambiguous replies and callbacks pass against a fake provider. Controlled live accounts are still to be tested |
 | 5 · Complete locally · Notifications and UI | Push, webhook, mailbox settings, key management, inbox and delivery history | Offline clients catch up. Invalid signatures, unsafe URLs, expired subscriptions and replay are covered. Real browser push services are still to be tested |
-| 6 · Next · Open-source release | Deployment guide, CI, backups, abuse controls and license | Fresh installations pass both database paths. Restore drill and tenant isolation tests pass |
+| 6 · Complete locally · Open-source release | Deployment guide, CI, backups, abuse controls and license | Fresh installations pass both database paths. Restore drill and tenant isolation tests pass |
 
-## 9. Decisions still open
+## 9. Owner decisions
 
-- License selection is deferred to the owner. Do not publish a release until the license is chosen.
-- Choose default quota values, the daily recipient limit (currently 1,000 per tenant), recovery capacity and retention for mail, finished sends and notification jobs before production. Both tenant and mailbox limits must be configurable.
+- FayMail uses the MIT License.
+- Finished sends, with their idempotency keys, and finished notification jobs are deleted after 90 days. `FAY_RETENTION_DAYS` changes this. Unknown sends are never deleted.
+- Received mail stays until a future feature removes it.
+
+Defaults are 1,000 recipients per tenant and day, 64 MiB of recovery space per tenant and 600 requests per client address and minute. The operator chooses each tenant's storage limit.

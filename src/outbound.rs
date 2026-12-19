@@ -8,7 +8,7 @@ use anyhow::{Result, bail, ensure};
 use mail_builder::MessageBuilder;
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
-use std::{env, time::Duration};
+use std::{env, sync::atomic::Ordering, time::Duration};
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     net::UnixStream,
@@ -353,7 +353,7 @@ pub async fn run() -> Result<()> {
             retry_seconds,
         };
         tasks.spawn(async move {
-            loop {
+            while !crate::STOPPING.load(Ordering::Relaxed) {
                 match worker.step().await {
                     Ok(true) => continue,
                     Ok(false) => sleep(Duration::from_secs(1)).await,
@@ -375,11 +375,7 @@ pub async fn run() -> Result<()> {
         });
     }
     println!("Send worker ready");
-    // The loops never return. A panic in one of them stops the process.
-    if let Some(Err(e)) = tasks.join_next().await {
-        return Err(e.into());
-    }
-    Ok(())
+    crate::drain(tasks).await
 }
 
 #[cfg(test)]

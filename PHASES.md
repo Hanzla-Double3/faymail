@@ -1,6 +1,6 @@
 # FayMail phase history
 
-**Last verified 20 December 2026.** Phases 1–5 passed local integration tests. The next milestone is Phase 6. No live SMTP provider, browser push service, public MX server or production bucket was used.
+**Last verified 20 December 2026.** Phases 1–6 passed local integration tests. No live SMTP provider, browser push service, public MX server or production bucket was used.
 
 ## Phase 1 · Mail transport · Complete
 
@@ -46,7 +46,7 @@
 - `Resend-Idempotency-Key` prevents a duplicate after a manual retry.
 - SES returns the `faymail` message tag through a configuration set, and SNS confirms the subscription.
 
-**Operational limits** — CC, Reply-To, custom headers and attachments are not supported yet. One refused recipient fails the whole message. Finished sends and their idempotency keys are kept indefinitely. After changing relay settings, an operator must run `./relay apply`.
+**Operational limits** — CC, Reply-To, custom headers and attachments are not supported yet. One refused recipient fails the whole message. Phase 6 added retention for finished sends. After changing relay settings, an operator must run `./relay apply`.
 
 ## Phase 5 · Notifications and dashboard · Complete locally
 
@@ -64,12 +64,25 @@
 - The dashboard in Firefox and Safari, or behind a public HTTPS proxy.
 - Screen reader use. The pages use labelled native controls, but nobody has tested them with one.
 
-**Operational limits** — Receivers can get an event more than once and must deduplicate by `event_id`. Finished jobs are kept indefinitely. Changing the master key invalidates every push subscription. Compose in the dashboard sends plain text without attachments.
+**Operational limits** — Receivers can get an event more than once and must deduplicate by `event_id`. Phase 6 added retention for finished jobs. Changing the master key invalidates every push subscription. Compose in the dashboard sends plain text without attachments.
 
-## Remaining roadmap
+## Phase 6 · Open-source release · Complete locally
 
-| Phase | Status | Scope |
-|---|---|---|
-| 6 · Open-source release | Next | Deployment hardening, CI, backups and restore testing, abuse controls, release documentation and owner-selected license |
+- Added a one-server deployment with HTTPS through Caddy, inbound SMTP with STARTTLS, read-only containers and separate credentials per process.
+- Added backup and restore. A restore checks every message, marks unfinished sends unknown and prevents reused message numbers.
+- Added a request limit per client address, SMTP limits and sender checks.
+- Added 90-day retention for finished sends and notification jobs, an integrity check, a health check and clean shutdown.
+- Added CI, an OpenAPI file that is tested against the routes, example clients, a security policy, a contribution guide and the MIT License.
+
+**Evidence** — [Deployment suite](tests/deploy.py). It installs from a clean checkout with a local PostgreSQL 17 and an external PostgreSQL 16. It covers verified HTTPS and STARTTLS, unknown recipients, relay attempts, unusable senders, least privilege, a full restore, damaged backups and messages, retention, tenant isolation and the request limit.
+
+**Findings** — Maddy only quarantines a sender domain without an MX record by default. FayMail has no junk folder, so the production configuration rejects it. `pg_restore` 17 cannot restore into PostgreSQL 16, so `deploy` uses tools that match the server. Maddy delivers up to 16 messages at once while the receiver accepted 8 and closed the rest, which delayed bursts by a minute. Extra deliveries now wait for a free slot.
+
+**Not yet verified live**
+
+- A public server with a Let's Encrypt certificate, certificate renewal and mail from real senders.
+- Load beyond the test suites.
+
+**Operational limits** — There is no spam filter, junk folder or virus scanner. The master key cannot be rotated. Received mail cannot be deleted through the API.
 
 See the [architecture](ARCHITECTURE.md) for release gates and the [setup guide](SETUP.md#9-repeatable-checks) for verification commands.

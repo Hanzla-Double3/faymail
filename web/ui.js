@@ -69,6 +69,7 @@ const ERRORS = {
   notification_not_replayable: "Only notifications that gave up or were cancelled can be replayed.",
   outcome_already_known: "This message already has a final outcome.",
   push_not_configured: "Push is not set up on this server. An operator needs to set FAY_VAPID_SUBJECT.",
+  rate_limited: "Too many requests from this network. Wait a minute and try again.",
   recipient_suppressed: "A recipient is blocked because of an earlier bounce, complaint or admin decision.",
   relay_not_configured: "This tenant has no sending provider yet. An admin can add one under Sending.",
   subscription_limit: "This mailbox already notifies 20 devices. Remove one first.",
@@ -222,9 +223,10 @@ export const status = (code) => badge(...(STATUS[code] ?? [code, ""]));
 
 const REASONS = {
   provider_deferred: "The provider asked to try later", provider_rejected: "The provider refused the message",
-  relay_unavailable: "The relay could not be reached", relay_not_deployed: "Waiting for an operator to run ./relay apply",
+  relay_unavailable: "The relay could not be reached", relay_not_deployed: "Waiting for an operator to activate the provider settings",
   relay_not_configured: "No sending provider is configured", relay_authentication_failed: "The provider refused the saved credentials",
   relay_changed: "Provider settings changed during sending", worker_interrupted: "The worker stopped and will try again",
+  restored_from_backup: "The server was restored from a backup, so this message may have been sent already",
   response_lost: "The provider's answer was lost", mailbox_disabled: "The mailbox is disabled",
   recipient_suppressed: "A recipient is blocked", resolved_by_admin: "Marked as failed by an admin",
   destination_unavailable: "The endpoint had a temporary error", destination_rejected: "The endpoint refused the event",

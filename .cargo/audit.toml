@@ -1,0 +1,4 @@
+# Both are only lockfile entries for SQLx database drivers that FayMail does not
+# enable. "cargo tree -i rsa" and "cargo tree -i libsqlite3-sys" print nothing.
+[advisories]
+ignore = ["RUSTSEC-2023-0071", "RUSTSEC-2026-0459"]

@@ -20,6 +20,16 @@ use std::{
 use tempfile::NamedTempFile;
 
 const MAX: usize = 14 * 1024 * 1024;
+/// Each session can hold one whole message in memory.
+const MAX_SESSIONS: usize = 8;
+
+/// Frees its place when the session ends, even after a panic.
+struct Slot(Arc<AtomicUsize>);
+impl Drop for Slot {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
+}
 
 pub fn serve() -> Result<()> {
     listen(None)
@@ -49,19 +59,24 @@ pub fn listen(receiver: Option<Arc<Receiver>>) -> Result<()> {
             let receiver = receiver.clone();
             scope.spawn(move || {
                 let count = Arc::new(AtomicUsize::new(0));
-                for stream in listener.incoming() {
-                    let Ok(stream) = stream else { continue };
-                    if count.load(Ordering::Relaxed) >= 8 {
-                        continue;
+                loop {
+                    // Further connections wait in the socket backlog. Closing them
+                    // would make Maddy hold their mail until its next retry.
+                    while count.load(Ordering::Relaxed) >= MAX_SESSIONS {
+                        thread::sleep(Duration::from_millis(5));
                     }
-                    let count = count.clone();
-                    count.fetch_add(1, Ordering::Relaxed);
+                    let Ok((stream, _)) = listener.accept() else {
+                        thread::sleep(Duration::from_millis(100));
+                        continue;
+                    };
+                    let slot = Slot(count.clone());
+                    slot.0.fetch_add(1, Ordering::Relaxed);
                     let receiver = receiver.clone();
                     thread::spawn(move || {
+                        let _slot = slot;
                         if let Err(err) = session(name, stream, receiver.as_deref()) {
                             eprintln!("{name}: {err}")
                         }
-                        count.fetch_sub(1, Ordering::Relaxed);
                     });
                 }
             });

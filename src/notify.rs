@@ -15,7 +15,7 @@ use sha2::Sha256;
 use sqlx::PgPool;
 use std::{
     env,
-    sync::Arc,
+    sync::{Arc, atomic::Ordering},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use tokio::time::sleep;
@@ -257,7 +257,7 @@ pub async fn run() -> Result<()> {
     for _ in 0..WORKERS {
         let worker = worker.clone();
         tasks.spawn(async move {
-            loop {
+            while !crate::STOPPING.load(Ordering::Relaxed) {
                 match worker.step().await {
                     Ok(true) => continue,
                     Ok(false) => sleep(Duration::from_secs(1)).await,
@@ -270,10 +270,7 @@ pub async fn run() -> Result<()> {
         });
     }
     println!("Notification worker ready");
-    if let Some(result) = tasks.join_next().await {
-        result?;
-    }
-    Ok(())
+    crate::drain(tasks).await
 }
 
 #[cfg(test)]

@@ -211,7 +211,7 @@ const EXPLAIN = {
   submitting: "Being handed to the provider now.",
   accepted: "The provider accepted this message. Delivery is confirmed separately for each recipient.",
   failed: "This message was not sent and will not be tried again.",
-  unknown: "The message went out, but the provider's answer was lost. It may have arrived, so FayMail will not send it again by itself. An admin can check the provider and settle it.",
+  unknown: "FayMail cannot tell whether this message was sent. It may have arrived, so it will not be sent again automatically. An admin can check the provider and settle it.",
 };
 
 async function sent(box, [open]) {
@@ -242,7 +242,7 @@ async function sent(box, [open]) {
     body.replaceChildren(
       h("div", { class: "notice space-y-1 " + ({ unknown: "notice-warn", failed: "notice-bad" }[job.status] ?? "") },
         h("h2", {}, statusName(job.status)), h("p", {}, EXPLAIN[job.status]),
-        job.error && job.error !== "response_lost" && h("p", { class: "font-medium" }, reason(job.error), job.smtp_code && ` (SMTP ${job.smtp_code})`)),
+        job.error && h("p", { class: "font-medium" }, reason(job.error), job.smtp_code && ` (SMTP ${job.smtp_code})`)),
       table(["Recipient", "Delivery", "Updated"], job.recipients.map((r) => [h("span", { class: "break-all" }, r.address),
         r.delivery ? status(r.delivery) : h("span", { class: "text-muted" }, "No report yet"), r.updated_at ? when(r.updated_at) : "–"])),
       h("p", { class: "hint" }, "Created ", when(job.created_at, true), ` · ${job.attempts} ${job.attempts === 1 ? "attempt" : "attempts"}`,

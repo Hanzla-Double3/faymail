@@ -7,7 +7,7 @@ use hkdf::Hkdf;
 use p256::{
     PublicKey, SecretKey,
     ecdsa::{Signature, SigningKey, signature::Signer},
-    elliptic_curve::sec1::ToEncodedPoint,
+    elliptic_curve::{Generate, sec1::ToSec1Point},
 };
 use serde_json::json;
 use sha2::Sha256;
@@ -17,7 +17,7 @@ use std::{
 };
 
 fn point(key: &PublicKey) -> Vec<u8> {
-    key.to_encoded_point(false).as_bytes().to_vec()
+    key.to_sec1_point(false).as_bytes().to_vec()
 }
 
 pub fn valid_key(bytes: &[u8]) -> bool {
@@ -76,7 +76,7 @@ impl Vapid {
 }
 
 pub fn encrypt(p256dh: &[u8], auth: &[u8], message: &[u8]) -> Result<Vec<u8>> {
-    let key = SecretKey::random(&mut rand::rngs::OsRng);
+    let key = SecretKey::generate();
     seal(&key, &rand::random(), p256dh, auth, message)
 }
 

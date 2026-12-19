@@ -1,0 +1,566 @@
+openapi: 3.1.0
+info:
+  title: FayMail API
+  version: 0.1.0
+  license: {name: MIT, identifier: MIT}
+  description: |
+    Send and receive mail with keys that belong to one mailbox. The server takes
+    the tenant, mailbox and From address from the key, never from the request.
+
+    IDs of received messages are decimal strings that increase within a mailbox.
+    Request bodies reject unknown fields.
+servers:
+  - url: https://{host}
+    variables: {host: {default: mail.example.org}}
+security: [{key: []}]
+tags:
+  - {name: mail, description: "Receive mail. Needs a mail:read key."}
+  - {name: send, description: "Send mail. Needs a mail:send key."}
+  - {name: push, description: "Browser push. Needs a mail:read key with push_register."}
+  - {name: keys, description: Check a key or use it in a browser session.}
+  - {name: admin, description: Tenant settings. Needs an admin key.}
+  - {name: callbacks, description: Signed provider events.}
+  - {name: health}
+
+paths:
+  /healthz:
+    get:
+      tags: [health]
+      summary: Check the API and its database
+      security: []
+      responses:
+        "200": {$ref: "#/components/responses/Done"}
+        "500": {$ref: "#/components/responses/Error"}
+  /v1/me:
+    get:
+      tags: [keys]
+      summary: Describe the key in use
+      responses: &read
+        "200": {$ref: "#/components/responses/Done"}
+        default: {$ref: "#/components/responses/Error"}
+  /v1/mailboxes/{id}/access:
+    parameters: &uuid [{$ref: "#/components/parameters/Uuid"}]
+    post:
+      tags: [keys]
+      summary: Check that a key may act on a mailbox
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [scope]
+              properties:
+                scope: {enum: ["mail:send", "mail:read", "push:register"]}
+      responses: *read
+  /v1/session:
+    post:
+      tags: [keys]
+      summary: Exchange a key for a 12-hour HttpOnly cookie
+      responses: *read
+    get:
+      tags: [keys]
+      summary: List the keys this browser is signed in with
+      security: [{session: []}]
+      responses: *read
+    delete:
+      tags: [keys]
+      summary: End the session named in X-FayMail-Key
+      security: [{session: []}]
+      responses: *read
+
+  /v1/mail:
+    get:
+      tags: [mail]
+      summary: List messages, newest first
+      parameters:
+        - {name: before, in: query, description: Return messages older than this ID., schema: {type: string, pattern: "^[0-9]+$"}}
+      responses:
+        "200":
+          description: Up to 50 messages
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [emails, has_more]
+                properties:
+                  emails: {type: array, items: {$ref: "#/components/schemas/Summary"}}
+                  has_more: {type: boolean}
+        default: {$ref: "#/components/responses/Error"}
+  /v1/mail/sync:
+    post:
+      tags: [mail]
+      summary: Fetch messages after a cursor, oldest first
+      description: |
+        Start with "0". Store the page, then save next_last_email_id and repeat
+        while has_more is true. An empty page returns the cursor you sent.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [last_email_id]
+              properties:
+                last_email_id: {type: string, pattern: "^[0-9]+$", examples: ["0"]}
+                limit: {type: integer, minimum: 1, default: 50, description: Values above 100 mean 100.}
+      responses:
+        "200":
+          description: One page
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [emails, next_last_email_id, has_more]
+                properties:
+                  emails: {type: array, items: {$ref: "#/components/schemas/Summary"}}
+                  next_last_email_id: {type: string}
+                  has_more: {type: boolean}
+        default: {$ref: "#/components/responses/Error"}
+  /v1/mail/{id}:
+    parameters: &email [{$ref: "#/components/parameters/Email"}]
+    get:
+      tags: [mail]
+      summary: Read one message
+      responses:
+        "200":
+          description: The parsed message
+          content: {application/json: {schema: {$ref: "#/components/schemas/Email"}}}
+        default: {$ref: "#/components/responses/Error"}
+  /v1/mail/{id}/raw:
+    parameters: *email
+    get:
+      tags: [mail]
+      summary: Download the original message
+      responses: &file
+        "200":
+          description: The file
+          content: {application/octet-stream: {}}
+        default: {$ref: "#/components/responses/Error"}
+  /v1/mail/{id}/attachments/{part}:
+    parameters:
+      - {$ref: "#/components/parameters/Email"}
+      - {name: part, in: path, required: true, schema: {type: integer, minimum: 0}}
+    get:
+      tags: [mail]
+      summary: Download one decoded attachment
+      responses: *file
+
+  /v1/send:
+    post:
+      tags: [send]
+      summary: Queue a message
+      description: Repeating a request with the same Idempotency-Key and content returns the existing job.
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema: {type: string, minLength: 1, maxLength: 255}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [to, subject]
+              anyOf: [{required: [text]}, {required: [html]}]
+              properties:
+                to:
+                  description: Every recipient sees the others.
+                  type: array
+                  minItems: 1
+                  maxItems: 50
+                  uniqueItems: true
+                  items: {type: string, format: email}
+                subject: {type: string, minLength: 1, maxLength: 998}
+                text: {type: [string, "null"]}
+                html: {type: [string, "null"], description: text and html may total 1 MiB.}
+      responses:
+        "202":
+          description: Queued, or the existing job
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, status]
+                properties:
+                  id: {type: string, format: uuid}
+                  status: {$ref: "#/components/schemas/SendStatus"}
+        default: {$ref: "#/components/responses/Error"}
+    get:
+      tags: [send]
+      summary: List this mailbox's sends, newest first
+      parameters: &before
+        - {name: before, in: query, description: Return entries older than this one., schema: {type: string, format: uuid}}
+      responses: *read
+  /v1/send/{id}:
+    parameters: *uuid
+    get:
+      tags: [send]
+      summary: Follow a send and its delivery per recipient
+      responses:
+        "200":
+          description: The current state
+          content: {application/json: {schema: {$ref: "#/components/schemas/Send"}}}
+        default: {$ref: "#/components/responses/Error"}
+
+  /v1/push/key:
+    get:
+      tags: [push]
+      summary: Get the public VAPID key
+      responses: *read
+  /v1/push/subscriptions:
+    post:
+      tags: [push]
+      summary: Register this browser
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              description: The result of PushSubscription.toJSON().
+              type: object
+              additionalProperties: false
+              required: [endpoint, keys]
+              properties:
+                endpoint: {type: string, format: uri}
+                expirationTime: {type: [number, "null"]}
+                keys:
+                  type: object
+                  required: [p256dh, auth]
+                  properties: {p256dh: {type: string}, auth: {type: string}}
+      responses: *read
+  /v1/push/subscriptions/{id}:
+    parameters: *uuid
+    delete:
+      tags: [push]
+      summary: Remove a subscription made with this key
+      responses: *read
+
+  /v1/admin:
+    get:
+      tags: [admin]
+      summary: Get all tenant settings, usage and recent activity
+      responses: *read
+  /v1/admin/quota:
+    put:
+      tags: [admin]
+      summary: Set the tenant's storage limit
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [quota_bytes]
+              properties: {quota_bytes: {type: integer, minimum: 1}}
+      responses: *read
+  /v1/admin/domains:
+    post:
+      tags: [admin]
+      summary: Claim a domain and get its TXT record
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [domain]
+              properties: {domain: {type: string, examples: [example.org]}}
+      responses: *read
+  /v1/admin/domains/{domain}/verify:
+    parameters:
+      - {name: domain, in: path, required: true, schema: {type: string}}
+    post:
+      tags: [admin]
+      summary: Check the TXT record
+      responses: *read
+  /v1/admin/mailboxes:
+    post:
+      tags: [admin]
+      summary: Create a mailbox on a verified domain
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [address]
+              properties:
+                address: {type: string, format: email}
+                quota_bytes: {type: [integer, "null"], minimum: 1}
+      responses: *read
+  /v1/admin/mailboxes/{id}:
+    parameters: *uuid
+    put:
+      tags: [admin]
+      summary: Replace a mailbox's settings
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [active]
+              properties:
+                active: {type: boolean}
+                quota_bytes: {type: [integer, "null"], minimum: 1, description: Null removes the mailbox limit.}
+      responses: *read
+  /v1/admin/mailboxes/{id}/recover:
+    parameters: *uuid
+    post:
+      tags: [admin]
+      summary: Release up to 100 held messages
+      description: Repeat until remaining is zero.
+      responses: *read
+  /v1/admin/mailboxes/{id}/notifications:
+    parameters: *uuid
+    put:
+      tags: [admin]
+      summary: Choose how new mail is announced
+      description: signing_secret is returned only when it is new.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [mode]
+              properties:
+                mode: {enum: ["off", push, webhook]}
+                url: {type: string, format: uri, description: "Required for webhook. Public HTTPS on port 443."}
+                rotate_secret: {type: boolean}
+      responses: *read
+  /v1/admin/notifications:
+    get:
+      tags: [admin]
+      summary: List notification jobs, newest first
+      parameters:
+        - {name: before, in: query, schema: {type: string, format: uuid}}
+        - {name: status, in: query, schema: {enum: [queued, sending, delivered, exhausted, cancelled]}}
+      responses: *read
+  /v1/admin/notifications/{id}/replay:
+    parameters: *uuid
+    post:
+      tags: [admin]
+      summary: Queue an exhausted or cancelled job again
+      responses: *read
+  /v1/admin/keys:
+    post:
+      tags: [admin]
+      summary: Issue a mailbox key
+      description: The token is returned once.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [mailbox_id, scope]
+              properties:
+                mailbox_id: {type: string, format: uuid}
+                scope: {enum: ["mail:read", "mail:send"]}
+                push_register: {type: boolean, default: false, description: Only for mail:read.}
+                expires_in_seconds: {type: [integer, "null"], minimum: 1}
+      responses: *read
+  /v1/admin/keys/{id}:
+    parameters: *uuid
+    delete:
+      tags: [admin]
+      summary: Revoke a key and end its sessions
+      responses: *read
+  /v1/admin/relay:
+    put:
+      tags: [admin]
+      summary: Save the provider used for sending
+      description: An operator activates changes with ./deploy relay.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [provider, password]
+              properties:
+                provider: {enum: [resend, ses]}
+                region: {type: string, description: SES only.}
+                username: {type: string, description: SES only.}
+                password: {type: string, writeOnly: true}
+      responses: *read
+  /v1/admin/sending:
+    put:
+      tags: [admin]
+      summary: Set the daily recipient limit
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [daily_recipients]
+              properties: {daily_recipients: {type: integer, minimum: 0, description: Zero blocks new sends.}}
+      responses: *read
+  /v1/admin/callbacks:
+    put:
+      tags: [admin]
+      summary: Save a Resend signing secret or an SNS topic
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [provider]
+              properties:
+                provider: {enum: [resend, ses]}
+                signing_secret: {type: string, writeOnly: true, description: Resend only.}
+                topic_arn: {type: string, description: SES only.}
+      responses: *read
+  /v1/admin/suppressions:
+    post:
+      tags: [admin]
+      summary: Block a recipient
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [address]
+              properties: {address: {type: string, format: email}}
+      responses: *read
+  /v1/admin/suppressions/{address}:
+    parameters:
+      - {name: address, in: path, required: true, schema: {type: string}}
+    delete:
+      tags: [admin]
+      summary: Allow a recipient again
+      responses: *read
+  /v1/admin/sends/{id}/resolve:
+    parameters: *uuid
+    post:
+      tags: [admin]
+      summary: Settle a send with an unknown outcome
+      description: Check the provider's log first. A retry can deliver a second copy.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [action]
+              properties: {action: {enum: [retry, accepted, failed]}}
+      responses: *read
+
+  /v1/callbacks/resend/{tenant}:
+    parameters: &tenant
+      - {name: tenant, in: path, required: true, schema: {type: string, format: uuid}}
+    post:
+      tags: [callbacks]
+      summary: Receive a signed Resend webhook
+      security: []
+      responses: *read
+  /v1/callbacks/ses/{tenant}:
+    parameters: *tenant
+    post:
+      tags: [callbacks]
+      summary: Receive a signed SNS message about SES
+      security: []
+      responses: *read
+
+components:
+  securitySchemes:
+    key: {type: http, scheme: bearer}
+    session:
+      type: apiKey
+      in: header
+      name: X-FayMail-Key
+      description: Key ID that selects one of the browser's session cookies.
+  parameters:
+    Uuid: {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+    Email: {name: id, in: path, required: true, schema: {type: string, pattern: "^[0-9]+$"}}
+  responses:
+    Done:
+      description: Success
+      content: {application/json: {schema: {type: object}}}
+    Error:
+      description: |
+        400 invalid request, 401 invalid key, 403 wrong scope, 404 not found or
+        not yours, 409 conflict, 422 suppressed recipient, 429 limit reached, 503
+        a dependency is down.
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [error]
+            properties: {error: {type: string, examples: [invalid_key]}}
+  schemas:
+    Summary:
+      type: object
+      required: [id, from, subject, received_at, has_attachments, size_bytes, parse_warning]
+      properties:
+        id: {type: string}
+        from: {type: [string, "null"], description: The From header. Senders can forge it.}
+        subject: {type: [string, "null"]}
+        received_at: {type: string, format: date-time}
+        has_attachments: {type: boolean}
+        size_bytes: {type: integer}
+        parse_warning: {type: boolean, description: The message is damaged.}
+    Email:
+      type: object
+      properties:
+        id: {type: string}
+        envelope_from: {type: string}
+        from: {type: [string, "null"]}
+        subject: {type: [string, "null"]}
+        message_id: {type: [string, "null"]}
+        received_at: {type: string, format: date-time}
+        size_bytes: {type: integer}
+        parse_warning: {type: boolean}
+        text: {type: [string, "null"]}
+        html: {type: [string, "null"], description: Sanitized. Show it in a sandbox anyway.}
+        attachments:
+          type: array
+          items:
+            type: object
+            properties:
+              part: {type: integer}
+              name: {type: [string, "null"], description: Chosen by the sender.}
+              content_type: {type: [string, "null"]}
+              size_bytes: {type: integer}
+    SendStatus:
+      enum: [queued, submitting, accepted, failed, unknown]
+      description: unknown means the provider's answer was lost. It is never retried automatically.
+    Send:
+      type: object
+      properties:
+        id: {type: string, format: uuid}
+        status: {$ref: "#/components/schemas/SendStatus"}
+        error: {type: [string, "null"]}
+        smtp_code: {type: [integer, "null"]}
+        attempts: {type: integer}
+        created_at: {type: string, format: date-time}
+        updated_at: {type: string, format: date-time}
+        next_attempt_at: {type: [string, "null"], format: date-time}
+        recipients:
+          type: array
+          items:
+            type: object
+            properties:
+              address: {type: string}
+              delivery: {enum: [sent, delivered, delayed, bounced, complained, failed, null]}
+              updated_at: {type: [string, "null"], format: date-time}

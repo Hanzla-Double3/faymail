@@ -1,62 +1,90 @@
 # FayMail
 
-FayMail sends and receives mail through Maddy. Its HTTP API offers mailbox-scoped sending, sync, message details, raw MIME and attachment downloads. A built-in dashboard covers setup, keys, the inbox and sending. PostgreSQL stores tenant data, usage and message metadata. Raw mail uses local disk by default or a private S3-compatible bucket.
+**A self-hosted mail API for many tenants, with a built-in dashboard.** Apps send and receive mail over HTTP with keys that open exactly one mailbox. [Maddy](https://github.com/foxcpp/maddy) speaks SMTP, PostgreSQL keeps the records, and your own Resend or Amazon SES account delivers outgoing mail.
 
-[Set up FayMail](SETUP.md) · [Receive and sync](SETUP.md#5-receive-and-sync) · [Send](SETUP.md#6-send) · [Notifications](SETUP.md#7-notifications) · [Dashboard](SETUP.md#8-dashboard) · [Architecture and roadmap](ARCHITECTURE.md) · [Phase history](PHASES.md) · [Agent guide](agent.md)
+[![CI](https://github.com/Hanzla-Double3/faymail/actions/workflows/ci.yml/badge.svg)](https://github.com/Hanzla-Double3/faymail/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-Each tenant sends through its own Resend or Amazon SES account, with idempotency, delivery status and signed provider callbacks. New mail can trigger a signed webhook or a browser push notification. All of this passes local tests, but live provider accounts and browser push services have not been tried. The inbound Maddy configuration runs offline. For the persistent inbox use `faymail receive`. The independent `serve` lab below records test captures only.
+![FayMail inbox with a customer message open](docs/images/inbox.png)
 
-## Offline transport lab
+> **Status: early.** Everything below passes automated tests on local containers. It has not yet run on a public server, with live Resend or SES accounts, or with real browser push services. See [what is untested](PHASES.md).
 
-Phase 1 is an offline mail transport prototype. It exercises stock Maddy 0.9.8, a Rust LMTP receiver, and two Rust SMTP sinks representing Resend and Amazon SES. See [the architecture plan](ARCHITECTURE.md) for the planned API, tenant accounts and release gates.
+## What you get
 
-### Run the checks
+- **Receive** — Sync new mail with a cursor that never skips a message. Read text and sanitized HTML, or download the original and its attachments.
+- **Send** — Queue a message with an idempotency key. FayMail retries safe failures, and never resends a message whose outcome is unknown.
+- **Delivery status** — Signed Resend and SES events update each recipient. Bounces and complaints block further mail to that address.
+- **Notifications** — Signed webhooks or browser push announce new mail without revealing its content.
+- **Tenant isolation** — PostgreSQL row-level security, separate read and send keys, storage limits and daily sending limits.
+- **Storage** — Raw mail stays on local disk or in a private S3-compatible bucket.
+- **Operations** — One script installs, upgrades, backs up and restores a server.
 
-Use Linux with local Docker Compose v2 or later, current stable Rust and Python 3.10+. Docker must be able to bind-mount local Unix sockets. The first run downloads crates and the Maddy image.
+There is no IMAP, spam filter or virus scanner. Outgoing mail cannot have attachments, CC or Reply-To yet.
+
+## Dashboard
+
+| Settle uncertain sends and set up a provider | Control notifications and keys per mailbox |
+|---|---|
+| ![Sending page](docs/images/sending.png) | ![Mailbox page](docs/images/mailbox.png) |
+
+| Dark mode | Phone |
+|---|---|
+| ![Inbox in dark mode](docs/images/dark.png) | <img src="docs/images/phone-inbox.png" alt="Inbox on a phone" width="240"> <img src="docs/images/phone-sent.png" alt="Sent mail on a phone in dark mode" width="240"> |
+
+## Use the API
 
 ```sh
-cargo test --locked
-python3 tests/transport.py
+curl https://mail.example.org/v1/send \
+  -H "Authorization: Bearer $SEND_KEY" -H "Content-Type: application/json" \
+  -H "Idempotency-Key: order-2214-receipt" \
+  -d '{"to":["mira@example.net"],"subject":"Receipt","text":"Thanks for your order."}'
+
+curl https://mail.example.org/v1/mail/sync \
+  -H "Authorization: Bearer $READ_KEY" -H "Content-Type: application/json" \
+  -d '{"last_email_id":"0","limit":50}'
 ```
 
-The Python suite builds the Rust binary, runs an isolated temporary Compose project, sends synthetic mail, replaces the Maddy container, tests failures and waits for a live recipient update. It cleans up its container and temporary files on exit. Allow roughly 20 seconds after the build and image download.
+The From address comes from the key, so a key cannot send as anyone else. See the [OpenAPI file](openapi.yaml), the [sync client](examples/sync.py) and the [webhook receiver](examples/webhook.py).
 
-### Inspect a local session
+## Install
 
-From the repository root, run these commands in one terminal.
+You need a Linux server with Docker, open ports 25, 80 and 443, and a hostname that points to it.
 
 ```sh
-cargo run --locked -- routes
-cargo run --locked -- serve
+git clone https://github.com/Hanzla-Double3/faymail.git
+cd faymail
+./deploy init mail.example.org
+./deploy up
+./deploy tenant-create "Example" 10737418240
 ```
 
-In a second terminal, start Maddy and submit a message to the simulated inbound SMTP endpoint.
+Sign in at `https://mail.example.org` with the key that the last command prints. The [deployment guide](docs/deployment.md) covers DNS, sending, your own PostgreSQL, backups and upgrades. To work on the code, follow the [development setup](SETUP.md).
 
-```sh
-./lab up -d
-python3 - <<'PY'
-import sys
-sys.path.insert(0, "tests")
-from transport import send
-send("inbound", "writer@outside.test", [("alice@one.test", 250)], "Hello")
-send("submit", "bob@two.test", [("reader@outside.test", 250)], "Reply")
-PY
-./lab logs
-find .local/capture -name '*.eml'
+### Memory use
+
+Measured on a laptop with the release image and a local PostgreSQL 17. These are single runs of memory private to the processes, without file cache or the separate sending relay.
+
+| State | Whole stack | FayMail's five processes |
+|---|---|---|
+| Idle | 97 MiB | 7 MiB |
+| After 200 small messages | 145 MiB | 8 MiB |
+| After receiving and downloading 24 messages of 10 MB, 8 at a time | 204 MiB | 47 MiB |
+
+Large messages are held in memory while they are processed. The API peaked at 68 MiB and the receiver at 50 MiB in that last test. Use a server with at least 1 GB of memory, and about 2 GB to build the image on it.
+
+## How it works
+
+```text
+Internet ── SMTP 25 ──→ Maddy ──→ receive ──→ PostgreSQL + raw mail store
+Apps and browsers ── HTTPS ──→ Caddy ──→ api ──↗        │
+                                                        ├─→ send-worker ──→ relay Maddy ──→ Resend or SES
+                                                        └─→ notify-worker ──→ webhooks and browser push
 ```
 
-Stop Maddy with `./lab down` and stop the Rust process with Ctrl+C. Local queues and captures persist under the ignored `.local/` directory. Use synthetic messages only.
+One Rust binary provides every FayMail process. The [architecture](ARCHITECTURE.md) explains the guarantees behind sync, sending and isolation.
 
-### How it works
+## Project
 
-- Edit [config/tenants.toml](config/tenants.toml) and rerun `cargo run --locked -- routes`. The generator validates the complete input before publishing address lists by atomic rename per file. Wait for Maddy to reload recipients, normally within 15 seconds. Stop Maddy before provider reassignments since the three files reload independently.
-- [Maddy](config/maddy.conf) has networking disabled and uses only Unix sockets. The inbound endpoint accepts configured recipients, queues messages under `.local/queue` and delivers to `inbox.sock`. The separate submission endpoint selects a mock relay from the envelope sender. Only trusted local processes should have socket access.
-- The Rust receiver captures raw messages by sink, envelope recipient and SHA-256 digest. An attempts file records repeat deliveries. Test-only marker files simulate failures after DATA. Captures are fixtures, not a production mailbox store.
+[Contributing](CONTRIBUTING.md) · [Security policy](SECURITY.md) · [Phase history and test evidence](PHASES.md) · [Offline transport lab](docs/transport-lab.md)
 
-### Findings and limits
-
-The integration suite verifies rejection of unknown recipients, relay attempts and unauthorized envelope senders, queue recovery, dot transparency, selective retries and provider routing. In the mixed-recipient retry test, Maddy preserved identical bytes, including its Received header. Use a mailbox-scoped digest with a bounded retry window as a candidate for production deduplication. This test does not establish a globally unique delivery identifier.
-
-The mock upstream's 451 and 550 responses reached the submitting client. On success Maddy returned a generic 250 response. Do not rely on receiving an upstream message ID through this path. Phase 4 correlates events using FayMail's own identifiers instead.
-
-The offline transport lab runs independently of the database and HTTP API. It has no public SMTP, TLS or provider credentials. The lab trusts the local submitter to select the sender. The send API derives it from a scoped key and keeps each tenant's relay credentials separate. License selection is pending.
+FayMail is available under the [MIT License](LICENSE). Maddy, PostgreSQL and Caddy run as separate programs under their own licenses.

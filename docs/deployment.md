@@ -1,0 +1,110 @@
+# Deploy FayMail on one Linux server
+
+This guide runs the API, dashboard, workers, inbound mail and HTTPS on one server. The `deploy` script wraps Docker Compose.
+
+**Tested so far:** clean installation, upgrade commands, backup and restore in containers on one machine, with PostgreSQL 16 and 17. A public server, a Let's Encrypt certificate and live Resend or SES accounts have not been tested. Try it with a spare domain first.
+
+## Before you start
+
+- A Linux server with Docker, Compose v2.24 or later, Python 3 and a public IPv4 address. Running needs at least 1 GB of memory. Building the image needs about 2 GB of memory and 5 GB of disk.
+- Inbound ports 25, 80 and 443. Some hosting companies block port 25 until you ask.
+- A hostname for the server, such as `mail.example.org`, with an A record. FayMail uses it for the dashboard, API and inbound mail. Add an AAAA record only if all three ports work over IPv6.
+- Run `deploy` as an ordinary user who can use Docker. The containers run under that user's ID.
+
+## Install
+
+```sh
+git clone https://github.com/Hanzla-Double3/faymail.git
+cd faymail
+./deploy init mail.example.org
+./deploy up
+./deploy tenant-create "Example" 10737418240
+```
+
+`init` writes `.env` with new random secrets and a local PostgreSQL 17. **Copy `FAY_MASTER_KEY` to a password manager now.** Without it, a backup's provider credentials and webhook secrets cannot be read.
+
+`tenant-create` prints an admin key once. The number is the tenant's storage limit in bytes. Open `https://mail.example.org`, sign in with the key and follow the pages to claim a domain, create a mailbox and issue keys.
+
+### Use your own PostgreSQL
+
+Skip `init`. Copy `.env.example` to `.env`, run `chmod 600 .env`, fill in both database URLs and the master key, and set `FAY_HOSTNAME`. Create the two logins as described in the [setup guide](../SETUP.md#1-pick-one-postgresql-setup). `./deploy up` then starts everything except a database.
+
+## DNS for each mail domain
+
+| Record | Value | Purpose |
+|---|---|---|
+| TXT `_faymail.example.org` | Shown in the dashboard | Proves ownership |
+| MX `example.org` | `10 mail.example.org.` | Delivers mail to this server |
+| SPF, DKIM, return path | Shown by Resend or SES | Lets the provider send for the domain |
+| TXT `_dmarc.example.org` | Start with `v=DMARC1; p=none` | Tells receivers how to treat forgeries |
+
+New mailboxes start to receive within about two minutes. No command is needed.
+
+## Turn on sending
+
+Save the provider credentials on the dashboard's **Sending** page, then run:
+
+```sh
+./deploy relay
+```
+
+Run it again whenever a tenant changes its provider settings. Register the delivery callback shown in [Delivery callbacks](../SETUP.md#delivery-callbacks) so bounces and complaints block further mail.
+
+## Operate
+
+| Task | Command |
+|---|---|
+| Upgrade | `./deploy backup`, `git pull`, then `./deploy up` |
+| See the services | `./deploy compose ps` |
+| Follow logs | `./deploy compose logs -f api maddy` |
+| Check stored mail and secrets | `./deploy verify` |
+| Issue another admin key | `./deploy admin-key TENANT_UUID` |
+| Stop everything | `./deploy compose down` |
+
+Migrations only go forward. To return to an older version, restore the backup made before the upgrade. Stopping can take a few minutes while the send worker waits for a provider's answer. `compose down -v` deletes the local database.
+
+The `maintain` service updates the recipient list every minute and cleans up once a day. It deletes finished sends, their idempotency keys and finished notification jobs after 90 days. Change this with `FAY_RETENTION_DAYS`, or keep everything with 0. Sends with an unknown outcome and received mail are never deleted.
+
+Watch these things with your own monitoring:
+
+- `https://mail.example.org/healthz` returns 200 while the API and database work.
+- Free disk space. Mail, the database and the queue all stop when the disk is full.
+- `recovery`, `unresolved_sends` and `exhausted` notifications in `GET /v1/admin`.
+- Port 25 from outside, and the certificate's expiry date. Restart Maddy with `./deploy compose restart maddy` if it still presents an old certificate after Caddy renews it.
+
+## Back up and restore
+
+```sh
+./deploy backup /mnt/backups
+```
+
+This saves a database dump and, for local storage, all raw messages with checksums. It runs while the services are up. Mail in S3 is not included, so use versioning or replication on the bucket. Nothing is uploaded, encrypted or deleted for you. The files contain private mail. Copy them to another machine and keep the master key somewhere else.
+
+Back up `.env` separately too. The Maddy queue is not included. It normally holds mail for seconds, and up to three days during an outage.
+
+To restore, install the same or a newer FayMail version on a server with an empty database and an empty `.local/objects`. Use the same or a newer major PostgreSQL version. Put the original `FAY_MASTER_KEY` in `.env`, then run:
+
+```sh
+./deploy restore /mnt/backups/20260115T030000Z
+./deploy up
+./deploy relay
+```
+
+A restore checks every message against its checksum. It also does the following:
+
+- Marks sends that were still waiting as unknown, because they may have gone out after the backup. An admin decides on each one.
+- Skips a million message numbers per mailbox, so that clients with newer cursors do not miss new mail.
+- Ends all dashboard sessions.
+
+Keys or suppressions changed after the backup return to their old state. **Revoke any key again that you revoked since then.** Practise a restore on a spare server before you depend on it.
+
+## What protects the server
+
+- Only Caddy (80 and 443) and Maddy (25) accept outside connections. The API and local database listen on loopback.
+- Containers run as your user with a read-only file system and no extra privileges. Only `maintain` and commands you start hold the database owner login.
+- Each client address gets 600 HTTP requests per minute, set by `FAY_RATE_LIMIT`. An IPv6 /64 counts as one client. Add no other proxy or CDN in front of Caddy, since all its visitors would share one limit.
+- Maddy limits connections and messages, accepts only active mailboxes and never relays. It refuses senders whose domain cannot receive mail, and mail that a domain's DMARC policy says to reject.
+- Suspicious mail that is not refused is delivered normally. FayMail has no spam filter, virus scanner or junk folder. The `Authentication-Results` header in the raw message holds the SPF, DKIM and DMARC results.
+- Tenants have storage limits and a daily recipient limit.
+
+Anyone who can use Docker on this server, or read `.env`, controls all mail on it.

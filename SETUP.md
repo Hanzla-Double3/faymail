@@ -1,4 +1,6 @@
-# FayMail setup
+# FayMail development setup
+
+This guide runs FayMail from source on your own machine and explains each API. To run it on a server, use the [deployment guide](docs/deployment.md). The [OpenAPI file](openapi.yaml) lists every route, and [examples](examples) has small clients.
 
 Use Linux, current stable Rust and the BIND `dig` utility. Run commands from the repository root. The Rust API runs on the host and binds only to loopback. Keep this development service private. The administration API uses bearer keys. A [dashboard](#8-dashboard) is served at the same address.
 
@@ -76,7 +78,7 @@ All admin paths require the tenant's admin key. Never pass a tenant ID in the re
 
 Use positive integer byte limits. The tenant cap always applies. Delivery checks both limits atomically. Relay credentials are encrypted with XChaCha20-Poly1305 and bound to tenant, provider and region. Saving settings does not contact the provider. They take effect after `./relay apply`, described in [section 6](#6-send). Credentials cannot contain quotes, backslashes, dollar signs or braces.
 
-Run `target/debug/faymail routes-db` after provisioning to export active, verified recipients and mock relay sender lists to the [offline lab](README.md). This replaces the lab's generated TOML-based lists. Stop Maddy before changing relay assignments. A mailbox without a relay remains receive-only in the lab.
+Run `target/debug/faymail routes-db` after provisioning to export active, verified recipients and mock relay sender lists to the [offline lab](docs/transport-lab.md). This replaces the lab's generated TOML-based lists. Stop Maddy before changing relay assignments. A mailbox without a relay remains receive-only in the lab.
 
 ## 4. Raw mail storage
 
@@ -138,7 +140,7 @@ Mail over quota or addressed to a recently disabled mailbox is held separately. 
 
 After raising a quota or reactivating a mailbox, use the admin token to run `POST /v1/admin/mailboxes/{id}/recover`. Each call promotes up to 100 copies, oldest first, stopping at the first that cannot fit. Repeat until `remaining` reaches zero. A released copy receives a new cursor and a durable event. That event triggers the mailbox's [notifications](#7-notifications).
 
-Run `target/debug/faymail cleanup` with the operator URL and the original storage settings to remove discarded objects and unfinished uploads older than 24 hours. This command leaves held and ready mail intact. Back up the raw store with PostgreSQL. Keep the configured backend, directory or bucket stable. There is no automatic storage migration. The current implementation is append-only.
+Run `target/debug/faymail cleanup` with the operator URL and the original storage settings to remove discarded objects and unfinished uploads older than 24 hours. It also deletes accepted and failed sends with their idempotency keys, and finished notification jobs, after `FAY_RETENTION_DAYS` (90 by default, 0 keeps them). Held mail, ready mail and unknown sends stay. `faymail maintain` runs this daily and updates the recipient list every minute. `faymail verify` compares all stored mail with its checksums. Back up the raw store with PostgreSQL. Keep the configured backend, directory or bucket stable. There is no automatic storage migration. The current implementation is append-only.
 
 ## 6. Send
 
@@ -283,6 +285,7 @@ python3 tests/inbox.py
 python3 tests/sending.py
 python3 tests/notify.py
 python3 tests/dashboard.py
+python3 tests/deploy.py
 ```
 
-The Python suites require Docker, Compose, OpenSSL and Python 3.10+. `notify.py` also needs the `cryptography` package. `dashboard.py` needs `cryptography`, `playwright` and an installed Chromium or Chrome. They use disposable test directories, PostgreSQL 17 through Compose, a standalone PostgreSQL 16 container, simulated DNS TXT responses, Adobe S3Mock, stock Maddy a fake SMTP provider on an internal Docker network and a local HTTPS webhook receiver. They do not use live tenant accounts, external mail providers or a production bucket.
+The Python suites require Docker, Compose, OpenSSL and Python 3.10+. `notify.py` also needs the `cryptography` package. `dashboard.py` needs `cryptography`, `playwright` and an installed Chromium or Chrome. `deploy.py` builds the image and installs it twice, once per database setup. Pass `local` or `external` to run one. Its sender check needs working DNS. They use disposable test directories, PostgreSQL 17 through Compose, a standalone PostgreSQL 16 container, simulated DNS TXT responses, Adobe S3Mock, stock Maddy, a fake SMTP provider on an internal Docker network and a local HTTPS webhook receiver. They do not use live tenant accounts, external mail providers or a production bucket.

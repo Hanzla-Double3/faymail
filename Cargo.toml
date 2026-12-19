@@ -2,6 +2,8 @@
 name = "faymail"
 version = "0.1.0"
 edition = "2024"
+license = "MIT"
+repository = "https://github.com/Hanzla-Double3/faymail"
 publish = false
 
 [dependencies]
@@ -31,7 +33,7 @@ webpki = { package = "rustls-webpki", version = "0.103", default-features = fals
 rustls-pki-types = "1"
 hkdf = "0.12"
 aes-gcm = "0.10"
-p256 = { version = "0.13", features = ["ecdh", "ecdsa"] }
+p256 = { version = "0.14", features = ["ecdh", "ecdsa"] }
 
 [profile.dev]
 debug = 0

@@ -1,0 +1,128 @@
+#!/bin/sh
+# One-server FayMail deployment. See docs/deployment.md.
+set -eu
+cd "$(dirname "$0")"
+export FAY_UID="$(id -u)" FAY_GID="$(id -g)"
+umask 077
+
+usage() {
+    cat >&2 <<'TEXT'
+./deploy init HOSTNAME     Generate .env with a local database and new secrets
+./deploy up                Build, migrate and start or upgrade everything
+./deploy relay             Activate tenants' provider settings for sending
+./deploy backup [DIR]      Save the database and local mail. Default: backups/
+./deploy restore DIR       Load a backup into an empty installation
+./deploy verify            Check every stored message and saved secret
+./deploy compose ARGS      Run Compose, for example: compose logs -f api
+./deploy COMMAND ARGS      Run any faymail command, for example: tenant-create
+TEXT
+    exit 2
+}
+
+say() { echo "deploy: $*" >&2; }
+die() { say "$*"; exit 1; }
+has() { grep -q "^$1" .env; }
+
+dc() {
+    set -- -f compose.prod.yaml "$@"
+    if has FAY_OWNER_PASSWORD=.; then set -- -f compose.db.yaml "$@"; fi
+    docker compose -p "${FAY_PROJECT:-faymail}" "$@"
+}
+faymail() { dc run --rm -T --no-deps operator "$@"; }
+# The URL stays in the container environment and out of the host process list.
+pg() {
+    if grep '^MIGRATION_DATABASE_URL=' .env | grep 'sslmode=verify-full' | grep -qv sslrootcert; then
+        export PGSSLROOTCERT=system
+    fi
+    dc run --rm -T --no-deps pgtools sh -c "$1"
+}
+# Dump and restore tools must match the server's major version.
+match_server() {
+    number=$(pg 'exec psql -XAt -d "$MIGRATION_DATABASE_URL" -c "SHOW server_version_num"')
+    export FAY_PG_MAJOR=$((number / 10000))
+}
+prepare() {
+    [ -f .env ] || die "no .env. Run ./deploy init HOSTNAME or see docs/deployment.md"
+    mkdir -p .local/routes .local/queue .local/sockets .local/caddy .local/objects
+}
+database() {
+    if has FAY_OWNER_PASSWORD=.; then dc up -d --wait db; fi
+}
+
+[ $# -gt 0 ] || usage
+command=$1
+shift
+case $command in
+help | -h | --help) usage ;;
+init)
+    [ $# = 1 ] || usage
+    case $1 in *[!a-z0-9.-]* | .* | -*) die "use a lowercase hostname such as mail.example.org" ;; *.*) ;; *) die "use a full hostname" ;; esac
+    python3 scripts/init-local.py
+    cat >>.env <<TEXT
+FAY_HOSTNAME=$1
+FAY_RELAY_HOSTNAME=$1
+FAY_DB_RESTART=unless-stopped
+TEXT
+    say "wrote .env. Store a copy of FAY_MASTER_KEY somewhere safe, apart from backups"
+    ;;
+up)
+    prepare
+    if [ -z "${FAY_IMAGE:-}" ]; then docker build -t faymail:local .; fi
+    database
+    faymail migrate
+    faymail routes-db
+    dc up -d --remove-orphans
+    dc up -d --wait --no-deps --no-recreate api
+    say "running. Check the certificate with: ./deploy compose logs caddy"
+    ;;
+relay)
+    prepare
+    FAY_BIN=./deploy ./relay apply
+    ;;
+backup)
+    prepare
+    root=${1:-backups}
+    match_server
+    name=$(date -u +%Y%m%dT%H%M%SZ)
+    partial=$root/.partial-$name
+    mkdir -p "$partial"
+    trap 'rm -rf "$partial"' EXIT
+    # Database first. Every message it lists is already in the store, and
+    # messages are never changed afterwards.
+    pg 'exec pg_dump --format=custom --no-owner --no-acl "$MIGRATION_DATABASE_URL"' >"$partial/database.dump"
+    if has FAY_STORAGE=s3; then
+        say "mail is in S3 and is not part of this backup. Use bucket versioning or replication"
+    else
+        # Status 1 means mail arrived while tar was reading the directory.
+        tar -C .local --exclude='.tmp*' -cf "$partial/objects.tar" objects || [ $? = 1 ]
+    fi
+    (cd "$partial" && sha256sum -- * >SHA256SUMS)
+    mv "$partial" "$root/$name"
+    trap - EXIT
+    say "this backup contains private mail. FAY_MASTER_KEY is not included and is needed to restore it"
+    echo "$root/$name"
+    ;;
+restore)
+    [ $# = 1 ] && [ -f "$1/database.dump" ] || usage
+    prepare
+    (cd "$1" && sha256sum --quiet -c SHA256SUMS) || die "the backup is damaged"
+    database
+    match_server
+    tables=$(pg 'exec psql -XAt -d "$MIGRATION_DATABASE_URL" -c "SELECT count(*) FROM pg_tables WHERE schemaname='"'public'"'"')
+    [ "$tables" = 0 ] || die "the database is not empty. Restore only into a new installation"
+    [ -z "$(ls -A .local/objects)" ] || die ".local/objects is not empty"
+    if [ -f "$1/objects.tar" ]; then tar -C .local -xf "$1/objects.tar"; fi
+    pg 'exec pg_restore --single-transaction --exit-on-error --no-owner --no-acl -d "$MIGRATION_DATABASE_URL"' <"$1/database.dump"
+    faymail migrate
+    faymail after-restore
+    say "restored. Start with ./deploy up, then ./deploy relay"
+    ;;
+compose)
+    prepare
+    dc "$@"
+    ;;
+*)
+    prepare
+    faymail "$command" "$@"
+    ;;
+esac

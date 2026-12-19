@@ -1,6 +1,7 @@
 services:
   db:
     image: postgres:17-alpine
+    restart: "${FAY_DB_RESTART:-no}"
     environment:
       POSTGRES_DB: faymail
       POSTGRES_USER: fay_owner

@@ -1,6 +1,6 @@
 # Working on FayMail
 
-FayMail is a multi-tenant Rust mail API built on stock Maddy. **Phases 1–5 are complete locally. Phase 6 is next.** Live checks for sending and browser push are still open. Read [PHASES.md](PHASES.md) for verified scope, [ARCHITECTURE.md](ARCHITECTURE.md) for design decisions and [SETUP.md](SETUP.md) for commands and API examples.
+FayMail is a multi-tenant Rust mail API built on stock Maddy. **Phases 1–6 are complete locally.** Live checks for sending, browser push and a public server are still open. Read [PHASES.md](PHASES.md) for verified scope, [ARCHITECTURE.md](ARCHITECTURE.md) for design decisions and [SETUP.md](SETUP.md) for commands and API examples.
 
 ## Code map
 
@@ -20,6 +20,10 @@ FayMail is a multi-tenant Rust mail API built on stock Maddy. **Phases 1–5 are
 | Notification worker, Web Push and destination checks | [src/notify.rs](src/notify.rs), [src/push.rs](src/push.rs), [src/guard.rs](src/guard.rs) |
 | Dashboard sessions | [src/api/session.rs](src/api/session.rs) |
 | Dashboard pages and their response headers | [web](web), [src/web.rs](src/web.rs), [DESIGN.md](DESIGN.md), [PRODUCT.md](PRODUCT.md) |
+| Retention, restore steps and integrity checks | [src/maintain.rs](src/maintain.rs) |
+| Request limit | [src/limit.rs](src/limit.rs) |
+| Server deployment, backup and restore | [deploy](deploy), [compose.prod.yaml](compose.prod.yaml), [config/maddy.prod.conf](config/maddy.prod.conf), [docs/deployment.md](docs/deployment.md) |
+| API contract | [openapi.yaml](openapi.yaml) |
 | Credential encryption | [src/secrets.rs](src/secrets.rs) |
 
 ## Working rules
@@ -36,7 +40,9 @@ FayMail is a multi-tenant Rust mail API built on stock Maddy. **Phases 1–5 are
 - Build pages with the `h()` helper in `web/ui.js`, which writes text nodes. Only the server-sanitized `html` field may use `mailHtml`. Keep the Content Security Policy free of `unsafe-*`.
 - Session requests must name their key in `X-FayMail-Key`. This header is the cross-site request check, so never accept a cookie without it and never add a CORS grant for it.
 - Send webhook and push requests only through `Guard`. Keep addresses, subjects and content out of notification payloads.
-- Native APNs and FCM are deferred. The owner will choose the license.
+- Cleanup must never delete unknown sends. A restore must mark unfinished sends unknown and move cursors forward.
+- Update `openapi.yaml` with every route change. A unit test compares them.
+- Native APNs and FCM are deferred. The project uses the MIT License.
 
 ## Verification
 
@@ -53,14 +59,13 @@ python3 tests/inbox.py
 python3 tests/sending.py
 python3 tests/notify.py
 python3 tests/dashboard.py
+python3 tests/deploy.py
 ```
 
 `notify.py` needs the Python `cryptography` package. `dashboard.py` also needs `playwright` and an installed Chromium or Chrome. Set `FAY_SHOTS` to a directory to save screenshots. The Python suites create temporary resources. DNS answers and provider endpoints are simulated. Report which checks ran and distinguish local results from live-provider verification.
 
 ## Next implementation
 
-Before relying on Phase 4 in production, run the [live-provider checks](PHASES.md#phase-4--sending--complete-locally) with controlled accounts.
-
-Phase 6 covers deployment hardening, CI, backups and restore drills, retention, abuse controls and the license. See the [release gates](ARCHITECTURE.md#8-build-order-and-release-gates).
+No further phase is planned. Before relying on FayMail in production, run the [live-provider checks](PHASES.md#phase-4--sending--complete-locally) with controlled accounts.
 
 When a phase changes, update [PHASES.md](PHASES.md), the architecture status and relevant setup examples together.

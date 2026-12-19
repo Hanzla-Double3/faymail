@@ -1,0 +1,47 @@
+name: CI
+on:
+  push: {branches: [main]}
+  pull_request:
+  schedule: [{cron: "17 5 * * 1"}]
+permissions: {contents: read}
+concurrency: {group: "ci-${{ github.ref }}", cancel-in-progress: true}
+env: {CARGO_TERM_COLOR: always, RUST: "1.100.1"}
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {persist-credentials: false}
+      - run: rustup toolchain install $RUST --profile minimal -c clippy,rustfmt && rustup default $RUST
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked
+      - name: Known vulnerabilities
+        run: cargo install cargo-audit --locked && cargo audit
+
+  suite:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [foundation, storage, transport, inbox, sending, notify, dashboard, deploy local, deploy external]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {persist-credentials: false}
+      - run: rustup toolchain install $RUST --profile minimal && rustup default $RUST
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with: {shared-key: suites}
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with: {python-version: "3.12"}
+      - run: pip install cryptography playwright
+      - if: matrix.suite == 'dashboard'
+        run: npm ci --prefix web
+      - name: Run the suite
+        run: |
+          set -- ${{ matrix.suite }}
+          name=$1; shift
+          python3 -u "tests/$name.py" "$@"

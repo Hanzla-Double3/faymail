@@ -1,0 +1,24 @@
+{
+	admin off
+	# One issuer gives the certificate a predictable path for Maddy.
+	acme_ca https://acme-v02.api.letsencrypt.org/directory
+	servers {
+		timeouts {
+			read_header 10s
+			read_body 2m
+			idle 2m
+		}
+	}
+	{$FAY_CADDY_OPTIONS}
+}
+
+{$FAY_HOSTNAME} {
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		-Server
+	}
+	request_body {
+		max_size 4MB
+	}
+	reverse_proxy 127.0.0.1:{$FAY_API_PORT}
+}

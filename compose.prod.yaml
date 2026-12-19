@@ -1,0 +1,166 @@
+# One-server deployment. Use it through ./deploy, which also adds the local
+# database when .env was generated for one.
+#
+# FayMail services use the host network so that the API and database stay on
+# loopback. Only Caddy (80, 443) and Maddy (25) accept outside connections.
+x-faymail: &faymail
+  image: ${FAY_IMAGE:-faymail:local}
+  user: "${FAY_UID:?use ./deploy}:${FAY_GID:?use ./deploy}"
+  network_mode: host
+  init: true
+  restart: unless-stopped
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  tmpfs: [/tmp]
+  volumes:
+    - ./.local:/app/.local
+  logging: &logging
+    driver: json-file
+    options: {max-size: 10m, max-file: "5"}
+
+services:
+  api:
+    <<: *faymail
+    command: [api]
+    environment: &api
+      DATABASE_URL:
+      FAY_MASTER_KEY:
+      FAY_API_PORT:
+      FAY_RATE_LIMIT:
+      FAY_VAPID_SUBJECT:
+      FAY_NOTIFY_PRIVATE_HOSTS:
+      FAY_STORAGE: &storage ${FAY_STORAGE:-local}
+      S3_BUCKET:
+      S3_REGION:
+      S3_ACCESS_KEY:
+      S3_SECRET_KEY:
+      S3_SESSION_TOKEN:
+      S3_ENDPOINT:
+      S3_PATH_STYLE:
+    healthcheck:
+      test: [CMD, faymail, health]
+      interval: 10s
+      timeout: 6s
+      start_interval: 1s
+      start_period: 30s
+      retries: 3
+
+  receive:
+    <<: *faymail
+    command: [receive]
+    environment:
+      DATABASE_URL:
+      FAY_RECOVERY_BYTES:
+      FAY_STORAGE: *storage
+      S3_BUCKET:
+      S3_REGION:
+      S3_ACCESS_KEY:
+      S3_SECRET_KEY:
+      S3_SESSION_TOKEN:
+      S3_ENDPOINT:
+      S3_PATH_STYLE:
+
+  send-worker:
+    <<: *faymail
+    command: [send-worker]
+    # A message that already left gets time for its reply. Stopping early would
+    # leave an unknown outcome.
+    stop_grace_period: 8m
+    environment:
+      DATABASE_URL:
+      FAY_SEND_RETRY_SECONDS:
+
+  notify-worker:
+    <<: *faymail
+    command: [notify-worker]
+    stop_grace_period: 30s
+    environment:
+      DATABASE_URL:
+      FAY_MASTER_KEY:
+      FAY_VAPID_SUBJECT:
+      FAY_NOTIFY_PRIVATE_HOSTS:
+      FAY_NOTIFY_RETRY_SECONDS:
+
+  # The only long-running service with the database owner login. It accepts no
+  # connections and reads no mail content.
+  maintain:
+    <<: *faymail
+    command: [maintain]
+    environment:
+      MIGRATION_DATABASE_URL:
+      FAY_RETENTION_DAYS:
+      FAY_STORAGE: *storage
+      S3_BUCKET:
+      S3_REGION:
+      S3_ACCESS_KEY:
+      S3_SECRET_KEY:
+      S3_SESSION_TOKEN:
+      S3_ENDPOINT:
+      S3_PATH_STYLE:
+
+  maddy:
+    image: foxcpp/maddy:0.9.8
+    user: "${FAY_UID}:${FAY_GID}"
+    entrypoint: [/bin/maddy, -config, /config/maddy.conf, run]
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs: [/tmp, "/run/maddy:uid=${FAY_UID},gid=${FAY_GID},mode=0700"]
+    ports:
+      - "${FAY_SMTP_PORT:-25}:25"
+    environment:
+      FAY_HOSTNAME: ${FAY_HOSTNAME:?set FAY_HOSTNAME in .env}
+      FAY_TLS_CERT: /certs/caddy/certificates/${FAY_CERT_ISSUER:-acme-v02.api.letsencrypt.org-directory}/${FAY_HOSTNAME}/${FAY_HOSTNAME}.crt
+      FAY_TLS_KEY: /certs/caddy/certificates/${FAY_CERT_ISSUER:-acme-v02.api.letsencrypt.org-directory}/${FAY_HOSTNAME}/${FAY_HOSTNAME}.key
+    volumes:
+      - ./config/maddy.prod.conf:/config/maddy.conf:ro
+      - ./.local/routes:/routes:ro
+      - ./.local/sockets:/sockets
+      - ./.local/queue:/queue
+      - ./.local/caddy:/certs:ro
+    logging: *logging
+
+  caddy:
+    image: caddy:2.11.9-alpine
+    # The binary carries the capability to bind ports 80 and 443. Running as the
+    # same user lets Maddy read the certificate.
+    user: "${FAY_UID}:${FAY_GID}"
+    network_mode: host
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE]
+    tmpfs: [/tmp, "/config:uid=${FAY_UID},gid=${FAY_GID}"]
+    environment:
+      FAY_HOSTNAME:
+      FAY_API_PORT: ${FAY_API_PORT:-8080}
+      FAY_CADDY_OPTIONS: ${FAY_CADDY_OPTIONS:-}
+    volumes:
+      - ./config/Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./.local/caddy:/data
+    logging: *logging
+
+  # Operator commands, started on demand by ./deploy.
+  operator:
+    <<: *faymail
+    profiles: [tools]
+    restart: "no"
+    environment:
+      <<: *api
+      MIGRATION_DATABASE_URL:
+      FAY_RELAY_HOSTNAME:
+      FAY_RETENTION_DAYS:
+
+  pgtools:
+    image: postgres:${FAY_PG_MAJOR:-17}-alpine
+    profiles: [tools]
+    user: "${FAY_UID}:${FAY_GID}"
+    network_mode: host
+    working_dir: /app
+    environment:
+      MIGRATION_DATABASE_URL:
+      PGSSLROOTCERT:
+    volumes:
+      - ./.local:/app/.local:ro

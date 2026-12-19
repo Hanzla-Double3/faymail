@@ -2,6 +2,8 @@ mod api;
 mod db;
 mod guard;
 mod inbox;
+mod limit;
+mod maintain;
 mod notify;
 mod outbound;
 mod push;
@@ -14,6 +16,7 @@ mod web;
 use anyhow::{Result, bail, ensure};
 use serde::Deserialize;
 use std::os::unix::fs::PermissionsExt;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::{
     collections::{BTreeMap, BTreeSet},
     env, fs,
@@ -21,6 +24,9 @@ use std::{
     path::Path,
 };
 use tempfile::NamedTempFile;
+
+/// Set when the process was asked to stop. Workers take no new jobs.
+static STOPPING: AtomicBool = AtomicBool::new(false);
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -89,17 +95,49 @@ fn publish(path: &Path) -> Result<()> {
 fn write_routes(rows: BTreeMap<String, String>) -> Result<()> {
     let dir = Path::new(".local/routes");
     fs::create_dir_all(dir)?;
+    let mut changed = false;
     for table in ["resend", "ses", "recipients"] {
-        let mut tmp = NamedTempFile::new_in(dir)?;
-        for (address, provider) in &rows {
-            if table == "recipients" || provider == table {
-                writeln!(tmp, "{address}")?;
-            }
+        let text: String = rows
+            .iter()
+            .filter(|(_, provider)| table == "recipients" || *provider == table)
+            .map(|(address, _)| format!("{address}\n"))
+            .collect();
+        // Maddy reloads a table whenever its file changes.
+        if fs::read_to_string(dir.join(table)).is_ok_and(|old| old == text) {
+            continue;
         }
+        let mut tmp = NamedTempFile::new_in(dir)?;
+        tmp.write_all(text.as_bytes())?;
         tmp.as_file().sync_all()?;
         tmp.persist(dir.join(table))?;
+        changed = true;
     }
-    println!("Published {} mailboxes", rows.len());
+    if changed {
+        println!("Published {} mailboxes", rows.len());
+    }
+    Ok(())
+}
+
+/// Completes when the process is asked to stop.
+async fn stopped() {
+    use tokio::signal::unix::{SignalKind, signal};
+    let mut term = signal(SignalKind::terminate()).expect("signal handler");
+    tokio::select! {
+        _ = term.recv() => (),
+        _ = tokio::signal::ctrl_c() => (),
+    }
+}
+
+/// Wait for worker loops that end once `STOPPING` is set, so that each finishes
+/// the job it holds. A panic in one of them stops the process.
+async fn drain(mut tasks: tokio::task::JoinSet<()>) -> Result<()> {
+    tokio::spawn(async {
+        stopped().await;
+        STOPPING.store(true, Ordering::Relaxed);
+    });
+    while let Some(result) = tasks.join_next().await {
+        result?;
+    }
     Ok(())
 }
 
@@ -127,10 +165,14 @@ fn main() -> Result<()> {
                     [cmd] if cmd=="relays" => relay::render().await,
                     [cmd] if cmd=="send-worker" => outbound::run().await,
                     [cmd] if cmd=="notify-worker" => notify::run().await,
-                    [cmd] if cmd=="cleanup" => inbox::cleanup().await,
+                    [cmd] if cmd=="cleanup" => maintain::cleanup().await,
+                    [cmd] if cmd=="maintain" => maintain::run().await,
+                    [cmd] if cmd=="verify" => maintain::verify().await,
+                    [cmd] if cmd=="after-restore" => maintain::after_restore().await,
+                    [cmd] if cmd=="health" => api::health_check().await,
                     [cmd] if cmd=="api" => api::run().await,
                     [cmd] if cmd=="storage-check" => storage::check().await,
-                    _ => bail!("usage: faymail routes [file.toml] | serve | migrate | tenant-create NAME BYTES | admin-key TENANT_ID | routes-db | receive | relays | send-worker | notify-worker | cleanup | api | storage-check"),
+                    _ => bail!("usage: faymail routes [file.toml] | serve | migrate | tenant-create NAME BYTES | admin-key TENANT_ID | routes-db | receive | relays | send-worker | notify-worker | cleanup | maintain | verify | after-restore | api | health | storage-check"),
                 }
             })
         }
