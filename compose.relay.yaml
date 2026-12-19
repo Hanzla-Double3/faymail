@@ -1,0 +1,17 @@
+# Outbound only. No published ports. Clients reach it through private Unix sockets.
+name: ${FAY_RELAY_PROJECT:-faymail-relay}
+services:
+  relay:
+    image: foxcpp/maddy:0.9.8
+    user: "${FAY_UID:?set FAY_UID}:${FAY_GID:?set FAY_GID}"
+    # A killed process leaves its sockets behind and cannot bind them again.
+    entrypoint: ["/bin/sh", "-c", "rm -f /relay/sockets/*.sock && exec /bin/maddy -config /relay/maddy.conf run"]
+    restart: unless-stopped
+    # Active submissions finish before the container stops.
+    stop_grace_period: 6m
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs: [/tmp]
+    volumes:
+      - ./.local/relay:/relay

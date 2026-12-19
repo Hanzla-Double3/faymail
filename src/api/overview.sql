@@ -1,0 +1,19 @@
+SELECT jsonb_build_object(
+  'tenant', to_jsonb(t),
+  'domains', (SELECT coalesce(jsonb_agg(d), '[]') FROM domains d),
+  'mailboxes', (SELECT coalesce(jsonb_agg(m), '[]') FROM mailboxes m),
+  'recovery', (SELECT coalesce(jsonb_agg(h),'[]') FROM
+    (SELECT mailbox_id,count(*) AS messages,sum(size_bytes) AS bytes FROM mail WHERE state='held' GROUP BY mailbox_id) h),
+  'relay', (SELECT jsonb_build_object('provider',provider,'region',region,'updated_at',updated_at) FROM relay_settings),
+  'callbacks', (SELECT coalesce(jsonb_agg(c),'[]') FROM
+    (SELECT provider,topic_arn,updated_at FROM callback_settings) c),
+  'sends', (SELECT coalesce(jsonb_object_agg(status,n),'{}') FROM (SELECT status,count(*) AS n FROM sends GROUP BY status) s),
+  'unresolved_sends', (SELECT coalesce(jsonb_agg(u),'[]') FROM
+    (SELECT send_id,mailbox_id,recipients,attempts,smtp_code,updated_at FROM sends WHERE status='unknown' ORDER BY updated_at LIMIT 50) u),
+  'suppressions', (SELECT coalesce(jsonb_agg(x),'[]') FROM
+    (SELECT address,reason,created_at FROM suppressions ORDER BY created_at DESC LIMIT 100) x),
+  'keys', (SELECT coalesce(jsonb_agg(k),'[]') FROM
+    (SELECT key_id,mailbox_id,prefix,scope,push_register,created_at,expires_at,last_used_at,revoked_at FROM api_keys) k),
+  'audit', (SELECT coalesce(jsonb_agg(a),'[]') FROM
+    (SELECT actor,action,subject,occurred_at FROM audit_events ORDER BY occurred_at DESC LIMIT 50) a)
+) FROM tenants t WHERE t.tenant_id=$1

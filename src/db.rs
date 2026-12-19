@@ -1,0 +1,140 @@
+use anyhow::{Result, ensure};
+use rand::random;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use sqlx::{
+    PgPool, Postgres, Transaction,
+    postgres::{PgConnectOptions, PgSslMode},
+};
+use std::{collections::BTreeMap, env};
+use uuid::Uuid;
+
+pub type Tx = Transaction<'static, Postgres>;
+
+fn options(key: &str) -> Result<PgConnectOptions> {
+    let opts: PgConnectOptions = env::var(key)?.parse()?;
+    ensure!(
+        matches!(opts.get_host(), "127.0.0.1" | "localhost" | "::1")
+            || matches!(opts.get_ssl_mode(), PgSslMode::VerifyFull),
+        "remote PostgreSQL requires sslmode=verify-full"
+    );
+    Ok(opts)
+}
+
+pub async fn runtime() -> Result<PgPool> {
+    let pool = PgPool::connect_with(options("DATABASE_URL")?).await?;
+    let safe: bool = sqlx::query_scalar("SELECT bool_and(row_security_active(tbl)) FROM unnest(ARRAY['tenants','domains','mailboxes','api_keys','relay_settings','audit_events','mail','mail_events','sends','send_events','suppressions','callback_settings']) tbl")
+        .fetch_one(&pool).await?;
+    ensure!(
+        safe,
+        "DATABASE_URL must use a restricted role subject to row-level security"
+    );
+    Ok(pool)
+}
+
+/// Start a transaction limited to one tenant by row-level security.
+pub async fn begin(pool: &PgPool, tenant: Uuid) -> Result<Tx, sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    sqlx::query("SELECT set_config('fay.tenant',$1,true)")
+        .bind(tenant.to_string())
+        .execute(&mut *tx)
+        .await?;
+    Ok(tx)
+}
+
+pub async fn operator() -> Result<PgPool> {
+    Ok(PgPool::connect_with(options("MIGRATION_DATABASE_URL")?).await?)
+}
+
+pub async fn migrate() -> Result<()> {
+    let pool = operator().await?;
+    sqlx::migrate!().run(&pool).await?;
+    let app = options("DATABASE_URL")?;
+    let role: String = sqlx::query_scalar("SELECT quote_ident($1)")
+        .bind(app.get_username())
+        .fetch_one(&pool)
+        .await?;
+    sqlx::raw_sql(&format!(
+        "GRANT USAGE ON SCHEMA public TO {role};
+        GRANT SELECT,UPDATE(quota_bytes,used_bytes,daily_recipients,sent_on,sent_recipients) ON tenants TO {role};
+        GRANT SELECT,INSERT,UPDATE ON domains,mailboxes,api_keys,relay_settings TO {role};
+        GRANT SELECT,INSERT ON audit_events,mail_events TO {role};
+        GRANT SELECT,INSERT,DELETE,UPDATE(state,email_id) ON mail TO {role};
+        GRANT EXECUTE ON FUNCTION fay_route(text),fay_promote(uuid,uuid,uuid),fay_claim_send() TO {role};
+        GRANT SELECT,INSERT,UPDATE ON sends,callback_settings TO {role};
+        GRANT SELECT,INSERT ON send_events TO {role};
+        GRANT SELECT,INSERT,DELETE ON suppressions TO {role};"
+    ))
+    .execute(&pool)
+    .await?;
+    runtime().await?;
+    println!("Migrations applied. API role subject to row-level security.");
+    Ok(())
+}
+
+pub async fn issue(
+    tx: &mut Tx,
+    tenant: Uuid,
+    mailbox: Option<Uuid>,
+    scope: &str,
+    push: bool,
+    ttl: Option<i32>,
+) -> Result<Value, sqlx::Error> {
+    let secret = hex::encode(random::<[u8; 32]>());
+    let token = format!("fm_{tenant}_{secret}");
+    let id: Uuid = sqlx::query_scalar(
+        "INSERT INTO api_keys(tenant_id,mailbox_id,scope,push_register,prefix,digest,expires_at)
+        VALUES ($1,$2,$3,$4,$5,$6,now()+$7::int * interval '1 second') RETURNING key_id",
+    )
+    .bind(tenant)
+    .bind(mailbox)
+    .bind(scope)
+    .bind(push)
+    .bind(&secret[..10])
+    .bind(Sha256::digest(token.as_bytes()).to_vec())
+    .bind(ttl)
+    .fetch_one(&mut **tx)
+    .await?;
+    Ok(json!({"tenant_id":tenant,"key_id":id,"scope":scope,"token":token}))
+}
+
+pub async fn bootstrap(name: Option<(&str, i64)>, tenant: Uuid) -> Result<()> {
+    let mut tx = operator().await?.begin().await?;
+    if let Some((name, limit)) = name {
+        ensure!(
+            !name.trim().is_empty() && limit > 0,
+            "invalid name or limit"
+        );
+        sqlx::query("INSERT INTO tenants(tenant_id,name,quota_bytes) VALUES($1,$2,$3)")
+            .bind(tenant)
+            .bind(name.trim())
+            .bind(limit)
+            .execute(&mut *tx)
+            .await?;
+    }
+    let key = issue(&mut tx, tenant, None, "admin", false, None).await?;
+    sqlx::query("INSERT INTO audit_events(tenant_id,action,subject) VALUES($1,'admin.issued',$2)")
+        .bind(tenant)
+        .bind(key["key_id"].as_str().unwrap())
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    println!("{key}");
+    Ok(())
+}
+
+// Only the operator can export across tenant boundaries. These targets are offline fixtures.
+pub async fn export() -> Result<()> {
+    let rows: Vec<(String, Option<String>)> = sqlx::query_as(
+        "SELECT address,provider FROM mailboxes JOIN domains USING(tenant_id,domain)
+        LEFT JOIN relay_settings USING(tenant_id) WHERE active AND verified_at IS NOT NULL",
+    )
+    .fetch_all(&operator().await?)
+    .await?;
+    let mut table = BTreeMap::new();
+    for (addr, relay) in rows {
+        ensure!(super::valid_address(&addr), "invalid database address");
+        table.insert(addr, relay.unwrap_or_default());
+    }
+    super::write_routes(table)
+}

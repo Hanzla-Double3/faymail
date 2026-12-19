@@ -1,0 +1,10 @@
+services:
+  maddy:
+    image: foxcpp/maddy:0.9.8
+    user: "${FAY_UID:?set FAY_UID}:${FAY_GID:?set FAY_GID}"
+    network_mode: none
+    volumes:
+      - ./config/maddy.conf:/data/maddy.conf:ro
+      - ./.local/routes:/routes:ro
+      - ./.local/sockets:/sockets
+      - ./.local/queue:/queue

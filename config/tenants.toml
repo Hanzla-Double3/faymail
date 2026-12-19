@@ -1,0 +1,10 @@
+# Synthetic addresses and local relay selectors. No provider credentials.
+[[tenant]]
+id = "one"
+relay = "resend"
+mailboxes = ["alice@one.test", "orders@one.test"]
+
+[[tenant]]
+id = "two"
+relay = "ses"
+mailboxes = ["bob@two.test"]

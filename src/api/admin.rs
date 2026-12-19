@@ -1,0 +1,433 @@
+use super::*;
+use crate::{relay, secrets};
+use rand::random;
+use tokio::process::Command;
+
+pub(super) struct Admin(Grant);
+impl FromRequestParts<App> for Admin {
+    type Rejection = Error;
+    async fn from_request_parts(parts: &mut Parts, state: &App) -> Result<Self, Error> {
+        let grant = Grant::from_request_parts(parts, state).await?;
+        if grant.scope != "admin" {
+            return Err(DENIED);
+        }
+        Ok(Self(grant))
+    }
+}
+
+impl Grant {
+    async fn change(mut self, action: &str, subject: String, value: Value) -> Reply {
+        sqlx::query("INSERT INTO audit_events(tenant_id,actor,action,subject) VALUES($1,$2,$3,$4)")
+            .bind(self.tenant)
+            .bind(self.key)
+            .bind(action)
+            .bind(subject)
+            .execute(&mut *self.tx)
+            .await?;
+        self.finish(value).await
+    }
+}
+
+pub(super) async fn overview(Admin(mut g): Admin) -> Reply {
+    // RLS also filters the nested aggregates. Explicitly allowlist all credential fields.
+    let value: Value = sqlx::query_scalar(include_str!("overview.sql"))
+        .bind(g.tenant)
+        .fetch_one(&mut *g.tx)
+        .await?;
+    g.finish(value).await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Quota {
+    quota_bytes: i64,
+}
+pub(super) async fn quota(Admin(mut g): Admin, Json(req): Json<Quota>) -> Reply {
+    sqlx::query("UPDATE tenants SET quota_bytes=$1 WHERE tenant_id=$2")
+        .bind(req.quota_bytes)
+        .bind(g.tenant)
+        .execute(&mut *g.tx)
+        .await?;
+    let tenant = g.tenant.to_string();
+    g.change(
+        "tenant.quota",
+        tenant,
+        json!({"quota_bytes":req.quota_bytes}),
+    )
+    .await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Domain {
+    domain: String,
+}
+pub(super) async fn domain(Admin(mut g): Admin, Json(req): Json<Domain>) -> Reply {
+    let name = req.domain.to_ascii_lowercase();
+    if name.len() > 244 || !crate::valid_address(&format!("a@{name}")) {
+        return Err(INVALID);
+    }
+    let challenge = format!("faymail-verification={}", hex::encode(random::<[u8; 32]>()));
+    sqlx::query("INSERT INTO domains(tenant_id,domain,challenge) VALUES($1,$2,$3)")
+        .bind(g.tenant)
+        .bind(&name)
+        .bind(&challenge)
+        .execute(&mut *g.tx)
+        .await?;
+    let result = json!({"record":format!("_faymail.{name}"),"type":"TXT","value":challenge});
+    g.change("domain.claimed", name, result).await
+}
+
+async fn check_dns(name: &str, challenge: &str) -> Result<(), Error> {
+    let unavailable = || Error(StatusCode::SERVICE_UNAVAILABLE, "dns_unavailable");
+    let mut cmd = Command::new("dig");
+    cmd.env_clear()
+        .env("PATH", env::var_os("PATH").unwrap_or_default())
+        .kill_on_drop(true)
+        .args([
+            "-r",
+            "+short",
+            "+time=3",
+            "+tries=1",
+            "TXT",
+            &format!("_faymail.{name}."),
+        ]);
+    let output = tokio::time::timeout(std::time::Duration::from_secs(5), cmd.output())
+        .await
+        .map_err(|_| unavailable())?
+        .map_err(|_| unavailable())?;
+    if !output.status.success() {
+        return Err(unavailable());
+    }
+    if !String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .any(|line| line == format!("\"{challenge}\""))
+    {
+        return Err(Error(StatusCode::CONFLICT, "txt_not_found"));
+    }
+    Ok(())
+}
+pub(super) async fn verify(Admin(mut g): Admin, Path(name): Path<String>) -> Reply {
+    let challenge: String =
+        sqlx::query_scalar("SELECT challenge FROM domains WHERE tenant_id=$1 AND domain=$2")
+            .bind(g.tenant)
+            .bind(&name)
+            .fetch_one(&mut *g.tx)
+            .await?;
+    check_dns(&name, &challenge).await?;
+    sqlx::query("UPDATE domains SET verified_at=now() WHERE tenant_id=$1 AND domain=$2")
+        .bind(g.tenant)
+        .bind(&name)
+        .execute(&mut *g.tx)
+        .await?;
+    g.change("domain.verified", name, json!({"verified":true}))
+        .await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Mailbox {
+    address: String,
+    quota_bytes: Option<i64>,
+}
+pub(super) async fn mailbox(Admin(mut g): Admin, Json(req): Json<Mailbox>) -> Reply {
+    let address = req.address.to_ascii_lowercase();
+    if !crate::valid_address(&address) {
+        return Err(INVALID);
+    }
+    let domain = address.split_once('@').unwrap().1;
+    let id:Uuid=sqlx::query_scalar("INSERT INTO mailboxes(tenant_id,address,domain,quota_bytes)
+        SELECT tenant_id,$2,domain,$4 FROM domains WHERE tenant_id=$1 AND domain=$3 AND verified_at IS NOT NULL RETURNING mailbox_id")
+        .bind(g.tenant).bind(&address).bind(domain).bind(req.quota_bytes).fetch_optional(&mut *g.tx).await?
+        .ok_or(Error(StatusCode::CONFLICT,"domain_not_verified"))?;
+    g.change(
+        "mailbox.created",
+        id.to_string(),
+        json!({"mailbox_id":id,"address":address}),
+    )
+    .await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Settings {
+    active: bool,
+    quota_bytes: Option<i64>,
+}
+pub(super) async fn update(
+    Admin(mut g): Admin,
+    Path(id): Path<Uuid>,
+    Json(req): Json<Settings>,
+) -> Reply {
+    sqlx::query("UPDATE mailboxes SET active=$1,quota_bytes=$2 WHERE tenant_id=$3 AND mailbox_id=$4 RETURNING mailbox_id")
+        .bind(req.active).bind(req.quota_bytes).bind(g.tenant).bind(id).fetch_one(&mut *g.tx).await?;
+    g.change(
+        "mailbox.updated",
+        id.to_string(),
+        json!({"mailbox_id":id,"active":req.active,"quota_bytes":req.quota_bytes}),
+    )
+    .await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Key {
+    mailbox_id: Uuid,
+    scope: String,
+    #[serde(default)]
+    push_register: bool,
+    expires_in_seconds: Option<i32>,
+}
+pub(super) async fn issue(Admin(mut g): Admin, Json(req): Json<Key>) -> Reply {
+    if !matches!(req.scope.as_str(), "mail:read" | "mail:send")
+        || req.expires_in_seconds.is_some_and(|n| n < 1)
+        || (req.push_register && req.scope != "mail:read")
+    {
+        return Err(INVALID);
+    }
+    sqlx::query("SELECT 1 FROM mailboxes WHERE mailbox_id=$1 AND tenant_id=$2 AND active")
+        .bind(req.mailbox_id)
+        .bind(g.tenant)
+        .fetch_one(&mut *g.tx)
+        .await?;
+    let key = db::issue(
+        &mut g.tx,
+        g.tenant,
+        Some(req.mailbox_id),
+        &req.scope,
+        req.push_register,
+        req.expires_in_seconds,
+    )
+    .await?;
+    g.change("key.issued", key["key_id"].as_str().unwrap().into(), key)
+        .await
+}
+
+pub(super) async fn revoke(Admin(mut g): Admin, Path(id): Path<Uuid>) -> Reply {
+    sqlx::query("UPDATE api_keys SET revoked_at=coalesce(revoked_at,now()) WHERE tenant_id=$1 AND key_id=$2 RETURNING key_id")
+        .bind(g.tenant).bind(id).fetch_one(&mut *g.tx).await?;
+    g.change("key.revoked", id.to_string(), json!({"revoked":true}))
+        .await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Relay {
+    provider: String,
+    region: Option<String>,
+    username: Option<String>,
+    password: String,
+}
+
+// Generated Maddy configuration expands macros and quotes. Reject that syntax at
+// the boundary instead of trying to escape it.
+fn credentials(req: &Relay) -> Result<Value, Error> {
+    let username = match (
+        &*req.provider,
+        req.region.as_deref(),
+        req.username.as_deref(),
+    ) {
+        ("resend", None, None) => "resend",
+        ("ses", Some(region), Some(user)) if relay::valid_region(region) => user,
+        _ => return Err(INVALID),
+    };
+    if ![username, &req.password]
+        .iter()
+        .all(|s| relay::valid_credential(s))
+    {
+        return Err(INVALID);
+    }
+    Ok(json!({"username":username,"password":req.password}))
+}
+
+pub(super) async fn relay(
+    Admin(mut g): Admin,
+    State(app): State<App>,
+    Json(req): Json<Relay>,
+) -> Reply {
+    let context = relay::context(g.tenant, &req.provider, req.region.as_deref());
+    let secret = credentials(&req)?.to_string();
+    let sealed = secrets::seal(&app.master, &context, secret.as_bytes()).map_err(|_| SEALING)?;
+    sqlx::query("INSERT INTO relay_settings(tenant_id,provider,region,encrypted_credentials) VALUES($1,$2,$3,$4)
+        ON CONFLICT(tenant_id) DO UPDATE SET provider=$2,region=$3,encrypted_credentials=$4,version=gen_random_uuid(),updated_at=now()")
+        .bind(g.tenant).bind(&req.provider).bind(&req.region).bind(sealed).execute(&mut *g.tx).await?;
+    g.change("relay.updated", req.provider, json!({"configured":true}))
+        .await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Sending {
+    daily_recipients: i32,
+}
+pub(super) async fn sending(Admin(mut g): Admin, Json(req): Json<Sending>) -> Reply {
+    sqlx::query("UPDATE tenants SET daily_recipients=$1 WHERE tenant_id=$2")
+        .bind(req.daily_recipients)
+        .bind(g.tenant)
+        .execute(&mut *g.tx)
+        .await?;
+    let value = json!({"daily_recipients":req.daily_recipients});
+    let tenant = g.tenant.to_string();
+    g.change("tenant.sending", tenant, value).await
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "provider", rename_all = "lowercase", deny_unknown_fields)]
+pub(super) enum Callback {
+    Resend { signing_secret: String },
+    Ses { topic_arn: String },
+}
+pub(super) async fn callbacks(
+    Admin(mut g): Admin,
+    State(app): State<App>,
+    Json(req): Json<Callback>,
+) -> Reply {
+    let (provider, topic, sealed) = match req {
+        Callback::Resend { signing_secret } => {
+            let key = super::callbacks::signing_key(&signing_secret).ok_or(INVALID)?;
+            let context = super::callbacks::context(g.tenant);
+            let sealed = secrets::seal(&app.master, &context, &key).map_err(|_| SEALING)?;
+            ("resend", None, Some(sealed))
+        }
+        Callback::Ses { topic_arn } => {
+            super::callbacks::topic_region(&topic_arn).ok_or(INVALID)?;
+            ("ses", Some(topic_arn), None)
+        }
+    };
+    sqlx::query("INSERT INTO callback_settings(tenant_id,provider,topic_arn,encrypted_secret) VALUES($1,$2,$3,$4)
+        ON CONFLICT(tenant_id,provider) DO UPDATE SET topic_arn=$3,encrypted_secret=$4,updated_at=now()")
+        .bind(g.tenant).bind(provider).bind(topic).bind(sealed).execute(&mut *g.tx).await?;
+    let path = format!("/v1/callbacks/{provider}/{}", g.tenant);
+    g.change("callback.updated", provider.into(), json!({"path":path}))
+        .await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Suppression {
+    address: String,
+}
+pub(super) async fn suppress(Admin(mut g): Admin, Json(req): Json<Suppression>) -> Reply {
+    let address = req.address.to_ascii_lowercase();
+    if !address.contains('@') || address.len() > 254 || address.chars().any(char::is_control) {
+        return Err(INVALID);
+    }
+    sqlx::query("INSERT INTO suppressions(tenant_id,address,reason) VALUES($1,$2,'manual') ON CONFLICT DO NOTHING")
+        .bind(g.tenant).bind(&address).execute(&mut *g.tx).await?;
+    let value = json!({"address":address,"suppressed":true});
+    g.change("suppression.added", address, value).await
+}
+pub(super) async fn unsuppress(Admin(mut g): Admin, Path(address): Path<String>) -> Reply {
+    let address = address.to_ascii_lowercase();
+    sqlx::query("DELETE FROM suppressions WHERE tenant_id=$1 AND address=$2 RETURNING address")
+        .bind(g.tenant)
+        .bind(&address)
+        .fetch_one(&mut *g.tx)
+        .await?;
+    let value = json!({"address":address,"suppressed":false});
+    g.change("suppression.removed", address, value).await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Resolution {
+    action: String,
+}
+// Only a person who checked the provider can settle an unknown outcome.
+pub(super) async fn resolve(
+    Admin(mut g): Admin,
+    Path(id): Path<Uuid>,
+    Json(req): Json<Resolution>,
+) -> Reply {
+    let status = match &*req.action {
+        "retry" => "queued",
+        "accepted" => "accepted",
+        "failed" => "failed",
+        _ => return Err(INVALID),
+    };
+    let current: String =
+        sqlx::query_scalar("SELECT status FROM sends WHERE tenant_id=$1 AND send_id=$2 FOR UPDATE")
+            .bind(g.tenant)
+            .bind(id)
+            .fetch_one(&mut *g.tx)
+            .await?;
+    if current != "unknown" {
+        return Err(Error(StatusCode::CONFLICT, "outcome_already_known"));
+    }
+    sqlx::query(
+        "UPDATE sends SET status=$3,error=CASE WHEN $3='failed' THEN 'resolved_by_admin' END,
+        content=CASE WHEN $3='queued' THEN content END,data_at=NULL,attempts=CASE WHEN $3='queued' THEN 0 ELSE attempts END,
+        next_attempt_at=clock_timestamp(),expires_at=clock_timestamp()+interval '24 hours',updated_at=clock_timestamp()
+        WHERE tenant_id=$1 AND send_id=$2",
+    )
+    .bind(g.tenant)
+    .bind(id)
+    .bind(status)
+    .execute(&mut *g.tx)
+    .await?;
+    let value = json!({"id":id,"status":status});
+    let action = format!("send.resolved.{}", req.action);
+    g.change(&action, id.to_string(), value).await
+}
+
+// A bounded recovery pass handles only this tenant and mailbox.
+pub(super) async fn recover(Admin(mut g): Admin, Path(id): Path<Uuid>) -> Reply {
+    sqlx::query("SELECT 1 FROM tenants WHERE tenant_id=$1 FOR UPDATE")
+        .bind(g.tenant)
+        .fetch_one(&mut *g.tx)
+        .await?;
+    sqlx::query(
+        "SELECT 1 FROM mailboxes WHERE tenant_id=$1 AND mailbox_id=$2 AND active FOR UPDATE",
+    )
+    .bind(g.tenant)
+    .bind(id)
+    .fetch_one(&mut *g.tx)
+    .await?;
+    let held:Vec<Uuid>=sqlx::query_scalar("SELECT object_id FROM mail WHERE tenant_id=$1 AND mailbox_id=$2 AND state='held' ORDER BY received_at,object_id LIMIT 100")
+        .bind(g.tenant).bind(id).fetch_all(&mut *g.tx).await?;
+    let mut count = 0;
+    for obj in held {
+        if !crate::inbox::promote(&mut g.tx, g.tenant, id, obj).await? {
+            break;
+        }
+        count += 1;
+    }
+    let remaining: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM mail WHERE tenant_id=$1 AND mailbox_id=$2 AND state='held'",
+    )
+    .bind(g.tenant)
+    .bind(id)
+    .fetch_one(&mut *g.tx)
+    .await?;
+    g.change(
+        "mailbox.recovered",
+        id.to_string(),
+        json!({"released":count,"remaining":remaining}),
+    )
+    .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn relay_secrets_require_the_right_tenant() {
+        let mut req = Relay {
+            provider: "resend".into(),
+            username: None,
+            region: None,
+            password: "secret".into(),
+        };
+        let (tenant, master) = (Uuid::new_v4(), [42; 32]);
+        let secret = credentials(&req).ok().unwrap().to_string();
+        let context = |id| relay::context(id, "resend", None);
+        let sealed = secrets::seal(&master, &context(tenant), secret.as_bytes()).unwrap();
+        assert!(secrets::open(&master, &context(Uuid::new_v4()), &sealed).is_err());
+        let opened = secrets::open(&master, &context(tenant), &sealed).unwrap();
+        assert_eq!(opened, secret.as_bytes());
+        for bad in ["{env:HOME}", "$(x)", "a\"b", "a\\", "a b", "a\nb", ""] {
+            req.password = bad.into();
+            assert!(credentials(&req).is_err(), "{bad}");
+        }
+    }
+}

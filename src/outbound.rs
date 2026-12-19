@@ -1,0 +1,439 @@
+//! Durable outbound jobs. Maddy relays synchronously, so each reply describes
+//! what the provider said. FayMail owns every retry.
+use crate::{
+    db::{self, begin},
+    relay,
+};
+use anyhow::{Result, bail, ensure};
+use mail_builder::MessageBuilder;
+use serde::{Deserialize, Serialize};
+use sqlx::PgPool;
+use std::{env, time::Duration};
+use tokio::{
+    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
+    net::UnixStream,
+    time::{sleep, timeout},
+};
+use uuid::Uuid;
+
+const WORKERS: usize = 4;
+// Both stages together stay below the ten-minute lease set by fay_claim_send.
+const SETUP: Duration = Duration::from_secs(240);
+const RESPONSE: Duration = Duration::from_secs(300);
+
+#[derive(Serialize, Deserialize, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct Content {
+    pub subject: String,
+    pub text: Option<String>,
+    pub html: Option<String>,
+}
+
+#[derive(Debug, PartialEq)]
+enum Outcome {
+    Accepted(i32),
+    Retry(&'static str, Option<i32>),
+    Failed(&'static str, Option<i32>),
+    /// The provider may have the message. Never resend automatically.
+    Unknown(Option<i32>),
+}
+use Outcome::*;
+
+struct Reply {
+    code: i32,
+    text: String,
+}
+
+impl Reply {
+    /// Maddy invents these for its own network errors, sometimes with a 5xx
+    /// code. They carry no statement from the provider.
+    fn synthetic(&self) -> bool {
+        [
+            "Network I/O error",
+            "Internal server error",
+            "High load, try again later",
+            "DNS error",
+        ]
+        .iter()
+        .any(|s| self.text.contains(s))
+    }
+
+    /// `sent` is true once the message body has left the worker.
+    fn outcome(&self, sent: bool) -> Outcome {
+        let code = Some(self.code);
+        match self.code {
+            _ if self.synthetic() && sent => Unknown(code),
+            _ if self.synthetic() => Retry("relay_unavailable", code),
+            250 if sent => Accepted(250),
+            // Fixable by the tenant admin, so keep the job until it expires.
+            530 | 534 | 535 | 538 if !sent => Retry("relay_authentication_failed", code),
+            400..=499 => Retry("provider_deferred", code),
+            500..=599 => Failed("provider_rejected", code),
+            _ if sent => Unknown(code),
+            _ => Retry("relay_unavailable", code),
+        }
+    }
+}
+
+struct Smtp(BufReader<UnixStream>);
+
+impl Smtp {
+    async fn reply(&mut self) -> Result<Reply> {
+        let mut text = String::new();
+        for _ in 0..64 {
+            let mut line = String::new();
+            (&mut self.0).take(4096).read_line(&mut line).await?;
+            ensure!(
+                line.ends_with('\n') && line.is_char_boundary(3) && line.len() > 4,
+                "invalid relay reply"
+            );
+            text.push_str(line[4..].trim_end());
+            if line.as_bytes()[3] != b'-' {
+                let code = line[..3].parse()?;
+                return Ok(Reply { code, text });
+            }
+        }
+        bail!("relay reply too long")
+    }
+
+    async fn command(&mut self, line: &str) -> Result<Reply> {
+        self.0
+            .get_mut()
+            .write_all(format!("{line}\r\n").as_bytes())
+            .await?;
+        self.reply().await
+    }
+
+    /// Everything up to the 354 prompt. No provider has seen the message yet.
+    async fn prepare(&mut self, from: &str, to: &[String]) -> Result<Option<Outcome>> {
+        let greeting = self.reply().await?;
+        if greeting.code != 220 {
+            return Ok(Some(greeting.outcome(false)));
+        }
+        let mut commands = vec!["EHLO faymail.local".into(), format!("MAIL FROM:<{from}>")];
+        commands.extend(to.iter().map(|addr| format!("RCPT TO:<{addr}>")));
+        for line in commands {
+            let reply = self.command(&line).await?;
+            if !matches!(reply.code, 250 | 251) {
+                // One refused recipient stops the whole message. Dropping the
+                // connection aborts the provider transaction.
+                return Ok(Some(reply.outcome(false)));
+            }
+        }
+        let reply = self.command("DATA").await?;
+        Ok((reply.code != 354).then(|| reply.outcome(false)))
+    }
+
+    async fn transmit(&mut self, raw: &[u8]) -> Result<Reply> {
+        self.0.get_mut().write_all(&stuff(raw)).await?;
+        self.reply().await
+    }
+}
+
+/// Escape leading dots and terminate the message.
+fn stuff(raw: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(raw.len() + 64);
+    for line in raw.split_inclusive(|b| *b == b'\n') {
+        if line.starts_with(b".") {
+            out.push(b'.');
+        }
+        out.extend_from_slice(line);
+    }
+    if !out.ends_with(b"\r\n") {
+        out.extend_from_slice(b"\r\n");
+    }
+    out.extend_from_slice(b".\r\n");
+    out
+}
+
+#[derive(sqlx::FromRow)]
+struct Job {
+    address: String,
+    recipients: Vec<String>,
+    content: sqlx::types::Json<Content>,
+    created: i64,
+    attempts: i32,
+    allowed: bool,
+    suppressed: bool,
+    provider: Option<String>,
+    version: Option<Uuid>,
+}
+
+fn mime(id: Uuid, job: &Job) -> Result<Vec<u8>> {
+    let content = &job.content.0;
+    let domain = job.address.split_once('@').map_or("", |p| p.1);
+    let mut msg = MessageBuilder::new()
+        .message_id(format!("{id}@{domain}"))
+        .date(job.created)
+        .from(job.address.as_str())
+        .to(job
+            .recipients
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>())
+        .subject(content.subject.as_str());
+    // Provider-specific correlation. Both values are our own UUID.
+    let raw = |v: String| mail_builder::headers::raw::Raw::new(v);
+    msg = match job.provider.as_deref() {
+        Some("resend") => msg.header("Resend-Idempotency-Key", raw(id.to_string())),
+        _ => msg.header("X-SES-MESSAGE-TAGS", raw(format!("faymail={id}"))),
+    };
+    if let Some(text) = &content.text {
+        msg = msg.text_body(text.as_str());
+    }
+    if let Some(html) = &content.html {
+        msg = msg.html_body(html.as_str());
+    }
+    Ok(msg.write_to_vec()?)
+}
+
+struct Worker {
+    pool: PgPool,
+    retry_seconds: f64,
+}
+
+impl Worker {
+    async fn submit(&self, tenant: Uuid, id: Uuid, lease: Uuid) -> Result<(Outcome, i32)> {
+        let mut tx = begin(&self.pool, tenant).await?;
+        let job: Job = sqlx::query_as(
+            "SELECT m.address,s.recipients,s.content,extract(epoch FROM s.created_at)::bigint AS created,s.attempts,
+            m.active AND d.verified_at IS NOT NULL AS allowed,
+            EXISTS(SELECT 1 FROM suppressions x WHERE x.tenant_id=s.tenant_id
+                AND x.address IN (SELECT lower(r) FROM unnest(s.recipients) r)) AS suppressed,
+            r.provider,r.version
+            FROM sends s JOIN mailboxes m USING(tenant_id,mailbox_id) JOIN domains d USING(tenant_id,domain)
+            LEFT JOIN relay_settings r USING(tenant_id)
+            WHERE s.tenant_id=$1 AND s.send_id=$2 AND s.lease_id=$3",
+        )
+        .bind(tenant)
+        .bind(id)
+        .bind(lease)
+        .fetch_one(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        let attempts = job.attempts;
+        let done = |outcome| Ok((outcome, attempts));
+        if !job.allowed {
+            return done(Failed("mailbox_disabled", None));
+        }
+        if job.suppressed {
+            return done(Failed("recipient_suppressed", None));
+        }
+        let Some(version) = job.version else {
+            return done(Retry("relay_not_configured", None));
+        };
+        let raw = mime(id, &job)?;
+        // A missing socket means these credentials are not deployed yet.
+        let Ok(stream) = UnixStream::connect(relay::socket(tenant, version)).await else {
+            return done(Retry("relay_not_deployed", None));
+        };
+        let mut smtp = Smtp(BufReader::new(stream));
+        match timeout(SETUP, smtp.prepare(&job.address, &job.recipients)).await {
+            Ok(Ok(None)) => (),
+            Ok(Ok(Some(outcome))) => return done(outcome),
+            _ => return done(Retry("relay_unavailable", None)),
+        }
+        // Commit the point of no return. A worker that lost its lease, or whose
+        // relay settings changed, stops here with nothing sent.
+        let mut tx = begin(&self.pool, tenant).await?;
+        let current = sqlx::query(
+            "UPDATE sends s SET data_at=clock_timestamp(),lease_expires_at=clock_timestamp()+interval '10 minutes'
+            WHERE tenant_id=$1 AND send_id=$2 AND lease_id=$3
+            AND EXISTS(SELECT 1 FROM relay_settings r WHERE r.tenant_id=s.tenant_id AND r.version=$4)",
+        )
+        .bind(tenant)
+        .bind(id)
+        .bind(lease)
+        .bind(version)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+        tx.commit().await?;
+        if current != 1 {
+            return done(Retry("relay_changed", None));
+        }
+        done(match timeout(RESPONSE, smtp.transmit(&raw)).await {
+            Ok(Ok(reply)) => reply.outcome(true),
+            _ => Unknown(None),
+        })
+    }
+
+    async fn finish(
+        &self,
+        tenant: Uuid,
+        id: Uuid,
+        lease: Uuid,
+        outcome: &Outcome,
+        attempts: i32,
+    ) -> Result<(), sqlx::Error> {
+        let (status, error, code) = match *outcome {
+            Accepted(code) => ("accepted", None, Some(code)),
+            Retry(error, code) => ("queued", Some(error), code),
+            Failed(error, code) => ("failed", Some(error), code),
+            Unknown(code) => ("unknown", Some("response_lost"), code),
+        };
+        // Exponential from the base delay, capped at an hour, with jitter.
+        let delay = (self.retry_seconds * 2f64.powi((attempts - 1).clamp(0, 12))).min(3600.0)
+            * (0.75 + rand::random::<f64>() / 2.0);
+        let mut tx = begin(&self.pool, tenant).await?;
+        // The row lock orders this decision against a concurrent provider callback.
+        sqlx::query("SELECT 1 FROM sends WHERE tenant_id=$1 AND send_id=$2 FOR UPDATE")
+            .bind(tenant)
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query(
+            "WITH next AS (SELECT CASE
+                WHEN $4='unknown' AND EXISTS(SELECT 1 FROM send_events WHERE tenant_id=$1 AND send_id=$2) THEN 'accepted'
+                WHEN $4='queued' AND expires_at<clock_timestamp()+$7*interval '1 second' THEN 'failed'
+                ELSE $4 END AS status FROM sends WHERE tenant_id=$1 AND send_id=$2)
+            UPDATE sends s SET status=next.status,
+                error=CASE WHEN next.status<>'accepted' THEN $5 END,smtp_code=$6,
+                content=CASE WHEN next.status IN ('accepted','failed') THEN NULL ELSE content END,
+                next_attempt_at=clock_timestamp()+$7*interval '1 second',
+                lease_id=NULL,lease_expires_at=NULL,updated_at=clock_timestamp()
+            FROM next WHERE tenant_id=$1 AND send_id=$2 AND lease_id=$3",
+        )
+        .bind(tenant)
+        .bind(id)
+        .bind(lease)
+        .bind(status)
+        .bind(error)
+        .bind(code)
+        .bind(delay)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await
+    }
+
+    async fn step(&self) -> Result<bool> {
+        let Some((tenant, id, lease)) =
+            sqlx::query_as::<_, (Uuid, Uuid, Uuid)>("SELECT * FROM fay_claim_send()")
+                .fetch_optional(&self.pool)
+                .await?
+        else {
+            return Ok(false);
+        };
+        let (outcome, attempts) = self.submit(tenant, id, lease).await?;
+        if !matches!(outcome, Accepted(_)) {
+            eprintln!("Send {id}: {outcome:?}");
+        }
+        // Losing this write would turn a known result into an unknown one.
+        for pause in [1, 5, 20, 60] {
+            if self
+                .finish(tenant, id, lease, &outcome, attempts)
+                .await
+                .is_ok()
+            {
+                return Ok(true);
+            }
+            sleep(Duration::from_secs(pause)).await;
+        }
+        bail!("could not record the result of {id}")
+    }
+}
+
+pub async fn run() -> Result<()> {
+    let retry_seconds: f64 = env::var("FAY_SEND_RETRY_SECONDS")
+        .unwrap_or_else(|_| "30".into())
+        .parse()?;
+    ensure!(
+        (0.1..=3600.0).contains(&retry_seconds),
+        "invalid FAY_SEND_RETRY_SECONDS"
+    );
+    let pool = db::runtime().await?;
+    let mut tasks = tokio::task::JoinSet::new();
+    for _ in 0..WORKERS {
+        let worker = Worker {
+            pool: pool.clone(),
+            retry_seconds,
+        };
+        tasks.spawn(async move {
+            loop {
+                match worker.step().await {
+                    Ok(true) => continue,
+                    Ok(false) => sleep(Duration::from_secs(1)).await,
+                    // The lease expires and the claim function resolves the job.
+                    Err(e) => {
+                        let database = e.is::<sqlx::Error>();
+                        eprintln!(
+                            "Send worker: {}",
+                            if database {
+                                "database error".into()
+                            } else {
+                                e.to_string()
+                            }
+                        );
+                        sleep(Duration::from_secs(5)).await
+                    }
+                }
+            }
+        });
+    }
+    println!("Send worker ready");
+    // The loops never return. A panic in one of them stops the process.
+    if let Some(Err(e)) = tasks.join_next().await {
+        return Err(e.into());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn reply(code: i32, text: &str) -> Reply {
+        Reply {
+            code,
+            text: text.into(),
+        }
+    }
+
+    #[test]
+    fn lost_responses_are_never_rejections() {
+        // Both strings come from Maddy 0.9.8, including its 554 for a plain EOF.
+        for (code, text) in [
+            (450, "4.4.2 Network I/O error (msg ID = x)"),
+            (554, "5.0.0 Internal server error (msg ID = x)"),
+        ] {
+            assert_eq!(reply(code, text).outcome(true), Unknown(Some(code)));
+            let before = reply(code, text).outcome(false);
+            assert_eq!(before, Retry("relay_unavailable", Some(code)));
+        }
+        assert_eq!(reply(250, "2.0.0 OK").outcome(true), Accepted(250));
+        assert!(matches!(reply(451, "busy").outcome(true), Retry(..)));
+        assert!(matches!(reply(550, "no").outcome(true), Failed(..)));
+        assert!(matches!(reply(535, "bad key").outcome(false), Retry(..)));
+    }
+
+    #[test]
+    fn mime_round_trip() {
+        let content = Content {
+            subject: "Grüße ".repeat(40),
+            text: Some(format!(".dot\nsecond\n{}", "x".repeat(5000))),
+            html: Some("<p>Olá</p>".into()),
+        };
+        let job = Job {
+            address: "alice@one.test".into(),
+            recipients: vec!["a@b.test".into(), "O'Neil+x@c.test".into()],
+            content: sqlx::types::Json(content.clone()),
+            created: 1_700_000_000,
+            attempts: 1,
+            allowed: true,
+            suppressed: false,
+            provider: Some("resend".into()),
+            version: None,
+        };
+        let id = Uuid::new_v4();
+        let raw = mime(id, &job).unwrap();
+        for line in raw.split_inclusive(|b| *b == b'\n') {
+            assert!(line.ends_with(b"\r\n") && line.len() <= 1000 && line.is_ascii());
+        }
+        let parsed = crate::inbox::parse(&raw).unwrap();
+        assert_eq!(parsed.subject().unwrap().trim(), content.subject.trim());
+        assert_eq!(parsed.message_id().unwrap(), format!("{id}@one.test"));
+        let text = parsed.text_bodies().next().unwrap().replace("\r\n", "\n");
+        assert_eq!(text.trim_end(), content.text.unwrap());
+        assert_eq!(stuff(b".a\r\nb"), b"..a\r\nb\r\n.\r\n");
+    }
+}

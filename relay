@@ -1,0 +1,21 @@
+#!/bin/sh
+# ./relay apply   Render, validate and activate current tenant relay settings.
+# ./relay ARGS    Pass other arguments to Compose, such as logs or down.
+set -eu
+cd "$(dirname "$0")"
+export FAY_UID="$(id -u)" FAY_GID="$(id -g)"
+umask 077
+compose() {
+    # FAY_RELAY_OVERRIDE adds one Compose file, for example to join another network.
+    docker compose -f compose.relay.yaml ${FAY_RELAY_OVERRIDE:+-f "$FAY_RELAY_OVERRIDE"} "$@"
+}
+if [ "${1:-}" != apply ]; then
+    compose "$@"
+    exit
+fi
+"${FAY_BIN:-target/debug/faymail}" relays
+compose run --rm --no-deps --entrypoint "/bin/maddy -config /relay/candidate.conf" relay verify-config
+mv .local/relay/candidate.conf .local/relay/maddy.conf
+# Restart instead of SIGUSR2. Maddy 0.9.8 handles only one reload, then ignores
+# signals. A graceful stop lets active submissions finish. Queued jobs wait.
+compose up -d --force-recreate --no-deps relay

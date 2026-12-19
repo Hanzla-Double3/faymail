@@ -1,0 +1,223 @@
+use super::*;
+use crate::{inbox, storage::Object};
+
+const UNAVAILABLE: Error = Error(StatusCode::SERVICE_UNAVAILABLE, "mail_storage_unavailable");
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct SyncRequest {
+    last_email_id: String,
+    limit: Option<u32>,
+}
+
+impl Grant {
+    fn inbox(&self) -> Result<Uuid, Error> {
+        let id = self.mailbox.ok_or(DENIED)?;
+        self.require(id, "mail:read")?;
+        Ok(id)
+    }
+}
+
+pub(super) async fn sync(mut g: Grant, Json(request): Json<SyncRequest>) -> Reply {
+    let mailbox = g.inbox()?;
+    let limit = request.limit.unwrap_or(50).min(100) as usize;
+    let cursor = request.last_email_id;
+    if cursor.is_empty() || !cursor.bytes().all(|b| b.is_ascii_digit()) || limit == 0 {
+        return Err(INVALID);
+    }
+    let after = cursor.parse::<i64>().map_err(|_| INVALID)?;
+    let mut rows: Vec<Value> = sqlx::query_scalar(
+        "SELECT jsonb_build_object(
+        'id',email_id::text,'from',metadata->'from','subject',metadata->'subject',
+        'received_at',received_at,'has_attachments',jsonb_array_length(metadata->'attachments')>0,
+        'size_bytes',size_bytes,'parse_warning',metadata->'parse_warning')
+        FROM mail WHERE tenant_id=$1 AND mailbox_id=$2 AND email_id>$3 AND state='ready'
+        ORDER BY email_id LIMIT $4",
+    )
+    .bind(g.tenant)
+    .bind(mailbox)
+    .bind(after)
+    .bind((limit + 1) as i64)
+    .fetch_all(&mut *g.tx)
+    .await?;
+    let more = rows.len() > limit;
+    rows.truncate(limit);
+    let next = rows
+        .last()
+        .and_then(|v| v["id"].as_str())
+        .unwrap_or(&cursor);
+    g.finish(json!({"emails":rows,"next_last_email_id":next,"has_more":more}))
+        .await
+}
+
+#[derive(sqlx::FromRow)]
+struct Record {
+    object_id: Uuid,
+    backend: String,
+    checksum: Vec<u8>,
+    metadata: Value,
+}
+
+async fn load(mut g: Grant, app: &App, id: i64) -> Result<(Value, Vec<u8>), Error> {
+    let mailbox = g.inbox()?;
+    let record: Record = sqlx::query_as(
+        "SELECT object_id,backend,checksum,
+        metadata || jsonb_build_object('id',email_id::text,'received_at',received_at,
+        'size_bytes',size_bytes,'envelope_from',envelope_from) AS metadata
+        FROM mail WHERE tenant_id=$1 AND mailbox_id=$2 AND email_id=$3 AND state='ready'",
+    )
+    .bind(g.tenant)
+    .bind(mailbox)
+    .bind(id)
+    .fetch_one(&mut *g.tx)
+    .await?;
+    let obj = Object {
+        tenant: g.tenant,
+        mailbox,
+        id: record.object_id,
+    };
+    g.tx.commit().await?;
+    if record.backend != app.store.name() {
+        return Err(UNAVAILABLE);
+    }
+    let bytes = app.store.get(&obj).await.map_err(|_| UNAVAILABLE)?;
+    if Sha256::digest(&bytes)[..] != record.checksum {
+        return Err(UNAVAILABLE);
+    }
+    Ok((record.metadata, bytes))
+}
+
+pub(super) async fn detail(g: Grant, State(app): State<App>, Path(id): Path<i64>) -> Reply {
+    let (mut meta, bytes) = load(g, &app, id).await?;
+    let (text, html) = tokio::task::spawn_blocking(move || bodies(&bytes))
+        .await
+        .map_err(|_| UNAVAILABLE)?;
+    meta["text"] = json!(text);
+    meta["html"] = json!(html);
+    Ok(Json(meta))
+}
+
+fn download(bytes: Vec<u8>, filename: String) -> Response {
+    // No sender-controlled values in response headers, including MIME types.
+    (
+        [
+            (header::CONTENT_TYPE, "application/octet-stream".to_string()),
+            (
+                header::CONTENT_DISPOSITION,
+                format!("attachment; filename=\"{filename}\""),
+            ),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_string()),
+        ],
+        bytes,
+    )
+        .into_response()
+}
+
+pub(super) async fn raw(
+    g: Grant,
+    State(app): State<App>,
+    Path(id): Path<i64>,
+) -> Result<Response, Error> {
+    let (_, bytes) = load(g, &app, id).await?;
+    Ok(download(bytes, format!("mail-{id}.eml")))
+}
+
+pub(super) async fn attachment(
+    g: Grant,
+    State(app): State<App>,
+    Path((id, part)): Path<(i64, usize)>,
+) -> Result<Response, Error> {
+    let (meta, bytes) = load(g, &app, id).await?;
+    if meta["attachments"].get(part).is_none() {
+        return Err(MISSING);
+    }
+    let content = tokio::task::spawn_blocking(move || {
+        let message = inbox::parse(&bytes)?;
+        message
+            .attachments()
+            .nth(part)
+            .map(|attachment| attachment.decoded().into_owned())
+    })
+    .await
+    .map_err(|_| UNAVAILABLE)?
+    .ok_or(MISSING)?;
+    Ok(download(content, format!("attachment-{id}-{part}.bin")))
+}
+
+// HTML is a secondary view. Only formatting survives. No attributes, links,
+// embedded media, CSS or remote requests. Large HTML remains available in raw MIME.
+fn bodies(raw: &[u8]) -> (Option<String>, Option<String>) {
+    let Some(message) = inbox::parse(raw) else {
+        return (None, None);
+    };
+    let text = message
+        .text_bodies()
+        .map(|part| part.into_owned())
+        .collect::<Vec<_>>();
+    let text = (!text.is_empty()).then(|| text.join("\n"));
+    let mut html = String::new();
+    for part in message
+        .html_body()
+        .filter(|p| matches!(p.kind(), mail_parser::PartKind::Html))
+    {
+        if let Some(value) = part.text() {
+            if html.len() + value.len() > 512 * 1024 {
+                return (text, None);
+            }
+            html.push_str(&value);
+        }
+    }
+    let html = (!html.is_empty()).then(|| {
+        ammonia::Builder::default()
+            .tags(
+                [
+                    "p",
+                    "br",
+                    "div",
+                    "strong",
+                    "b",
+                    "i",
+                    "em",
+                    "u",
+                    "s",
+                    "pre",
+                    "code",
+                    "ul",
+                    "ol",
+                    "li",
+                    "blockquote",
+                    "h1",
+                    "h2",
+                    "h3",
+                    "h4",
+                    "table",
+                    "thead",
+                    "tbody",
+                    "tr",
+                    "td",
+                    "th",
+                    "hr",
+                ]
+                .into_iter()
+                .collect(),
+            )
+            .tag_attributes(Default::default())
+            .generic_attributes(Default::default())
+            .link_rel(None)
+            .clean(&html)
+            .to_string()
+    });
+    (text, html)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn html_is_inert() {
+        let raw=b"From: x@y.test\r\nContent-Type: text/html\r\n\r\n<p style='color:red' onclick='x()'>Hello <b>World</b></p><img src='https://test.invalid'><script>alert(1)</script>";
+        let (text, html) = bodies(raw);
+        assert!(text.unwrap().contains("Hello"));
+        assert_eq!(html.unwrap(), "<p>Hello <b>World</b></p>");
+    }
+}

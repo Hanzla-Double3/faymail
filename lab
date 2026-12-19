@@ -1,0 +1,7 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")"
+export FAY_UID="$(id -u)" FAY_GID="$(id -g)"
+umask 077
+mkdir -p .local/routes .local/queue .local/sockets
+exec docker compose "$@"

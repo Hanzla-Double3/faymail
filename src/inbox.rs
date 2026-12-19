@@ -1,0 +1,223 @@
+//! Each envelope recipient is committed independently. A staging record tracks
+//! the object across the non-transactional filesystem/S3 write.
+use crate::{
+    db::{self, Tx, begin},
+    storage::{Object, Store},
+};
+use anyhow::{Result, ensure};
+use mail_parser::{Message, MessageParser};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use sqlx::PgPool;
+use std::{env, sync::Arc};
+use uuid::Uuid;
+
+pub struct Receiver {
+    pool: PgPool,
+    store: Store,
+    recovery_bytes: i64,
+    runtime: tokio::runtime::Handle,
+}
+
+pub async fn receive() -> Result<()> {
+    let recovery_bytes = env::var("FAY_RECOVERY_BYTES")
+        .unwrap_or_else(|_| "67108864".into())
+        .parse()?;
+    ensure!(recovery_bytes >= 0, "negative recovery capacity");
+    let receiver = Receiver {
+        pool: db::runtime().await?,
+        store: Store::configured()?,
+        recovery_bytes,
+        runtime: tokio::runtime::Handle::current(),
+    };
+    // Dedicated std threads run blocking socket sessions. Tokio drives DB and object I/O.
+    crate::transport::listen(Some(Arc::new(receiver)))
+}
+
+pub fn parse(raw: &[u8]) -> Option<Message<'_>> {
+    MessageParser::new()
+        .max_depth(24)
+        .max_parts(512)
+        .max_encoded_nesting(2)
+        .parse(raw)
+}
+
+fn field(value: Option<&str>) -> Option<String> {
+    value.map(|s| s.chars().filter(|c| !c.is_control()).take(512).collect())
+}
+
+fn metadata(raw: &[u8]) -> Value {
+    let Some(msg) = parse(raw) else {
+        return json!({"from":null,"subject":null,"parse_warning":true,"attachments":[]});
+    };
+    let attachments:Vec<_>=msg.attachments().enumerate().map(|(i,part)| {
+        let mime=part.content_type().map(|c|format!("{}/{}",c.ctype(),c.subtype().unwrap_or("octet-stream")));
+        json!({"part":i,"name":field(part.attachment_name()),"content_type":field(mime.as_deref()),"size_bytes":part.decoded_len()})
+    }).collect();
+    let damaged = msg.parts().any(|p| {
+        let multipart = p
+            .content_type()
+            .is_some_and(|t| t.ctype().eq_ignore_ascii_case("multipart"));
+        p.has_problems()
+            || (multipart && p.children().next().is_none())
+            || (!p.is_multipart() && !p.decoded_checked().1.is_empty())
+    });
+    json!({"from":field(msg.from().and_then(|a|a.first()).and_then(|m|m.address())),
+        "subject":field(msg.subject()),"message_id":field(msg.message_id()),
+        "parse_warning":damaged,"attachments":attachments})
+}
+
+async fn duplicate(tx: &mut Tx, obj: &Object, sender: &str, hash: &[u8]) -> Result<bool> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM mail
+        WHERE tenant_id=$1 AND mailbox_id=$2 AND checksum=$3 AND envelope_from=$4
+        AND state IN ('ready','held') AND received_at>clock_timestamp()-interval '48 hours')",
+    )
+    .bind(obj.tenant)
+    .bind(obj.mailbox)
+    .bind(hash)
+    .bind(sender)
+    .fetch_one(&mut **tx)
+    .await?)
+}
+
+impl Receiver {
+    pub fn deliver(&self, recipient: &str, sender: &str, raw: &[u8]) -> &'static str {
+        match self.runtime.block_on(self.ingest(recipient, sender, raw)) {
+            Ok(status) => status,
+            Err(e) => {
+                // Do not put mail content, addresses or provider URLs in protocol replies.
+                eprintln!(
+                    "LMTP delivery deferred: {}",
+                    if e.is::<sqlx::Error>() {
+                        "database error"
+                    } else {
+                        "storage error"
+                    }
+                );
+                "451 4.3.0 delivery temporarily unavailable"
+            }
+        }
+    }
+
+    async fn ingest(&self, recipient: &str, sender: &str, raw: &[u8]) -> Result<&'static str> {
+        const OK: &str = "250 2.0.0 stored";
+        let Some((tenant, mailbox)) =
+            sqlx::query_as::<_, (Uuid, Uuid)>("SELECT * FROM fay_route($1)")
+                .bind(recipient)
+                .fetch_optional(&self.pool)
+                .await?
+        else {
+            return Ok("451 4.1.1 no verified recipient mapping");
+        };
+        let obj = Object {
+            tenant,
+            mailbox,
+            id: Uuid::new_v4(),
+        };
+        let size = raw.len() as i64;
+        let hash = Sha256::digest(raw).to_vec();
+        let mut tx = begin(&self.pool, tenant).await?;
+        if duplicate(&mut tx, &obj, sender, &hash).await? {
+            return Ok(OK);
+        }
+        sqlx::query("INSERT INTO mail(tenant_id,mailbox_id,object_id,backend,size_bytes,checksum,envelope_from,metadata)
+            VALUES($1,$2,$3,$4,$5,$6,$7,$8)")
+            .bind(tenant).bind(mailbox).bind(obj.id).bind(self.store.name()).bind(size)
+            .bind(&hash).bind(sender).bind(metadata(raw)).execute(&mut *tx).await?;
+        tx.commit().await?;
+
+        self.store.put(&obj, raw.to_vec()).await?;
+        let mut tx = begin(&self.pool, tenant).await?;
+        sqlx::query("SELECT 1 FROM tenants WHERE tenant_id=$1 FOR UPDATE")
+            .bind(tenant)
+            .fetch_one(&mut *tx)
+            .await?;
+        // A concurrent retry might have committed while this object was uploading.
+        let (state, status) = if duplicate(&mut tx, &obj, sender, &hash).await? {
+            ("discard", OK)
+        } else if promote(&mut tx, tenant, mailbox, obj.id).await? {
+            tx.commit().await?;
+            return Ok(OK);
+        } else {
+            let held:i64=sqlx::query_scalar("SELECT coalesce(sum(size_bytes),0)::bigint FROM mail WHERE tenant_id=$1 AND state='held'")
+                .bind(tenant).fetch_one(&mut *tx).await?;
+            if size > self.recovery_bytes - held {
+                eprintln!("Recovery full for tenant {tenant}");
+                ("discard", "452 4.2.2 recovery full")
+            } else {
+                eprintln!("Message held for tenant {tenant}, mailbox {mailbox}");
+                ("held", "250 2.0.0 held for recovery")
+            }
+        };
+        sqlx::query("UPDATE mail SET state=$4 WHERE tenant_id=$1 AND mailbox_id=$2 AND object_id=$3 AND state='uploading' RETURNING object_id")
+            .bind(tenant).bind(mailbox).bind(obj.id).bind(state).fetch_one(&mut *tx).await?;
+        tx.commit().await?;
+        // Never delete on an ambiguous commit. The cleanup command resolves stale attempts.
+        if state == "discard" && self.store.delete(&obj).await.is_ok() {
+            let mut tx = begin(&self.pool, tenant).await?;
+            forget(&mut tx, &obj).await?;
+            tx.commit().await?;
+        }
+        Ok(status)
+    }
+}
+
+pub async fn promote(
+    tx: &mut Tx,
+    tenant: Uuid,
+    mailbox: Uuid,
+    obj: Uuid,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar("SELECT fay_promote($1,$2,$3)")
+        .bind(tenant)
+        .bind(mailbox)
+        .bind(obj)
+        .fetch_one(&mut **tx)
+        .await
+}
+
+async fn forget(tx: &mut Tx, obj: &Object) -> Result<()> {
+    sqlx::query("DELETE FROM mail WHERE tenant_id=$1 AND mailbox_id=$2 AND object_id=$3 AND state='discard'")
+        .bind(obj.tenant).bind(obj.mailbox).bind(obj.id).execute(&mut **tx).await?;
+    Ok(())
+}
+
+pub async fn cleanup() -> Result<()> {
+    let pool = db::operator().await?;
+    let store = Store::configured()?;
+    let abandoned: Vec<(Uuid, Uuid, Uuid)> = sqlx::query_as(
+        "UPDATE mail SET state='discard' WHERE backend=$1 AND
+        (state='discard' OR (state='uploading' AND received_at<now()-interval '24 hours'))
+        RETURNING tenant_id,mailbox_id,object_id",
+    )
+    .bind(store.name())
+    .fetch_all(&pool)
+    .await?;
+    let mut removed = 0;
+    for (tenant, mailbox, id) in abandoned {
+        let obj = Object {
+            tenant,
+            mailbox,
+            id,
+        };
+        store.delete(&obj).await?;
+        let mut tx = pool.begin().await?;
+        forget(&mut tx, &obj).await?;
+        tx.commit().await?;
+        removed += 1;
+    }
+    println!("Removed {removed} abandoned uploads");
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn damaged_multipart() {
+        let raw =
+            b"From: x@y.test\r\nContent-Type: multipart/mixed; boundary=missing\r\n\r\ninvalid\r\n";
+        assert_eq!(metadata(raw)["parse_warning"], true);
+    }
+}

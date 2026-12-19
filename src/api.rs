@@ -1,0 +1,210 @@
+mod admin;
+mod callbacks;
+mod mail;
+mod send;
+use crate::db::{self, Tx};
+use axum::{
+    Json, Router,
+    extract::{DefaultBodyLimit, FromRequestParts, Path, State},
+    http::{StatusCode, header, request::Parts},
+    response::{IntoResponse, Response},
+    routing::{delete, get, post, put},
+};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use sqlx::PgPool;
+use std::{env, sync::Arc};
+use uuid::Uuid;
+
+#[derive(Clone)]
+struct App {
+    pool: PgPool,
+    store: Arc<crate::storage::Store>,
+    master: Arc<crate::secrets::Master>,
+    sns: Arc<callbacks::Sns>,
+}
+
+struct Error(StatusCode, &'static str);
+impl IntoResponse for Error {
+    fn into_response(self) -> Response {
+        (self.0, Json(json!({"error":self.1}))).into_response()
+    }
+}
+impl From<sqlx::Error> for Error {
+    fn from(err: sqlx::Error) -> Self {
+        match err {
+            sqlx::Error::RowNotFound => MISSING,
+            sqlx::Error::Database(e) if e.is_unique_violation() => {
+                Error(StatusCode::CONFLICT, "already_exists")
+            }
+            sqlx::Error::Database(e) if e.is_check_violation() => INVALID,
+            other => {
+                eprintln!(
+                    "database error: {:?}",
+                    other.as_database_error().and_then(|e| e.code())
+                );
+                Error(StatusCode::INTERNAL_SERVER_ERROR, "database_error")
+            }
+        }
+    }
+}
+const INVALID: Error = Error(StatusCode::BAD_REQUEST, "invalid_request");
+const MISSING: Error = Error(StatusCode::NOT_FOUND, "not_found");
+const DENIED: Error = Error(StatusCode::FORBIDDEN, "insufficient_scope");
+const SEALING: Error = Error(StatusCode::INTERNAL_SERVER_ERROR, "encryption_failed");
+const UNAUTHORIZED: Error = Error(StatusCode::UNAUTHORIZED, "invalid_key");
+type Reply = Result<Json<Value>, Error>;
+
+struct Grant {
+    tx: Tx,
+    tenant: Uuid,
+    key: Uuid,
+    mailbox: Option<Uuid>,
+    scope: String,
+    push: bool,
+}
+
+impl FromRequestParts<App> for Grant {
+    type Rejection = Error;
+    async fn from_request_parts(parts: &mut Parts, state: &App) -> Result<Self, Error> {
+        let token = parts
+            .headers
+            .get(header::AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.strip_prefix("Bearer "))
+            .ok_or(UNAUTHORIZED)?;
+        let (id, secret) = token
+            .strip_prefix("fm_")
+            .and_then(|v| v.split_once('_'))
+            .ok_or(UNAUTHORIZED)?;
+        let tenant = Uuid::parse_str(id).map_err(|_| UNAUTHORIZED)?;
+        if secret.len() != 64 || !secret.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(UNAUTHORIZED);
+        }
+        let mut tx = db::begin(&state.pool, tenant).await?;
+        let (key,mailbox,scope,push)=sqlx::query_as::<_,(Uuid,Option<Uuid>,String,bool)>(
+            "UPDATE api_keys k SET last_used_at=now() WHERE tenant_id=$1 AND digest=$2
+            AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at>now())
+            AND (mailbox_id IS NULL OR EXISTS(SELECT 1 FROM mailboxes m WHERE m.tenant_id=k.tenant_id AND m.mailbox_id=k.mailbox_id AND active))
+            RETURNING key_id,mailbox_id,scope,push_register")
+            .bind(tenant).bind(Sha256::digest(token.as_bytes()).to_vec()).fetch_optional(&mut *tx).await?.ok_or(UNAUTHORIZED)?;
+        Ok(Self {
+            tx,
+            tenant,
+            key,
+            mailbox,
+            scope,
+            push,
+        })
+    }
+}
+
+impl Grant {
+    async fn finish(self, value: Value) -> Reply {
+        self.tx.commit().await?;
+        Ok(Json(value))
+    }
+    fn require(&self, mailbox: Uuid, scope: &str) -> Result<(), Error> {
+        if self.mailbox != Some(mailbox) {
+            return Err(MISSING);
+        }
+        if self.scope != scope && !(scope == "push:register" && self.push) {
+            return Err(DENIED);
+        }
+        Ok(())
+    }
+}
+
+async fn me(g: Grant) -> Reply {
+    let result = json!({"tenant_id":g.tenant,"key_id":g.key,"mailbox_id":g.mailbox,"scope":g.scope,"push_register":g.push});
+    g.finish(result).await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Access {
+    scope: String,
+}
+
+// Exercise the same scope and mailbox guard that sync and send will use.
+async fn access(mut g: Grant, Path(id): Path<Uuid>, Json(req): Json<Access>) -> Reply {
+    if !matches!(
+        req.scope.as_str(),
+        "mail:send" | "mail:read" | "push:register"
+    ) {
+        return Err(INVALID);
+    }
+    g.require(id, &req.scope)?;
+    let address: String = sqlx::query_scalar(
+        "SELECT address FROM mailboxes WHERE tenant_id=$1 AND mailbox_id=$2 AND active",
+    )
+    .bind(g.tenant)
+    .bind(id)
+    .fetch_one(&mut *g.tx)
+    .await?;
+    g.finish(json!({"address":address,"scope":req.scope})).await
+}
+
+pub async fn run() -> anyhow::Result<()> {
+    let state = App {
+        pool: db::runtime().await?,
+        store: Arc::new(crate::storage::Store::configured()?),
+        master: Arc::new(crate::secrets::master()?),
+        sns: Arc::new(callbacks::Sns::new()?),
+    };
+    let router = Router::new()
+        .route("/v1/me", get(me))
+        .route("/v1/mail/sync", post(mail::sync))
+        .route("/v1/mail/{id}", get(mail::detail))
+        .route("/v1/mail/{id}/raw", get(mail::raw))
+        .route("/v1/mail/{id}/attachments/{part}", get(mail::attachment))
+        .route("/v1/admin/mailboxes/{id}/recover", post(admin::recover))
+        .route("/v1/mailboxes/{id}/access", post(access))
+        .route("/v1/admin", get(admin::overview))
+        .route("/v1/admin/quota", put(admin::quota))
+        .route("/v1/admin/domains", post(admin::domain))
+        .route("/v1/admin/domains/{domain}/verify", post(admin::verify))
+        .route("/v1/admin/mailboxes", post(admin::mailbox))
+        .route("/v1/admin/mailboxes/{id}", put(admin::update))
+        .route("/v1/admin/relay", put(admin::relay))
+        .route("/v1/admin/keys", post(admin::issue))
+        .route("/v1/admin/keys/{id}", delete(admin::revoke))
+        .route("/v1/admin/sending", put(admin::sending))
+        .route("/v1/admin/callbacks", put(admin::callbacks))
+        .route("/v1/admin/suppressions", post(admin::suppress))
+        .route(
+            "/v1/admin/suppressions/{address}",
+            delete(admin::unsuppress),
+        )
+        .route("/v1/admin/sends/{id}/resolve", post(admin::resolve))
+        // Reads its own larger body after checking the key.
+        .route("/v1/send", post(send::submit))
+        .route("/v1/send/{id}", get(send::status))
+        .route(
+            "/v1/callbacks/resend/{tenant}",
+            post(callbacks::resend).layer(DefaultBodyLimit::max(524288)),
+        )
+        .route(
+            "/v1/callbacks/ses/{tenant}",
+            post(callbacks::ses).layer(DefaultBodyLimit::max(524288)),
+        )
+        .layer(DefaultBodyLimit::max(16384))
+        .layer(axum::middleware::map_response(
+            |mut response: Response| async move {
+                response.headers_mut().insert(
+                    header::CACHE_CONTROL,
+                    header::HeaderValue::from_static("no-store"),
+                );
+                response
+            },
+        ))
+        .with_state(state);
+    let port: u16 = env::var("FAY_API_PORT")
+        .unwrap_or_else(|_| "8080".into())
+        .parse()?;
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;
+    println!("FayMail listening on {}", listener.local_addr()?);
+    axum::serve(listener, router).await?;
+    Ok(())
+}

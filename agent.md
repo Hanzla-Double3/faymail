@@ -1,0 +1,56 @@
+# Working on FayMail
+
+FayMail is a multi-tenant Rust mail API built on stock Maddy. **Phases 1–4 are complete locally. Phase 5 is next.** Live-provider checks for Phase 4 are still open. Read [PHASES.md](PHASES.md) for verified scope, [ARCHITECTURE.md](ARCHITECTURE.md) for design decisions and [SETUP.md](SETUP.md) for commands and API examples.
+
+## Code map
+
+| Area | Start here |
+|---|---|
+| CLI and generated Maddy tables | [src/main.rs](src/main.rs), [config/maddy.conf](config/maddy.conf) |
+| SMTP lab and private LMTP sessions | [src/transport.rs](src/transport.rs), [compose.yaml](compose.yaml) |
+| PostgreSQL roles, migrations and key issuance | [src/db.rs](src/db.rs), [migrations](migrations), [compose.db.yaml](compose.db.yaml) |
+| HTTP routing, grants and tenant administration | [src/api.rs](src/api.rs), [src/api/admin.rs](src/api/admin.rs) |
+| Ingestion, retries, recovery and object storage | [src/inbox.rs](src/inbox.rs), [src/storage.rs](src/storage.rs) |
+| Cursor sync and downloads | [src/api/mail.rs](src/api/mail.rs) |
+| Send API, idempotency and limits | [src/api/send.rs](src/api/send.rs) |
+| Send worker and SMTP outcomes | [src/outbound.rs](src/outbound.rs) |
+| Outbound Maddy configuration | [src/relay.rs](src/relay.rs), [relay](relay), [compose.relay.yaml](compose.relay.yaml) |
+| Resend and SES callbacks | [src/api/callbacks.rs](src/api/callbacks.rs) |
+| Credential encryption | [src/secrets.rs](src/secrets.rs) |
+
+## Working rules
+
+- Keep all mail access API-based. Preserve separate mailbox read and send keys. Derive tenant, mailbox and From address from authenticated grants.
+- Use the restricted runtime role and transaction-local tenant context. Keep the owner URL for operator commands. Add new numbered migrations for schema changes and update grants and row-security checks in `src/db.rs`.
+- Keep the tenant-before-mailbox lock order. Publish a cursor, quota charge and event atomically. Perform object storage and provider requests outside that transaction.
+- Never resend automatically once `data_at` is committed. Maddy 0.9.8 reports a lost provider response as 450 or 554, so `outbound.rs` matches its synthetic messages and records `unknown`. Recheck those strings when upgrading Maddy.
+- Keep the credential version in each relay socket name. Activate changes with `./relay apply`. Do not use SIGUSR2, since Maddy 0.9.8 ignores signals after its first reload.
+- Route incoming mail by envelope recipient. Preserve Bcc isolation, raw bytes and per-recipient LMTP status. Keep retry handling independent of sender-supplied Message-ID.
+- Preserve local storage as the default and S3-compatible storage as optional. Test both for changes to ingestion or retrieval.
+- Use synthetic mail and disposable test resources. Keep credentials, real messages, `.env` and `.local/` out of version control. The supplied Maddy lab is offline. `serve` captures fixtures and `receive` persists mail. They use the same socket.
+- Keep future UI work in vanilla JavaScript and Tailwind CSS. Web Push and signed webhooks are planned. Native APNs and FCM are deferred. The owner will choose the license.
+
+## Verification
+
+Run from the repository root with Rust, Python 3, OpenSSL, Docker and Compose available.
+
+```sh
+cargo fmt --check
+cargo test --locked
+cargo clippy --locked --all-targets -- -D warnings
+python3 tests/transport.py
+python3 tests/foundation.py
+python3 tests/storage.py
+python3 tests/inbox.py
+python3 tests/sending.py
+```
+
+The Python suites create temporary resources. DNS answers and provider endpoints are simulated. Report which checks ran and distinguish local results from live-provider verification.
+
+## Next implementation
+
+Before relying on Phase 4 in production, run the [live-provider checks](PHASES.md#phase-4--sending--complete-locally) with controlled accounts.
+
+Phase 5 consumes `mail_events` for Web Push and signed webhooks, then adds the dashboard. Reuse the lease pattern in `fay_claim_send` for dispatch and `src/secrets.rs` for endpoint secrets. Unlike sends, notification jobs can be retried safely after a lost response.
+
+When a phase changes, update [PHASES.md](PHASES.md), the architecture status and relevant setup examples together.

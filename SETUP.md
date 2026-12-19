@@ -1,0 +1,223 @@
+# FayMail setup
+
+Use Linux, current stable Rust and the BIND `dig` utility. Run commands from the repository root. The Rust API runs on the host and binds only to loopback. Keep this development service private. The administration API uses bearer keys. Browser sessions and a dashboard come later.
+
+## 1. Pick one PostgreSQL setup
+
+**Local Compose** generates random secrets in a new mode-0600 `.env`. It refuses to overwrite an existing file. The default database port is 55439. Override it with `FAY_DB_PORT` when generating settings.
+
+```sh
+python3 scripts/init-local.py
+docker compose -f compose.db.yaml up -d --wait
+```
+
+The database uses a named volume. Stop it with `docker compose -f compose.db.yaml down`. Initial role creation runs on first initialization only. Preserve the credentials and master key when restarting.
+
+**Existing PostgreSQL** uses a dedicated database and two logins. Create a migration owner with permission to create tables in public and an ordinary application login with no ownership, elevated privileges or role memberships. Use [the environment example](.env.example) to configure both URLs and a random 32-byte hex master key. Use URL-encoded passwords. Non-loopback PostgreSQL connections require `sslmode=verify-full`. Add `sslrootcert=/path/to/ca.pem` when a private CA is needed.
+
+The migration command grants the application login access to the FayMail tables. The API checks that row-level security applies to its connection. The operator commands use the owner connection. Keep `MIGRATION_DATABASE_URL` and Compose passwords out of the runtime environment in deployed installations. Store the master key separately from database backups. Losing it makes saved relay credentials unusable.
+
+## 2. Bootstrap
+
+```sh
+cargo build --locked
+target/debug/faymail migrate
+target/debug/faymail tenant-create "Example" 1073741824
+target/debug/faymail api
+```
+
+The second argument to tenant-create is the tenant-wide byte limit. Save the returned JSON token securely when it is printed. Only its hash and a short prefix are retained. Use `target/debug/faymail admin-key TENANT_UUID` to issue another admin token, then revoke the old key through the API. The default API port is 8080. Override with `FAY_API_PORT`.
+
+## 3. Provision a mailbox
+
+In another terminal, set `ADMIN_KEY` to the token using a secret manager or interactive shell input. The following Bash example assumes a domain you control.
+
+```bash
+read -rsp "Admin key: " ADMIN_KEY
+echo
+fay_request() {
+    curl -sS --fail-with-body -X "$1" "http://127.0.0.1:8080/v1/$2" \
+        -H "Authorization: Bearer $ADMIN_KEY" -H "Content-Type: application/json" \
+        "${@:3}"
+}
+fay_request GET me
+fay_request POST admin/domains -d '{"domain":"example.org"}'
+```
+
+Publish the exact TXT value at the returned record name. After DNS propagation, run the following commands with your own domain. Verification uses the system resolver and requires an exact match. Only one tenant can verify a domain. Pending claims do not block another owner.
+
+```bash
+fay_request POST admin/domains/example.org/verify
+fay_request POST admin/mailboxes -d '{"address":"hello@example.org","quota_bytes":104857600}'
+fay_request GET admin
+```
+
+Use the returned mailbox UUID to issue a key. Save each token at creation. Use `mail:read` for inbox access or `mail:send` for sending. Only a read key can include `push_register:true`.
+
+```bash
+fay_request POST admin/keys -d '{"mailbox_id":"MAILBOX_UUID","scope":"mail:send","expires_in_seconds":86400}'
+fay_request POST admin/keys -d '{"mailbox_id":"MAILBOX_UUID","scope":"mail:read","push_register":true}'
+```
+
+Use the mailbox token as the bearer credential for `POST /v1/mailboxes/{mailbox_id}/access` with a body such as `{"scope":"mail:send"}`. This checks the grant and returns the bound address. Invalid, expired or revoked keys return 401, incorrect scopes 403 and inaccessible mailbox IDs 404. A disabled mailbox blocks its keys until reactivation.
+
+### Other routes
+
+All admin paths require the tenant's admin key. Never pass a tenant ID in the request body.
+
+| Method and path | Body or result |
+|---|---|
+| GET /v1/me | Current tenant, key ID, mailbox binding and grant |
+| GET /v1/admin | Tenant, domains, mailboxes, key metadata, relay settings and last 50 audit entries |
+| PUT /v1/admin/quota | `{"quota_bytes":1073741824}` |
+| PUT /v1/admin/mailboxes/{id} | Replace settings with `{"active":true,"quota_bytes":null}`. Null or omitted quota clears the mailbox cap |
+| PUT /v1/admin/relay | Resend uses `{"provider":"resend","password":"API_KEY"}`. SES uses `{"provider":"ses","region":"us-east-1","username":"SMTP_USER","password":"SMTP_PASSWORD"}` |
+| DELETE /v1/admin/keys/{id} | Revoke a key by its UUID |
+
+Use positive integer byte limits. The tenant cap always applies. Delivery checks both limits atomically. Relay credentials are encrypted with XChaCha20-Poly1305 and bound to tenant, provider and region. Saving settings does not contact the provider. They take effect after `./relay apply`, described in [section 6](#6-send). Credentials cannot contain quotes, backslashes, dollar signs or braces.
+
+Run `target/debug/faymail routes-db` after provisioning to export active, verified recipients and mock relay sender lists to the [offline lab](README.md). This replaces the lab's generated TOML-based lists. Stop Maddy before changing relay assignments. A mailbox without a relay remains receive-only in the lab.
+
+## 4. Raw mail storage
+
+Storage is installation-wide. Local disk is the default under `.local/objects`. Set `FAY_STORAGE_DIR` to a private persistent directory to change it. For S3-compatible storage, set `FAY_STORAGE=s3` plus the bucket, region and credentials shown in [.env.example](.env.example). Supply an HTTPS endpoint for custom services and enable path-style addressing if required. Use an existing private bucket with read, write and delete access under `mail/`. Plain HTTP is accepted only for loopback test servers.
+
+```sh
+target/debug/faymail storage-check
+```
+
+This writes, reads, compares and deletes a synthetic message under generated tenant, mailbox and object UUIDs. An invalid backend fails instead of silently switching storage. Changing the backend does not migrate data. Phase 1 captures stay local under `.local/capture`. The receiver and API use the same storage adapter.
+
+## 5. Receive and sync
+
+Apply migrations again when upgrading. Run the API and receiver as separate processes with the same runtime database URL and storage settings. The receiver needs no owner credentials. Stop the offline `serve` fixture before starting `receive` since both bind `.local/sockets/inbox.sock`.
+
+```sh
+cargo build --locked
+target/debug/faymail migrate
+target/debug/faymail routes-db
+target/debug/faymail receive
+```
+
+In a second terminal, run `./lab up -d` and `target/debug/faymail api`. This Maddy configuration is private and offline. It accepts local SMTP over a Unix socket, queues the message and delivers to the persistent LMTP receiver. Test with a verified address that you provisioned. Use the same working directory for all processes.
+
+```sh
+python3 - <<'PY'
+import sys
+sys.path.insert(0, "tests")
+from transport import send
+send("inbound", "sender@outside.test", [("hello@example.org", 250)], "First message")
+PY
+```
+
+Use the mailbox's read token. The server derives the mailbox and tenant from the key. Admin and send keys cannot read mail.
+
+```bash
+read -rsp "Inbox key: " INBOX_KEY
+echo
+fay_inbox() {
+    curl --fail-with-body -sS "http://127.0.0.1:8080/v1/mail/$1" \
+        -H "Authorization: Bearer $INBOX_KEY" "${@:2}"
+}
+fay_inbox sync -H 'Content-Type: application/json' -d '{"last_email_id":"0","limit":50}'
+fay_inbox 1
+fay_inbox 1/raw -o first.eml
+# Only if attachment 0 appears in the message details
+fay_inbox 1/attachments/0 -o attachment.bin
+```
+
+- **POST /v1/mail/sync** accepts a decimal string cursor. Results are ordered by increasing mailbox ID sequence. Save `next_last_email_id` only after storing the page, then fetch another page while `has_more` is true. Empty pages preserve the supplied cursor. The default page contains up to 50 summaries, capped at 100.
+- **GET /v1/mail/{id}** returns envelope sender, parsed sender, subject, Message-ID, received timestamp, byte count, plain text, optional sanitized HTML and attachment descriptors. HTML keeps formatting tags only. HTML over 512 KiB is omitted. Render text as text and isolate HTML in a sandbox. A `parse_warning` flags damaged mail. Raw bytes remain available.
+- **GET /v1/mail/{id}/raw** downloads the stored MIME bytes. **GET /v1/mail/{id}/attachments/{part}** downloads the decoded attachment by zero-based part number. Both use server-generated filenames and force binary downloads. The original display name is untrusted metadata. Missing or corrupt stored objects return 503. Mail outside the key's mailbox is inaccessible.
+
+### Capacity and recovery
+
+Each ready copy consumes its raw MIME byte count in the tenant and mailbox counters. Byte-identical retries from the same envelope sender to the same mailbox within 48 hours share one copy. This may combine genuinely identical deliveries. Maddy normally adds a distinct Received header to new SMTP transactions.
+
+Mail over quota or addressed to a recently disabled mailbox is held separately. The default emergency allowance is 64 MiB per tenant, adjustable with `FAY_RECOVERY_BYTES` on the receiver. Held mail remains private and has no sync ID. Monitor receiver logs and `GET /v1/admin` under `recovery`. If the allowance is exhausted the recipient gets temporary LMTP status 452. Unknown routes and storage outages return 451. Monitor the Maddy queue before retry exhaustion. The lab deliberately uses short retry intervals.
+
+After raising a quota or reactivating a mailbox, use the admin token to run `POST /v1/admin/mailboxes/{id}/recover`. Each call promotes up to 100 copies, oldest first, stopping at the first that cannot fit. Repeat until `remaining` reaches zero. A released copy receives a new cursor and a durable event. Notification dispatch is planned for Phase 5.
+
+Run `target/debug/faymail cleanup` with the operator URL and the original storage settings to remove discarded objects and unfinished uploads older than 24 hours. This command leaves held and ready mail intact. Back up the raw store with PostgreSQL. Keep the configured backend, directory or bucket stable. There is no automatic storage migration. The current implementation is append-only.
+
+## 6. Send
+
+Sending uses a second Maddy container with outbound network access. **With real credentials, these steps deliver real mail.**
+
+1. Verify your domain with Resend or SES, then save the credentials with `PUT admin/relay`.
+2. Start the worker alongside the API. It needs only the runtime database URL.
+3. Run `./relay apply` as the operator. It needs the owner database URL and master key. It renders `.local/relay/maddy.conf` with mode 0600, checks it and restarts the relay. Submissions in progress finish first.
+
+```sh
+cargo build --locked
+target/debug/faymail migrate
+target/debug/faymail send-worker
+# In another terminal
+./relay apply
+./relay logs -f
+```
+
+Run `./relay apply` again after any tenant changes its relay settings. Until then, that tenant's jobs stay queued with `relay_not_deployed`. Other tenants' jobs wait during the short restart. `./relay down` stops the relay.
+
+```bash
+read -rsp "Send key: " SEND_KEY
+echo
+curl --fail-with-body -sS http://127.0.0.1:8080/v1/send \
+    -H "Authorization: Bearer $SEND_KEY" -H "Content-Type: application/json" \
+    -H "Idempotency-Key: order-123-receipt" \
+    -d '{"to":["buyer@example.net"],"subject":"Receipt","text":"Thanks for your order."}'
+curl --fail-with-body -sS http://127.0.0.1:8080/v1/send/SEND_UUID -H "Authorization: Bearer $SEND_KEY"
+```
+
+Supply `text`, `html` or both, up to 1 MiB together, and 1 to 50 distinct recipients. All recipients see each other in the To header. `Idempotency-Key` is required. Reuse it when retrying a request whose response you missed.
+
+| Response | Meaning |
+|---|---|
+| 202 | Queued, or the existing job for a repeated key |
+| 409 `idempotency_key_reused` | The key was used with different content |
+| 409 `relay_not_configured` | The tenant has no relay settings |
+| 422 `recipient_suppressed` | A recipient bounced, complained or was blocked |
+| 429 `daily_recipient_limit` | The tenant reached its UTC daily limit |
+
+The [architecture](ARCHITECTURE.md#6-sending-through-maddy) describes each status. Retries start after `FAY_SEND_RETRY_SECONDS`, double up to an hour and stop after 24 hours.
+
+### Sending administration
+
+| Method and path | Body or result |
+|---|---|
+| PUT /v1/admin/sending | `{"daily_recipients":1000}`. Zero blocks new sends |
+| POST /v1/admin/sends/{id}/resolve | `{"action":"retry"}`, `"accepted"` or `"failed"` for an unknown send. Check the provider's log first, since a retry can deliver a second copy |
+| POST /v1/admin/suppressions | `{"address":"user@example.net"}` |
+| DELETE /v1/admin/suppressions/{address} | Allow the address again |
+
+`GET /v1/admin` lists unknown sends, suppressions, callback settings and send counts by status.
+
+### Delivery callbacks
+
+Expose only the callback paths through an HTTPS reverse proxy. Both commands return the path to register.
+
+**Resend** — Create a webhook for the `email.*` events and save its signing secret.
+
+```bash
+fay_request PUT admin/callbacks -d '{"provider":"resend","signing_secret":"whsec_..."}'
+```
+
+**Amazon SES** — Create a standard SNS topic with `SignatureVersion` set to `2`, since FayMail rejects version 1. Save its ARN before adding the HTTPS subscription, which FayMail then confirms. Publish events to the topic from a configuration set, and make that set the default for your SES identity. The API needs outbound HTTPS access to SNS.
+
+```bash
+fay_request PUT admin/callbacks -d '{"provider":"ses","topic_arn":"arn:aws:sns:us-east-1:123456789012:faymail"}'
+```
+
+## 7. Repeatable checks
+
+```sh
+cargo test --locked
+cargo clippy --locked --all-targets -- -D warnings
+python3 tests/foundation.py
+python3 tests/storage.py
+python3 tests/transport.py
+python3 tests/inbox.py
+python3 tests/sending.py
+```
+
+The Python suites require Docker, Compose, OpenSSL and Python 3.10+. They use disposable test directories, PostgreSQL 17 through Compose, a standalone PostgreSQL 16 container, simulated DNS TXT responses, Adobe S3Mock, stock Maddy and a fake SMTP provider on an internal Docker network. They do not use live tenant accounts, external mail providers or a production bucket.
