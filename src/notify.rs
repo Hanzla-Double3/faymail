@@ -8,7 +8,7 @@ use crate::{
     secrets::{self, Master},
 };
 use anyhow::{Result, ensure};
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use reqwest::{StatusCode, header};
 use serde_json::json;
 use sha2::Sha256;
