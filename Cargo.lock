@@ -733,7 +733,7 @@ dependencies = [
  "dotenvy",
  "hex",
  "hkdf 0.12.4",
- "hmac 0.12.1",
+ "hmac 0.13.0",
  "mail-builder",
  "mail-parser",
  "p256",
