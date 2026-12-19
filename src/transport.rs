@@ -119,7 +119,7 @@ fn capture(sink: &str, recipient: &str, raw: &[u8]) -> Result<()> {
     ensure!(super::valid_address(recipient), "invalid fixture recipient");
     let dir = Path::new(".local/capture").join(sink).join(recipient);
     fs::create_dir_all(&dir)?;
-    let hash = format!("{:x}", Sha256::digest(raw));
+    let hash = hex::encode(Sha256::digest(raw));
     let mut file = NamedTempFile::new_in(&dir)?;
     file.write_all(raw)?;
     file.as_file().sync_all()?;

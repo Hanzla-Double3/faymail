@@ -1,6 +1,7 @@
 version: 2
 updates:
-  - {package-ecosystem: cargo, directory: /, schedule: {interval: weekly}, groups: {rust: {patterns: ["*"], update-types: [minor, patch]}}}
+  # The crypto crates share base traits, so they only build when updated together.
+  - {package-ecosystem: cargo, directory: /, schedule: {interval: weekly}, groups: {crypto: {patterns: [sha2, hmac, hkdf, aes-gcm, chacha20poly1305, p256]}, rust: {patterns: ["*"], update-types: [minor, patch]}}}
   - {package-ecosystem: npm, directory: /web, schedule: {interval: monthly}}
   - {package-ecosystem: docker, directory: /, schedule: {interval: monthly}}
   - {package-ecosystem: github-actions, directory: /, schedule: {interval: monthly}}

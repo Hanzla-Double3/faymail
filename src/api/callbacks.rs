@@ -3,7 +3,7 @@
 use super::*;
 use axum::{body::Bytes, http::HeaderMap};
 use base64::{Engine, engine::general_purpose::STANDARD};
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use std::{
     collections::HashMap,
     sync::Mutex,
