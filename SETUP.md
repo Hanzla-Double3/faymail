@@ -171,15 +171,35 @@ curl --fail-with-body -sS http://127.0.0.1:8080/v1/send \
 curl --fail-with-body -sS http://127.0.0.1:8080/v1/send/SEND_UUID -H "Authorization: Bearer $SEND_KEY"
 ```
 
-Supply `text`, `html` or both, up to 1 MiB together, and 1 to 50 distinct recipients. All recipients see each other in the To header. `Idempotency-Key` is required. Reuse it when retrying a request whose response you missed.
+Supply `text`, `html` or both, up to 1 MiB together. `Idempotency-Key` is required. Reuse it when retrying a request whose response you missed.
+
+| Optional field | Value |
+|---|---|
+| `cc` | More recipients. `to` and `cc` can have 50 distinct addresses together, and `to` needs at least one. Everyone sees both lists |
+| `reply_to` | One address that receives replies instead of the mailbox |
+| `attachments` | Up to 20 files, 10 MiB together. Each has a `name`, base64 `content` and an optional `content_type` |
+
+```bash
+jq -n --rawfile file <(base64 -w0 invoice.pdf) '{to: ["buyer@example.net"], cc: ["accounts@example.net"],
+    reply_to: "billing@example.org", subject: "Invoice", text: "Your invoice is attached.",
+    attachments: [{name: "invoice.pdf", content_type: "application/pdf", content: $file}]}' |
+    curl --fail-with-body -sS http://127.0.0.1:8080/v1/send \
+        -H "Authorization: Bearer $SEND_KEY" -H "Content-Type: application/json" \
+        -H "Idempotency-Key: order-123-invoice" --data-binary @-
+```
+
+FayMail deletes its copy of the files once the outcome is final. Providers have their own size limits and refuse some file types, such as programs. Such a message ends as `failed`.
 
 | Response | Meaning |
 |---|---|
 | 202 | Queued, or the existing job for a repeated key |
 | 409 `idempotency_key_reused` | The key was used with different content |
+| 413 `content_too_large` | The text or the files are over their limit |
 | 409 `relay_not_configured` | The tenant has no relay settings |
 | 422 `recipient_suppressed` | A recipient bounced, complained or was blocked |
 | 429 `daily_recipient_limit` | The tenant reached its UTC daily limit |
+| 429 `attachment_backlog_full` | The tenant has 250 MiB of files in unfinished sends. Settle unknown sends or wait |
+| 429 `too_many_uploads` | The tenant has four requests over 3 MiB in progress. Try again shortly |
 
 The [architecture](ARCHITECTURE.md#6-sending-through-maddy) describes each status. Retries start after `FAY_SEND_RETRY_SECONDS`, double up to an hour and stop after 24 hours.
 

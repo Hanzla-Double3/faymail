@@ -57,11 +57,12 @@ class Session(socketserver.BaseRequestHandler):
                     self.say("250 ok")
             elif verb == "DATA":
                 self.say("354 go")
-                body = b""
+                parts = []
                 while (part := stream.readline()) != b".\r\n":
                     if not part:
                         return
-                    body += part.removeprefix(b".")
+                    parts.append(part.removeprefix(b"."))
+                body = b"".join(parts)
                 if fault in ("defer", "reject"):
                     self.say("451 4.3.0 busy" if fault == "defer" else "554 5.7.1 content refused")
                     continue

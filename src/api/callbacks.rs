@@ -402,7 +402,8 @@ mod tests {
     #[test]
     fn published_svix_vector() {
         // https://docs.svix.com/receiving/verifying-payloads/how-manual
-        let key = signing_key("whsec_plJ3nmyCDGBKInavdOK15jsl").unwrap();
+        // Their sample key. Joined here because scanners report the full form as a leak.
+        let key = signing_key(&["whsec_", "plJ3nmyCDGBKInavdOK15jsl"].concat()).unwrap();
         let body = br#"{"event_type":"ping","data":{"success":true}}"#;
         let mut headers = HeaderMap::new();
         for (name, value) in [

@@ -5,7 +5,8 @@ use crate::{
     relay,
 };
 use anyhow::{Result, bail, ensure};
-use mail_builder::MessageBuilder;
+use base64::{Engine, engine::general_purpose::STANDARD};
+use mail_builder::{MessageBuilder, mime::MimePart};
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
 use std::{env, sync::atomic::Ordering, time::Duration};
@@ -33,6 +34,22 @@ pub struct Content {
     pub subject: String,
     pub text: Option<String>,
     pub html: Option<String>,
+    // Omitted when unused, so that requests without them keep the digest they
+    // had before these fields existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_to: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<Attachment>,
+}
+
+/// Describes one file. Its bytes are in the `attachments` column.
+#[derive(Serialize, Deserialize, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct Attachment {
+    pub name: String,
+    pub content_type: String,
+    pub size_bytes: usize,
+    pub sha256: String,
 }
 
 #[derive(Debug, PartialEq)]
@@ -130,8 +147,9 @@ impl Smtp {
         Ok((reply.code != 354).then(|| reply.outcome(false)))
     }
 
+    /// Takes the output of `stuff`.
     async fn transmit(&mut self, raw: &[u8]) -> Result<Reply> {
-        self.0.get_mut().write_all(&stuff(raw)).await?;
+        self.0.get_mut().write_all(raw).await?;
         self.reply().await
     }
 }
@@ -156,7 +174,9 @@ fn stuff(raw: &[u8]) -> Vec<u8> {
 struct Job {
     address: String,
     recipients: Vec<String>,
+    cc: i32,
     content: sqlx::types::Json<Content>,
+    attachments: Option<Vec<Vec<u8>>>,
     created: i64,
     attempts: i32,
     allowed: bool,
@@ -165,19 +185,40 @@ struct Job {
     version: Option<Uuid>,
 }
 
+/// Base64 in 76-character lines. The library would send text files as text and
+/// change their line endings.
+fn encode(data: &[u8]) -> Vec<u8> {
+    let mut out = String::with_capacity(data.len().div_ceil(57) * 78);
+    for line in data.chunks(57) {
+        STANDARD.encode_string(line, &mut out);
+        out.push_str("\r\n");
+    }
+    out.into_bytes()
+}
+
 fn mime(id: Uuid, job: &Job) -> Result<Vec<u8>> {
     let content = &job.content.0;
     let domain = job.address.split_once('@').map_or("", |p| p.1);
+    let files = job.attachments.as_deref().unwrap_or_default();
+    ensure!(
+        files.len() == content.attachments.len(),
+        "attachments of {id} do not match its content"
+    );
+    let first_cc = job.recipients.len().saturating_sub(job.cc as usize);
+    let (to, cc) = job.recipients.split_at(first_cc);
+    let list = |addresses: &[String]| addresses.to_vec();
     let mut msg = MessageBuilder::new()
         .message_id(format!("{id}@{domain}"))
         .date(job.created)
         .from(job.address.as_str())
-        .to(job
-            .recipients
-            .iter()
-            .map(String::as_str)
-            .collect::<Vec<_>>())
+        .to(list(to))
         .subject(content.subject.as_str());
+    if !cc.is_empty() {
+        msg = msg.cc(list(cc));
+    }
+    if let Some(address) = &content.reply_to {
+        msg = msg.reply_to(address.as_str());
+    }
     // Provider-specific correlation. Both values are our own UUID.
     let raw = |v: String| mail_builder::headers::raw::Raw::new(v);
     msg = match job.provider.as_deref() {
@@ -190,6 +231,12 @@ fn mime(id: Uuid, job: &Job) -> Result<Vec<u8>> {
     if let Some(html) = &content.html {
         msg = msg.html_body(html.as_str());
     }
+    for (file, data) in content.attachments.iter().zip(files) {
+        let part = MimePart::new(file.content_type.as_str(), encode(data))
+            .attachment(file.name.as_str())
+            .transfer_encoding("base64");
+        msg.attachments.get_or_insert_default().push(part);
+    }
     Ok(msg.write_to_vec()?)
 }
 
@@ -201,8 +248,8 @@ struct Worker {
 impl Worker {
     async fn submit(&self, tenant: Uuid, id: Uuid, lease: Uuid) -> Result<(Outcome, i32)> {
         let mut tx = begin(&self.pool, tenant).await?;
-        let job: Job = sqlx::query_as(
-            "SELECT m.address,s.recipients,s.content,extract(epoch FROM s.created_at)::bigint AS created,s.attempts,
+        let mut job: Job = sqlx::query_as(
+            "SELECT m.address,s.recipients,s.cc,s.content,s.attachments,extract(epoch FROM s.created_at)::bigint AS created,s.attempts,
             m.active AND d.verified_at IS NOT NULL AS allowed,
             EXISTS(SELECT 1 FROM suppressions x WHERE x.tenant_id=s.tenant_id
                 AND x.address IN (SELECT lower(r) FROM unnest(s.recipients) r)) AS suppressed,
@@ -228,7 +275,9 @@ impl Worker {
         let Some(version) = job.version else {
             return done(Retry("relay_not_configured", None));
         };
-        let raw = mime(id, &job)?;
+        let raw = stuff(&mime(id, &job)?);
+        // Free the files before waiting on the network.
+        job.attachments = None;
         // A missing socket means these credentials are not deployed yet.
         let Ok(stream) = UnixStream::connect(relay::socket(tenant, version)).await else {
             return done(Retry("relay_not_deployed", None));
@@ -412,10 +461,24 @@ mod tests {
             subject: "Grüße ".repeat(40),
             text: Some(format!(".dot\nsecond\n{}", "x".repeat(5000))),
             html: Some("<p>Olá</p>".into()),
+            reply_to: Some("help@one.test".into()),
+            attachments: [("Jahresabschluß \"1\".csv", "text/csv"), ("a.bin", "x/y")]
+                .map(|(name, kind)| Attachment {
+                    name: name.into(),
+                    content_type: kind.into(),
+                    size_bytes: 0,
+                    sha256: String::new(),
+                })
+                .into(),
         };
+        let files = vec![b"a,b\n.\nc\r\n".repeat(90), (0..=255).collect()];
         let job = Job {
             address: "alice@one.test".into(),
-            recipients: vec!["a@b.test".into(), "O'Neil+x@c.test".into()],
+            recipients: ["a@b.test", "O'Neil+x@c.test", "cc@d.test"]
+                .map(Into::into)
+                .into(),
+            cc: 1,
+            attachments: Some(files.clone()),
             content: sqlx::types::Json(content.clone()),
             created: 1_700_000_000,
             attempts: 1,
@@ -434,6 +497,29 @@ mod tests {
         assert_eq!(parsed.message_id().unwrap(), format!("{id}@one.test"));
         let text = parsed.text_bodies().next().unwrap().replace("\r\n", "\n");
         assert_eq!(text.trim_end(), content.text.unwrap());
+        assert_eq!(parsed.to().unwrap().iter().count(), 2);
+        for (list, address) in [
+            (parsed.to(), "a@b.test"),
+            (parsed.cc(), "cc@d.test"),
+            (parsed.reply_to(), "help@one.test"),
+        ] {
+            let first = list.and_then(|l| l.first()).and_then(|m| m.address());
+            assert_eq!(first, Some(address));
+        }
+        let parts: Vec<_> = parsed.attachments().collect();
+        assert_eq!(parts.len(), 2);
+        for ((part, file), data) in parts.iter().zip(&content.attachments).zip(&files) {
+            assert_eq!(part.attachment_name().unwrap(), file.name);
+            assert_eq!(&*part.decoded(), &data[..]);
+        }
         assert_eq!(stuff(b".a\r\nb"), b"..a\r\nb\r\n.\r\n");
+    }
+
+    /// Jobs queued and idempotency keys stored by 0.1 must keep working.
+    #[test]
+    fn content_without_new_fields_is_unchanged() {
+        let old = r#"{"subject":"s","text":"t","html":null}"#;
+        let content: Content = serde_json::from_str(old).unwrap();
+        assert_eq!(serde_json::to_string(&content).unwrap(), old);
     }
 }

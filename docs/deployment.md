@@ -54,7 +54,7 @@ Run it again whenever a tenant changes its provider settings. Register the deliv
 
 | Task | Command |
 |---|---|
-| Upgrade | `./deploy backup`, `git pull`, then `./deploy up` |
+| Upgrade | `./deploy backup`, `git pull`, `./deploy up`, then `./deploy relay` |
 | See the services | `./deploy compose ps` |
 | Follow logs | `./deploy compose logs -f api maddy` |
 | Check stored mail and secrets | `./deploy verify` |
@@ -105,6 +105,6 @@ Keys or suppressions changed after the backup return to their old state. **Revok
 - Each client address gets 600 HTTP requests per minute, set by `FAY_RATE_LIMIT`. An IPv6 /64 counts as one client. Add no other proxy or CDN in front of Caddy, since all its visitors would share one limit.
 - Maddy limits connections and messages, accepts only active mailboxes and never relays. It refuses senders whose domain cannot receive mail, and mail that a domain's DMARC policy says to reject.
 - Suspicious mail that is not refused is delivered normally. FayMail has no spam filter, virus scanner or junk folder. The `Authentication-Results` header in the raw message holds the SPF, DKIM and DMARC results.
-- Tenants have storage limits and a daily recipient limit.
+- Tenants have storage limits, a daily recipient limit and a limit on attachments waiting to be sent. Waiting attachments use database space, up to 250 MiB per tenant.
 
 Anyone who can use Docker on this server, or read `.env`, controls all mail on it.

@@ -63,6 +63,7 @@ fn metadata(raw: &[u8]) -> Value {
             || (!p.is_multipart() && !p.decoded_checked().1.is_empty())
     });
     json!({"from":field(msg.from().and_then(|a|a.first()).and_then(|m|m.address())),
+        "reply_to":field(msg.reply_to().and_then(|a|a.first()).and_then(|m|m.address())),
         "subject":field(msg.subject()),"message_id":field(msg.message_id()),
         "parse_warning":damaged,"attachments":attachments})
 }

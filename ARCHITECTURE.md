@@ -57,7 +57,7 @@ An operator runs `tenant-create` to set a tenant name and byte limit and issue i
 | Operator database login | Migrations, tenant bootstrap, admin key recovery, route export, relay rendering and cleanup | Deployment automation |
 | Tenant admin key | Domains, mailbox settings, quotas, held mail recovery, relay and callback settings, send limits, suppressions, unknown sends, scoped keys, notification settings and history, and audit history | None |
 | Mailbox read key | Sync, message detail, raw mail and attachments. Browser push registration with the optional `push_register` grant | None |
-| Mailbox send key | Send from the bound mailbox and inspect its submissions | CC, Reply-To and attachments |
+| Mailbox send key | Send from the bound mailbox, with Cc, Reply-To and attachments, and inspect its submissions | None |
 
 The API accepts bearer keys. It returns the secret once and retains a digest, prefix, scope, expiry, last use and revocation state. Requests use a restricted database role and transaction-local tenant context under PostgreSQL row-level security. Mail reads check the mailbox binding too. Tenants configure their own relay credentials. FayMail encrypts them using a separate master key and returns only configuration metadata. Live provider verification remains pending.
 
@@ -171,6 +171,10 @@ Content-Type: application/json
 
 **Submission.** The API returns `202 {"id":"…","status":"queued"}` after the job is committed. The From address is always the key's mailbox. The API checks recipients, header injection, content size, suppressions and the daily recipient limit in the transaction that creates the job. The request body is read before that transaction opens.
 
+**Cc and Reply-To.** Cc recipients are stored after the To recipients and count towards the same limits, suppressions and delivery reports. A send key can set any Reply-To address. From never changes.
+
+**Attachments.** Files arrive as base64 in the request and wait in PostgreSQL, in their own column of the job. The job and its files are therefore committed, backed up and restored together. Status queries never read the files. A trigger deletes them with the message content once the outcome is final. An unknown job keeps them, so a manual retry sends the whole message. One tenant can have 250 MiB of files waiting and four large uploads open. The worker encodes every file as base64, so its bytes arrive unchanged.
+
 A mailbox and idempotency key identify one job. Repeating the same request returns it, even after relay or limit changes. A different payload under the same key returns 409.
 
 **Relay isolation.** `faymail relays` renders one Maddy [SMTP target](https://github.com/foxcpp/maddy/blob/v0.9.8/docs/reference/targets/smtp.md) per tenant, with required STARTTLS and that tenant's credentials. Each target has its own Unix socket, named after the tenant and a credential version. Saving relay settings changes the version, so the worker waits for the new socket and cannot use old credentials. This replaces the earlier plan to select a relay by envelope sender. The outbound container is separate from the inbound one and publishes no ports.
@@ -225,6 +229,8 @@ The receiver holds over-quota copies and deliveries to disabled addresses separa
 | 4 · Complete locally · Send API | Durable jobs and both relay configurations | Duplicate requests, throttling, ambiguous replies and callbacks pass against a fake provider. Controlled live accounts are still to be tested |
 | 5 · Complete locally · Notifications and UI | Push, webhook, mailbox settings, key management, inbox and delivery history | Offline clients catch up. Invalid signatures, unsafe URLs, expired subscriptions and replay are covered. Real browser push services are still to be tested |
 | 6 · Complete locally · Open-source release | Deployment guide, CI, backups, abuse controls and license | Fresh installations pass both database paths. Restore drill and tenant isolation tests pass |
+| 7 · Complete locally · Richer sending | Cc, Reply-To and attachments in the API and dashboard | Files arrive byte for byte, replays are detected, files are removed with the content and an admin's retry is complete |
+| 8 · Planned · IMAP and SaaS mode | IMAP access, and an optional mode with a product page, sign-up and operator settings for trials and free allowances | To be designed |
 
 ## 9. Owner decisions
 

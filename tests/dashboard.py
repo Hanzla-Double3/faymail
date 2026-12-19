@@ -23,7 +23,7 @@ from transport import ALICE, BOB, wait_for
 
 # Read now. The shared setup clears FayMail variables.
 SHOTS = os.environ.get("FAY_SHOTS")
-HTML = (b"From: Ada <ada@outside.test>\r\nSubject: Invoice <img src=x onerror=alert(1)>\r\nMIME-Version: 1.0\r\n"
+HTML = (b"From: Ada <ada@outside.test>\r\nReply-To: billing@outside.test\r\nSubject: Invoice <img src=x onerror=alert(1)>\r\nMIME-Version: 1.0\r\n"
         b"Content-Type: multipart/mixed; boundary=B\r\n\r\n--B\r\nContent-Type: multipart/alternative; boundary=C\r\n\r\n"
         b"--C\r\nContent-Type: text/plain\r\n\r\nPlain version of the invoice.\r\n"
         b"--C\r\nContent-Type: text/html\r\n\r\n<h1>Invoice</h1><p onclick='x()'>Formatted <b>version</b></p>"
@@ -167,7 +167,25 @@ def browse(page, view, a, box, reader, sender, base):
     expect(page.locator(".row").first).to_contain_text("Just arrived")
 
     page.get_by_role("link", name="Reply").click()
-    expect(page.get_by_label("To")).to_have_value("ada@outside.test")
+    expect(page.get_by_label("To", exact=True)).to_have_value("billing@outside.test")
+    page.get_by_role("button", name="Cc", exact=True).click()
+    expect(page.get_by_label("Cc", exact=True)).to_be_focused()
+    page.get_by_label("Cc", exact=True).fill("ada@outside.test, lee@outside.test")
+    page.get_by_role("button", name="Reply-To").click()
+    page.get_by_label("Reply-To").fill("desk@one.test")
+    picker = page.locator("input[type=file]")
+    picker.set_input_files([{"name": "notes.txt", "mimeType": "text/plain", "buffer": b"line\n"},
+                            {"name": "old.eml", "mimeType": "message/rfc822", "buffer": b"Subject: x\n\nx"}])
+    picker.set_input_files({"name": "wrong.txt", "mimeType": "text/plain", "buffer": b"wrong"})
+    page.get_by_role("button", name="Remove wrong.txt").click()
+    picker.set_input_files({"name": "huge.bin", "mimeType": "", "buffer": bytes(10 * 1024 * 1024)})
+    expect(page.get_by_role("alert")).to_contain_text("10 MB")
+    expect(page.locator("form li")).to_have_count(2)
+    # Leaving the page keeps the draft, including its files.
+    page.get_by_role("link", name="Sent", exact=True).click()
+    page.go_back()
+    expect(page.locator("form li")).to_have_count(2)
+    expect(page.get_by_label("Reply-To")).to_have_value("desk@one.test")
     view.show("compose")
 
     def lose(route):
@@ -179,6 +197,12 @@ def browse(page, view, a, box, reader, sender, base):
     page.get_by_role("button", name="Send", exact=True).click()
     expect(page.get_by_role("heading", level=1)).to_have_text("Sent message")
     assert sql("SELECT count(*) FROM sends") == "1"
+    expect(page.locator("tr", has_text="lee@outside.test").locator(".badge", has_text="Cc")).to_have_count(1)
+    expect(page.get_by_text("Replies go to desk@one.test")).to_be_visible()
+    expect(page.get_by_text("old.eml")).to_be_visible()
+    assert sql("SELECT encode(attachments[1],'escape')||'|'||(content->'attachments'->1->>'content_type') FROM sends") == \
+        "line\n|application/octet-stream"
+    view.show("sent-files")
     print("PASS inert mail, attachments, live refresh, reply and one message after a lost response")
 
 

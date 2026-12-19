@@ -55,7 +55,8 @@ export function icon(name) {
 
 const ERRORS = {
   already_exists: "That already exists.",
-  content_too_large: "The message is too large. The limit is 1 MB of text.",
+  attachment_backlog_full: "Too many attachments are still waiting to be sent. Wait for earlier messages, or ask an admin to settle those marked unknown.",
+  content_too_large: "The message is too large. The limits are 1 MB of text and 10 MB of attachments.",
   daily_recipient_limit: "This tenant has reached its daily recipient limit. It resets at midnight UTC.",
   destination_revoked: "The destination was removed or notifications are off for this mailbox. Set it up again before replaying.",
   dns_unavailable: "The DNS lookup failed. Try again shortly.",
@@ -73,6 +74,7 @@ const ERRORS = {
   recipient_suppressed: "A recipient is blocked because of an earlier bounce, complaint or admin decision.",
   relay_not_configured: "This tenant has no sending provider yet. An admin can add one under Sending.",
   subscription_limit: "This mailbox already notifies 20 devices. Remove one first.",
+  too_many_uploads: "Several large messages are being uploaded right now. Try again in a minute.",
   txt_not_found: "The TXT record is not visible yet. DNS changes can take a while to spread.",
   webhook_url_not_allowed: "Use a public https:// address with a hostname, on the standard port.",
 };
@@ -174,6 +176,7 @@ export function form({ fields, action, save, wide, extra }) {
     event.preventDefault();
     problem.hidden = true;
     submit.disabled = true;
+    submit.setAttribute("aria-busy", "true");
     try {
       await save(Object.fromEntries(new FormData(node)), node);
     } catch (e) {
@@ -182,6 +185,7 @@ export function form({ fields, action, save, wide, extra }) {
       problem.hidden = false;
     } finally {
       submit.disabled = false;
+      submit.removeAttribute("aria-busy");
     }
   });
   return node;
