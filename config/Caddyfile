@@ -18,7 +18,7 @@
 		-Server
 	}
 	request_body {
-		max_size 4MB
+		max_size 18MB
 	}
 	reverse_proxy 127.0.0.1:{$FAY_API_PORT}
 }

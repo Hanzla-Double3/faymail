@@ -12,14 +12,14 @@
 ## What you get
 
 - **Receive** — Sync new mail with a cursor that never skips a message. Read text and sanitized HTML, or download the original and its attachments.
-- **Send** — Queue a message with an idempotency key. FayMail retries safe failures, and never resends a message whose outcome is unknown.
+- **Send** — Queue a message with CC, Reply-To and up to 10 MB of attachments, using an idempotency key. FayMail retries safe failures, and never resends a message whose outcome is unknown.
 - **Delivery status** — Signed Resend and SES events update each recipient. Bounces and complaints block further mail to that address.
 - **Notifications** — Signed webhooks or browser push announce new mail without revealing its content.
 - **Tenant isolation** — PostgreSQL row-level security, separate read and send keys, storage limits and daily sending limits.
 - **Storage** — Raw mail stays on local disk or in a private S3-compatible bucket.
 - **Operations** — One script installs, upgrades, backs up and restores a server.
 
-There is no IMAP, spam filter or virus scanner. Outgoing mail cannot have attachments, CC or Reply-To yet.
+There is no IMAP, spam filter or virus scanner. Outgoing mail cannot have BCC or custom headers.
 
 ## Dashboard
 

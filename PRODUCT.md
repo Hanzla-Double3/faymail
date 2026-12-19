@@ -34,7 +34,7 @@ There are no user accounts. Admin, mailbox read and mailbox send keys are separa
 - An `unknown` send may have reached the recipient. Never present it as failed or safe to repeat.
 - `accepted` means accepted by the provider, not delivered.
 - The server removes links, images and styles from HTML mail.
-- Compose supports To, subject and plain text. CC, Reply-To and attachments are not available yet.
+- Compose supports To, Cc, Reply-To, subject, plain text and up to 20 attachments totalling 10 MB. It has no BCC, formatting or saved drafts.
 
 ## Brand Commitments
 

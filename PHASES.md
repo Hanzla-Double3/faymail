@@ -1,6 +1,6 @@
 # FayMail phase history
 
-**Last verified 20 December 2026.** Phases 1–6 passed local integration tests. No live SMTP provider, browser push service, public MX server or production bucket was used.
+**Last verified 20 December 2026.** Phases 1–7 passed local integration tests. No live SMTP provider, browser push service, public MX server or production bucket was used.
 
 ## Phase 1 · Mail transport · Complete
 
@@ -46,7 +46,7 @@
 - `Resend-Idempotency-Key` prevents a duplicate after a manual retry.
 - SES returns the `faymail` message tag through a configuration set, and SNS confirms the subscription.
 
-**Operational limits** — CC, Reply-To, custom headers and attachments are not supported yet. One refused recipient fails the whole message. Phase 6 added retention for finished sends. After changing relay settings, an operator must run `./relay apply`.
+**Operational limits** — BCC and custom headers are not supported. Phase 7 added CC, Reply-To and attachments. One refused recipient fails the whole message. Phase 6 added retention for finished sends. After changing relay settings, an operator must run `./relay apply`.
 
 ## Phase 5 · Notifications and dashboard · Complete locally
 
@@ -64,7 +64,7 @@
 - The dashboard in Firefox and Safari, or behind a public HTTPS proxy.
 - Screen reader use. The pages use labelled native controls, but nobody has tested them with one.
 
-**Operational limits** — Receivers can get an event more than once and must deduplicate by `event_id`. Phase 6 added retention for finished jobs. Changing the master key invalidates every push subscription. Compose in the dashboard sends plain text without attachments.
+**Operational limits** — Receivers can get an event more than once and must deduplicate by `event_id`. Phase 6 added retention for finished jobs. Changing the master key invalidates every push subscription. Compose in the dashboard sends plain text. Phase 7 added attachments.
 
 ## Phase 6 · Open-source release · Complete locally
 
@@ -84,5 +84,23 @@
 - Load beyond the test suites.
 
 **Operational limits** — There is no spam filter, junk folder or virus scanner. The master key cannot be rotated. Received mail cannot be deleted through the API.
+
+## Phase 7 · Attachments, CC and Reply-To · Complete locally
+
+- Added `cc`, `reply_to` and `attachments` to `POST /v1/send`. `to` and `cc` share the limit of 50 recipients, suppressions and the daily limit.
+- Added up to 20 attachments per message, 10 MiB together. They wait in PostgreSQL and are deleted once the outcome is final.
+- Added limits per tenant: 250 MiB of waiting attachments and four large uploads at once.
+- Added Cc, Reply-To and a file picker to compose. The sent page shows them, and Reply uses the sender's Reply-To address.
+- Raised the request limit in Caddy to 18 MB and the relay's message limit to 20 MiB. Run `./deploy relay` after upgrading.
+
+**Evidence** — The [sending suite](tests/sending.py) sends a 10 MiB file through the generated relay and compares every byte. It also covers headers, injection attempts, replay, refused and suppressed Cc recipients, both tenant limits and a retry after a lost response. The [dashboard suite](tests/dashboard.py) covers compose, and the [deployment suite](tests/deploy.py) sends the largest file through Caddy.
+
+**Not yet verified live** — Resend and SES with attachments. Both have their own size limits and blocked file types.
+
+**Operational limits** — Attachments are always downloads. Images inside HTML, BCC and custom headers are not supported. Received messages stored before this phase do not show their Reply-To address.
+
+## Phase 8 · IMAP and SaaS mode · Planned
+
+IMAP access, and an optional mode set in `.env` with a product page, sign-up by email and operator settings for trials and free allowances. The design is still open.
 
 See the [architecture](ARCHITECTURE.md) for release gates and the [setup guide](SETUP.md#9-repeatable-checks) for verification commands.

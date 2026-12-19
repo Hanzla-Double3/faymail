@@ -1,6 +1,6 @@
 # Working on FayMail
 
-FayMail is a multi-tenant Rust mail API built on stock Maddy. **Phases 1–6 are complete locally.** Live checks for sending, browser push and a public server are still open. Read [PHASES.md](PHASES.md) for verified scope, [ARCHITECTURE.md](ARCHITECTURE.md) for design decisions and [SETUP.md](SETUP.md) for commands and API examples.
+FayMail is a multi-tenant Rust mail API built on stock Maddy. **Phases 1–7 are complete locally.** Live checks for sending, browser push and a public server are still open. Read [PHASES.md](PHASES.md) for verified scope, [ARCHITECTURE.md](ARCHITECTURE.md) for design decisions and [SETUP.md](SETUP.md) for commands and API examples.
 
 ## Code map
 
@@ -32,6 +32,7 @@ FayMail is a multi-tenant Rust mail API built on stock Maddy. **Phases 1–6 are
 - Use the restricted runtime role and transaction-local tenant context. Keep the owner URL for operator commands. Add new numbered migrations for schema changes and update grants and row-security checks in `src/db.rs`.
 - Keep the tenant-before-mailbox lock order. Publish a cursor, quota charge and event atomically. Perform object storage and provider requests outside that transaction.
 - Never resend automatically once `data_at` is committed. Maddy 0.9.8 reports a lost provider response as 450 or 554, so `outbound.rs` matches its synthetic messages and records `unknown`. Recheck those strings when upgrading Maddy.
+- Queued files live in `sends.attachments` and are described by `content->'attachments'`. Setting `content` to NULL removes them through a trigger. Give new `Content` fields a default and skip them when unused, or stored idempotency digests and queued jobs break.
 - Keep the credential version in each relay socket name. Activate changes with `./relay apply`. Do not use SIGUSR2, since Maddy 0.9.8 ignores signals after its first reload.
 - Route incoming mail by envelope recipient. Preserve Bcc isolation, raw bytes and per-recipient LMTP status. Keep retry handling independent of sender-supplied Message-ID.
 - Preserve local storage as the default and S3-compatible storage as optional. Test both for changes to ingestion or retrieval.
@@ -66,6 +67,6 @@ python3 tests/deploy.py
 
 ## Next implementation
 
-No further phase is planned. Before relying on FayMail in production, run the [live-provider checks](PHASES.md#phase-4--sending--complete-locally) with controlled accounts.
+Phase 8 is planned: IMAP access and an optional SaaS mode with a product page, sign-up and operator settings for trials and free allowances. Agree on the design with the owner first. Until then mail access stays API-based. Before relying on FayMail in production, run the [live-provider checks](PHASES.md#phase-4--sending--complete-locally) with controlled accounts.
 
 When a phase changes, update [PHASES.md](PHASES.md), the architecture status and relevant setup examples together.

@@ -3,6 +3,7 @@
 Everything runs in disposable containers on free loopback ports. Certificates
 come from Caddy's local authority. Sender checks need working DNS.
 """
+import base64
 import http.client
 import json
 import os
@@ -154,6 +155,11 @@ def restore_drill(site, admin, reader, sender, database):
 
 def retention(site, sender):
     """Old finished sends go. Unknown, recent and unfinished ones stay."""
+    # The largest attachment also has to pass the proxy's body limit.
+    large = {"name": "a.bin", "content": base64.b64encode(os.urandom(10 * 1024 * 1024)).decode()}
+    body = {"to": ["buyer@outside.test"], "subject": "Large", "text": "hi", "attachments": [large]}
+    job = site.call(sender, "POST", "send", body, 202, **{"Idempotency-Key": "large"})["id"]
+    owner_sql(f"UPDATE sends SET status='failed',content=NULL WHERE send_id='{job}'")
     kept = {}
     for state, age in [("accepted", 91), ("failed", 91), ("accepted", 89), ("unknown", 400), ("queued", 400)]:
         job = site.call(sender, "POST", "send", {"to": ["buyer@outside.test"], "subject": state, "text": "hi"},

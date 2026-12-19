@@ -1,22 +1,167 @@
 use super::*;
-use crate::outbound::Content;
+use crate::outbound::{Attachment, Content};
 use axum::{
     body::to_bytes,
     extract::{Query, Request},
 };
-use std::{collections::BTreeSet, time::Duration};
+use base64::{Engine, engine::general_purpose::STANDARD};
+use serde::de::{Deserializer, Error as _, SeqAccess, Visitor};
+use std::{
+    borrow::Cow,
+    collections::{BTreeMap, BTreeSet},
+    marker::PhantomData,
+    sync::Mutex,
+    time::Duration,
+};
 
-const MAX_REQUEST: usize = 3 * 1024 * 1024;
 const MAX_CONTENT: usize = 1024 * 1024;
+const MAX_RECIPIENTS: usize = 50;
+const MAX_FILES: usize = 20;
+/// All files together. Base64 makes this about 13.7 MiB, which stays below the
+/// 14 MiB that FayMail itself accepts for incoming mail.
+const MAX_ATTACHED: usize = 10 * 1024 * 1024;
+/// A body without files fits in this, even with every character escaped.
+const SMALL_REQUEST: usize = 3 * 1024 * 1024;
+const MAX_REQUEST: usize = SMALL_REQUEST + 14 * 1024 * 1024;
+/// Requests above the small size that one tenant can have open.
+const MAX_UPLOADS: usize = 4;
+/// Files of unfinished sends that one tenant can keep in the database.
+const MAX_WAITING: i64 = 250 * 1024 * 1024;
+const TOO_LARGE: Error = Error(StatusCode::PAYLOAD_TOO_LARGE, "content_too_large");
 const SUPPRESSED: Error = Error(StatusCode::UNPROCESSABLE_ENTITY, "recipient_suppressed");
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Message {
+struct Message<'a> {
+    #[serde(deserialize_with = "bounded::<_, _, MAX_RECIPIENTS>")]
     to: Vec<String>,
+    #[serde(default, deserialize_with = "bounded::<_, _, MAX_RECIPIENTS>")]
+    cc: Vec<String>,
+    reply_to: Option<String>,
     subject: String,
     text: Option<String>,
     html: Option<String>,
+    #[serde(borrow, default, deserialize_with = "bounded::<_, _, MAX_FILES>")]
+    attachments: Vec<File<'a>>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct File<'a> {
+    name: String,
+    content_type: Option<String>,
+    /// Base64. Borrowed from the request, since it can be large.
+    #[serde(borrow)]
+    content: Cow<'a, str>,
+}
+
+struct Validated {
+    recipients: Vec<String>,
+    cc: usize,
+    content: Content,
+    files: Vec<Vec<u8>>,
+}
+
+/// Stops at `MAX` items, before a hostile list can use much memory.
+fn bounded<'de, D: Deserializer<'de>, T: Deserialize<'de>, const MAX: usize>(
+    input: D,
+) -> Result<Vec<T>, D::Error> {
+    struct List<T, const MAX: usize>(PhantomData<T>);
+    impl<'de, T: Deserialize<'de>, const MAX: usize> Visitor<'de> for List<T, MAX> {
+        type Value = Vec<T>;
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            write!(f, "a list of at most {MAX} items")
+        }
+        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Vec<T>, A::Error> {
+            let mut items = Vec::new();
+            while let Some(item) = seq.next_element()? {
+                if items.len() == MAX {
+                    return Err(A::Error::custom("too many items"));
+                }
+                items.push(item);
+            }
+            Ok(items)
+        }
+    }
+    input.deserialize_seq(List::<T, MAX>(PhantomData))
+}
+
+/// A place for one large request, returned when dropped.
+struct Upload(Uuid);
+static UPLOADS: Mutex<BTreeMap<Uuid, usize>> = Mutex::new(BTreeMap::new());
+
+impl Upload {
+    fn start(tenant: Uuid) -> Result<Self, Error> {
+        let mut open = UPLOADS.lock().unwrap_or_else(|e| e.into_inner());
+        let count = open.entry(tenant).or_default();
+        if *count == MAX_UPLOADS {
+            return Err(Error(StatusCode::TOO_MANY_REQUESTS, "too_many_uploads"));
+        }
+        *count += 1;
+        Ok(Self(tenant))
+    }
+}
+
+impl Drop for Upload {
+    fn drop(&mut self) {
+        let mut open = UPLOADS.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(count) = open.get_mut(&self.0) {
+            *count -= 1;
+            if *count == 0 {
+                open.remove(&self.0);
+            }
+        }
+    }
+}
+
+/// A plain display name. No path, and nothing that reorders the text around it.
+fn file_name(name: &str) -> bool {
+    !name.trim().is_empty()
+        && name.len() <= 255
+        && !name.chars().any(|c| {
+            c.is_control()
+                || matches!(c, '/' | '\\' | '\u{200e}' | '\u{200f}'
+                    | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+        })
+}
+
+/// `type/subtype` without parameters. Containers need their own structure, so
+/// they cannot describe a file.
+fn media_type(value: &str) -> bool {
+    let token = |s: &str| {
+        (1..=127).contains(&s.len())
+            && s.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"!#$&-^_.+".contains(&b))
+    };
+    value.split_once('/').is_some_and(|(kind, sub)| {
+        token(kind)
+            && token(sub)
+            && !["multipart", "message"]
+                .iter()
+                .any(|k| kind.eq_ignore_ascii_case(k))
+    })
+}
+
+impl File<'_> {
+    fn decode(self) -> Result<(Attachment, Vec<u8>), Error> {
+        let kind = self
+            .content_type
+            .unwrap_or_else(|| "application/octet-stream".into());
+        if !file_name(&self.name) || !media_type(&kind) {
+            return Err(INVALID);
+        }
+        let data = STANDARD.decode(&*self.content).map_err(|_| INVALID)?;
+        if data.is_empty() {
+            return Err(INVALID);
+        }
+        let about = Attachment {
+            name: self.name,
+            content_type: kind,
+            size_bytes: data.len(),
+            sha256: hex::encode(Sha256::digest(&data)),
+        };
+        Ok((about, data))
+    }
 }
 
 /// RFC 5321 dot-atom only. The local part keeps its case.
@@ -35,21 +180,26 @@ fn recipient(value: &str) -> Option<String> {
     valid.then(|| format!("{local}@{domain}"))
 }
 
-impl Message {
-    fn validate(self) -> Result<(Vec<String>, Content), Error> {
-        if !(1..=50).contains(&self.to.len()) {
+impl Message<'_> {
+    fn validate(self) -> Result<Validated, Error> {
+        if self.to.is_empty() || self.to.len() + self.cc.len() > MAX_RECIPIENTS {
             return Err(INVALID);
         }
-        let to: Vec<String> = self
+        let recipients: Vec<String> = self
             .to
             .iter()
+            .chain(&self.cc)
             .map(|addr| recipient(addr))
             .collect::<Option<_>>()
             .ok_or(INVALID)?;
-        let distinct: BTreeSet<_> = to.iter().map(|a| a.to_ascii_lowercase()).collect();
+        let reply_to = match &self.reply_to {
+            Some(address) => Some(recipient(address).ok_or(INVALID)?),
+            None => None,
+        };
+        let distinct: BTreeSet<_> = recipients.iter().map(|a| a.to_ascii_lowercase()).collect();
         let bodies = [self.text.as_deref(), self.html.as_deref()];
         let size: usize = bodies.iter().flatten().map(|s| s.len()).sum();
-        if distinct.len() != to.len()
+        if distinct.len() != recipients.len()
             || self.subject.trim().is_empty()
             || self.subject.len() > 998
             || self.subject.chars().any(char::is_control)
@@ -59,14 +209,40 @@ impl Message {
             return Err(INVALID);
         }
         if size > MAX_CONTENT {
-            return Err(Error(StatusCode::PAYLOAD_TOO_LARGE, "content_too_large"));
+            return Err(TOO_LARGE);
+        }
+        // Checked before decoding. Padding makes this up to two bytes too high.
+        let attached: usize = self
+            .attachments
+            .iter()
+            .map(|f| (f.content.len() / 4 * 3).saturating_sub(2))
+            .sum();
+        if attached > MAX_ATTACHED {
+            return Err(TOO_LARGE);
+        }
+        let mut attachments = Vec::with_capacity(self.attachments.len());
+        let mut files = Vec::with_capacity(self.attachments.len());
+        for file in self.attachments {
+            let (about, data) = file.decode()?;
+            attachments.push(about);
+            files.push(data);
+        }
+        if files.iter().map(Vec::len).sum::<usize>() > MAX_ATTACHED {
+            return Err(TOO_LARGE);
         }
         let content = Content {
             subject: self.subject,
             text: self.text,
             html: self.html,
+            reply_to,
+            attachments,
         };
-        Ok((to, content))
+        Ok(Validated {
+            recipients,
+            cc: self.cc.len(),
+            content,
+            files,
+        })
     }
 }
 
@@ -85,6 +261,7 @@ pub(super) async fn submit(State(app): State<App>, request: Request) -> Accepted
     // Check the key, then release it. A slow upload must not hold a transaction.
     let grant = Grant::from_request_parts(&mut parts, &app).await?;
     grant.outbox()?;
+    let tenant = grant.tenant;
     grant.tx.commit().await?;
     let key = parts
         .headers
@@ -93,15 +270,38 @@ pub(super) async fn submit(State(app): State<App>, request: Request) -> Accepted
         .filter(|v| (1..=255).contains(&v.len()) && v.bytes().all(|b| b.is_ascii_graphic()))
         .ok_or(Error(StatusCode::BAD_REQUEST, "idempotency_key_required"))?
         .to_owned();
-    let bytes = tokio::time::timeout(Duration::from_secs(30), to_bytes(body, MAX_REQUEST))
+    // Chunked requests do not state a length, so they count as large.
+    let small = parts
+        .headers
+        .get("content-length")
+        .and_then(|v| v.to_str().ok()?.parse::<usize>().ok())
+        .is_some_and(|n| n <= SMALL_REQUEST);
+    let (_upload, seconds) = match small {
+        true => (None, 30),
+        false => (Some(Upload::start(tenant)?), 120),
+    };
+    let bytes = tokio::time::timeout(Duration::from_secs(seconds), to_bytes(body, MAX_REQUEST))
         .await
         .map_err(|_| Error(StatusCode::REQUEST_TIMEOUT, "request_timeout"))?
-        .map_err(|_| Error(StatusCode::PAYLOAD_TOO_LARGE, "content_too_large"))?;
+        .map_err(|_| TOO_LARGE)?;
     let message: Message = serde_json::from_slice(&bytes).map_err(|_| INVALID)?;
-    let (to, content) = message.validate()?;
+    let Validated {
+        recipients,
+        cc,
+        content,
+        files,
+    } = message.validate()?;
+    drop(bytes);
     // Struct serialization fixes field order, so formatting does not matter.
-    let canonical = serde_json::to_vec(&(&to, &content)).map_err(|_| INVALID)?;
+    // Files are covered by their checksums. A request without Cc keeps the
+    // digest it had before Cc existed.
+    let canonical = match cc {
+        0 => serde_json::to_vec(&(&recipients, &content)),
+        _ => serde_json::to_vec(&(&recipients, &content, cc)),
+    }
+    .map_err(|_| INVALID)?;
     let digest = Sha256::digest(&canonical).to_vec();
+    let attached: usize = files.iter().map(Vec::len).sum();
 
     // The key may have been revoked during the upload.
     let mut g = Grant::from_request_parts(&mut parts, &app).await?;
@@ -129,14 +329,16 @@ pub(super) async fn submit(State(app): State<App>, request: Request) -> Accepted
         let result = g.finish(json!({"id":id,"status":status})).await?;
         return Ok((StatusCode::ACCEPTED, result));
     }
-    let (relay, blocked, limit): (bool, bool, i32) = sqlx::query_as(
+    let (relay, blocked, limit, waiting): (bool, bool, i32, i64) = sqlx::query_as(
         "SELECT EXISTS(SELECT 1 FROM relay_settings WHERE tenant_id=$1),
         EXISTS(SELECT 1 FROM suppressions WHERE tenant_id=$1
             AND address IN (SELECT lower(r) FROM unnest($2::text[]) r)),
-        daily_recipients FROM tenants WHERE tenant_id=$1",
+        daily_recipients,
+        (SELECT coalesce(sum(attachment_bytes),0)::bigint FROM sends WHERE tenant_id=$1 AND attachment_bytes>0)
+        FROM tenants WHERE tenant_id=$1",
     )
     .bind(g.tenant)
-    .bind(&to)
+    .bind(&recipients)
     .fetch_one(&mut *g.tx)
     .await?;
     if !relay {
@@ -145,30 +347,39 @@ pub(super) async fn submit(State(app): State<App>, request: Request) -> Accepted
     if blocked {
         return Err(SUPPRESSED);
     }
-    if spent as usize + to.len() > limit as usize {
+    if spent as usize + recipients.len() > limit as usize {
         return Err(Error(
             StatusCode::TOO_MANY_REQUESTS,
             "daily_recipient_limit",
+        ));
+    }
+    if attached > 0 && waiting + attached as i64 > MAX_WAITING {
+        return Err(Error(
+            StatusCode::TOO_MANY_REQUESTS,
+            "attachment_backlog_full",
         ));
     }
     sqlx::query(
         "UPDATE tenants SET sent_on=(clock_timestamp() AT TIME ZONE 'UTC')::date,sent_recipients=$2 WHERE tenant_id=$1",
     )
     .bind(g.tenant)
-    .bind(spent + to.len() as i32)
+    .bind(spent + recipients.len() as i32)
     .execute(&mut *g.tx)
     .await?;
     let id: Uuid = sqlx::query_scalar(
-        "INSERT INTO sends(tenant_id,mailbox_id,key_id,idempotency_key,request_digest,recipients,content)
-        VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING send_id",
+        "INSERT INTO sends(tenant_id,mailbox_id,key_id,idempotency_key,request_digest,recipients,content,cc,attachments,attachment_bytes)
+        VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING send_id",
     )
     .bind(g.tenant)
     .bind(mailbox)
     .bind(g.key)
     .bind(&key)
     .bind(&digest)
-    .bind(&to)
+    .bind(&recipients)
     .bind(sqlx::types::Json(&content))
+    .bind(cc as i32)
+    .bind((!files.is_empty()).then_some(files))
+    .bind(attached as i64)
     .fetch_one(&mut *g.tx)
     .await?;
     let result = g.finish(json!({"id":id,"status":"queued"})).await?;
@@ -181,7 +392,11 @@ pub(super) async fn status(mut g: Grant, Path(id): Path<Uuid>) -> Reply {
         "SELECT jsonb_build_object('id',send_id,'status',status,'error',error,'smtp_code',smtp_code,
         'attempts',attempts,'created_at',created_at,'updated_at',updated_at,
         'next_attempt_at',CASE WHEN status='queued' THEN next_attempt_at END,
-        'recipients',(SELECT jsonb_agg(jsonb_build_object('address',r.address,'delivery',e.kind,'updated_at',e.occurred_at) ORDER BY r.n)
+        'subject',content->'subject','reply_to',content->'reply_to',
+        'attachments',CASE WHEN content IS NOT NULL THEN (SELECT coalesce(jsonb_agg(a.about-'sha256' ORDER BY a.n),'[]')
+            FROM jsonb_array_elements(content->'attachments') WITH ORDINALITY a(about,n)) END,
+        'recipients',(SELECT jsonb_agg(jsonb_build_object('address',r.address,
+            'type',CASE WHEN r.n>cardinality(s.recipients)-s.cc THEN 'cc' ELSE 'to' END,'delivery',e.kind,'updated_at',e.occurred_at) ORDER BY r.n)
             FROM unnest(s.recipients) WITH ORDINALITY r(address,n)
             LEFT JOIN LATERAL (SELECT kind,occurred_at FROM send_events v WHERE v.tenant_id=s.tenant_id
                 AND v.send_id=s.send_id AND v.recipient=r.address ORDER BY occurred_at DESC LIMIT 1) e ON true))
@@ -240,5 +455,57 @@ mod tests {
         ] {
             assert!(recipient(bad).is_none(), "{bad}");
         }
+    }
+
+    #[test]
+    fn files_cannot_inject_headers_or_paths() {
+        for good in ["a.pdf", "Jahresabschluß 2024 (1).csv", ".env", "报告.docx"] {
+            assert!(file_name(good), "{good}");
+        }
+        for bad in [
+            "",
+            " ",
+            "../a",
+            "c:\\a",
+            "a\r\nX: y",
+            "a\0",
+            "a\u{202e}fdp.exe",
+        ] {
+            assert!(!file_name(bad), "{bad}");
+        }
+        assert!(!file_name(&"a".repeat(256)));
+        assert!(media_type("application/vnd.ms-excel.sheet.macroEnabled.12"));
+        for bad in [
+            "text",
+            "text/",
+            "/x",
+            "a/b/c",
+            "text/plain; charset=x",
+            "text/plain\r\nX: y",
+            "Multipart/mixed",
+            "message/rfc822",
+        ] {
+            assert!(!media_type(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn lists_stop_at_their_limit() {
+        let parse = |n: usize| {
+            let to = vec!["a"; n];
+            let body = json!({"to":to,"subject":"s"}).to_string();
+            serde_json::from_str::<Message>(&body).is_ok()
+        };
+        assert!(parse(50) && !parse(51));
+    }
+
+    #[test]
+    fn uploads_are_limited_per_tenant() {
+        let (one, two) = (Uuid::new_v4(), Uuid::new_v4());
+        let mut open: Vec<_> = (0..MAX_UPLOADS).map(|_| Upload::start(one)).collect();
+        assert!(open.iter().all(Result::is_ok));
+        assert!(Upload::start(one).is_err() && Upload::start(two).is_ok());
+        open.pop();
+        assert!(Upload::start(one).is_ok());
     }
 }

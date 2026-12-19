@@ -11,10 +11,12 @@ import email
 import email.policy
 import hashlib
 import hmac
+import http.client
 import json
 import os
 from pathlib import Path
 import shutil
+import socket
 import socketserver
 import ssl
 import subprocess as sp
@@ -175,6 +177,119 @@ def sns_event(tenant, message, kind="Notification", topic=TOPIC, status=200, tam
     return request("callbacks/ses/" + tenant, json.dumps(value).encode(), {"Content-Type": "text/plain"}, status)
 
 
+def b64(data):
+    return base64.b64encode(data).decode()
+
+
+def attempt_large(key):
+    """A request without a length counts as large: 400 with a free upload slot, 429 without."""
+    conn = http.client.HTTPConnection("127.0.0.1", int(os.environ["FAY_API_PORT"]), timeout=10)
+    conn.request("POST", "/v1/send", iter([b"{}"]), {"Authorization": "Bearer " + key, "Idempotency-Key": "large",
+                                                    "Content-Type": "application/json"}, encode_chunked=True)
+    res = conn.getresponse()
+    return res.status, json.load(res)["error"]
+
+
+def attachments(admin, alice, bob):
+    csv, every = b"a;b\n.\r\nc\n" * 40, bytes(range(256))
+    files = [{"name": "Jahresabschluß 2024.csv", "content_type": "text/csv", "content": b64(csv)},
+             {"name": "all.bin", "content": b64(every)}]
+    fields = {"to": [USER], "cc": ["Copy@C.test", "more@c.test"], "reply_to": "Help@One.Test", "attachments": files}
+    bad_file = [{"name": "../x"}, {"name": ""}, {"content": ""}, {"content": "!!!!"}, {"content_type": "message/rfc822"},
+                {"content_type": "text/plain\r\nX: y"}, {"path": "/etc/passwd"}]
+    for bad in [{"to": []}, {"cc": [USER.upper()]}, {"cc": [f"u{n}@c.test" for n in range(50)]}, {"cc": ["a@b.test\nX: y"]},
+                {"reply_to": "a@b.test\r\nBcc: x@y.test"}, {"reply_to": ""}, {"attachments": files * 11},
+                *({"attachments": [{**files[0], **f}]} for f in bad_file)]:
+        submit(alice, "bad", 400, "invalid_request", **{**fields, **bad})
+    submit(alice, "bad", 413, "content_too_large", attachments=[{**files[0], "content": b64(bytes(10 * 1024 * 1024 + 1))}])
+    # Requests stored before these fields existed keep the same digest.
+    old = '[["reader@outside.test"],{"subject":"Hello","text":"Body\\n.dot\\n","html":null}]'
+    assert sql("SELECT encode(request_digest,'hex') FROM sends WHERE idempotency_key='early' "
+               "AND recipients[1]='reader@outside.test' ORDER BY created_at LIMIT 1") == hashlib.sha256(old.encode()).hexdigest()
+
+    spent = call(admin, "GET", "admin")["tenant"]["sent_recipients"]
+    fault("defer")
+    job = submit(alice, "files", **fields)
+    assert call(admin, "GET", "admin")["tenant"]["sent_recipients"] == spent + 3
+    waiting(alice, job, "provider_deferred")
+    assert submit(alice, "files", **fields) == job
+    for change in [{"to": [USER, "Copy@c.test"], "cc": ["more@c.test"]}, {"reply_to": None}, {"attachments": files[:1]},
+                   {"attachments": [files[0], {**files[1], "content": b64(every[::-1])}]}]:
+        submit(alice, "files", 409, "idempotency_key_reused", **{**fields, **change})
+    state = call(alice, "GET", "send/" + job)
+    assert (state["subject"], state["reply_to"]) == ("Hello", "Help@one.test"), state
+    assert state["attachments"] == [
+        {"name": files[0]["name"], "content_type": "text/csv", "size_bytes": len(csv)},
+        {"name": "all.bin", "content_type": "application/octet-stream", "size_bytes": 256}], state
+    fault()
+    state = settled(alice, job, "accepted")
+    assert [(r["address"], r["type"]) for r in state["recipients"]] == [
+        (USER, "to"), ("Copy@c.test", "cc"), ("more@c.test", "cc")], state
+    assert state["attachments"] is state["reply_to"] is state["subject"] is None, state
+    [copy] = received(job)
+    assert copy["to"] == [USER, "Copy@c.test", "more@c.test"], copy["to"]
+
+    def check(copy):
+        msg = email.message_from_string(copy["raw"], policy=email.policy.default)
+        assert (msg["To"], msg["Cc"], msg["Reply-To"]) == (USER, "Copy@c.test, more@c.test", "Help@one.test"), msg.items()
+        assert msg.get_body(("plain",)).get_content() == "Body\r\n.dot\r\n"
+        parts = list(msg.iter_attachments())
+        assert [(p.get_filename(), p.get_content_type()) for p in parts] == [
+            (files[0]["name"], "text/csv"), ("all.bin", "application/octet-stream")]
+        assert [p.get_payload(decode=True) for p in parts] == [csv, every]
+    check(copy)
+
+    call(admin, "POST", "admin/suppressions", {"address": "copy@c.test"})
+    submit(alice, "cc-blocked", 422, "recipient_suppressed", **fields)
+    call(admin, "DELETE", "admin/suppressions/copy@c.test")
+    fault("reject-rcpt")
+    job = submit(alice, "cc-refused", **{**fields, "cc": ["bad@outside.test"]})
+    settled(alice, job, "failed")
+    assert received(job) == []
+    held = "SELECT count(*) FROM sends WHERE attachments IS NOT NULL OR attachment_bytes>0"
+    assert sql(held) == "0"
+
+    # An unknown outcome keeps the files, so that an admin's retry is complete.
+    fault("drop")
+    job = submit(alice, "files-lost", **fields)
+    settled(alice, job, "unknown")
+    fault()
+    assert sql(held) == "1"
+    sql(f"UPDATE sends SET attachment_bytes={250 * 1024 * 1024} WHERE send_id='{job}'")
+    submit(alice, "backlog", 429, "attachment_backlog_full", **fields)
+    settled(alice, submit(alice, "no-files"), "accepted")
+    settled(bob, submit(bob, "other-tenant", **fields), "accepted")
+    call(admin, "POST", f"admin/sends/{job}/resolve", {"action": "retry"})
+    settled(alice, job, "accepted")
+    for copy in (copies := received(job)):
+        check(copy)
+    assert len(copies) == 2 and sql(held) == "0"
+    print("PASS Cc, Reply-To and attachments: bytes, headers, replay, limits, rejection and retry")
+
+    big = os.urandom(10 * 1024 * 1024)
+    job = submit(alice, "big", text="é" * (512 * 1024), attachments=[{"name": "big.bin", "content": b64(big)}])
+    settled(alice, job, "accepted", 60)
+    [copy] = received(job)
+    [part] = email.message_from_string(copy["raw"], policy=email.policy.default).iter_attachments()
+    assert part.get_payload(decode=True) == big
+    for path in (LAB / "out").glob("*.json"):
+        if path.stat().st_size > 1024 * 1024:
+            path.unlink()
+    open_uploads = []
+    for _ in range(4):
+        sock = socket.create_connection(("127.0.0.1", int(os.environ["FAY_API_PORT"])), 10)
+        sock.sendall(f"POST /v1/send HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer {alice}\r\nIdempotency-Key: slow\r\n"
+                     f"Content-Length: {5 * 1024 * 1024}\r\n\r\n{{".encode())
+        open_uploads.append(sock)
+    wait_for(lambda: attempt_large(alice) == (429, "too_many_uploads"))
+    assert attempt_large(bob) == (400, "invalid_request")
+    submit(alice, "small-during-uploads")
+    for sock in open_uploads:
+        sock.close()
+    wait_for(lambda: attempt_large(alice) == (400, "invalid_request"))
+    print("PASS largest message through the relay and the limit on parallel uploads")
+
+
 def exercise(worker, sns_paths):
     a, mailbox, reader, alice = provision("one.test", ALICE)
     b, _, _, bob = provision("two.test", BOB)
@@ -201,7 +316,7 @@ def exercise(worker, sns_paths):
     config = Path(".local/relay/maddy.conf")
     assert config.stat().st_mode & 0o777 == 0o600
     result = settled(alice, early, "accepted")
-    assert result["recipients"] == [{"address": USER, "delivery": None, "updated_at": None}], result
+    assert result["recipients"] == [{"address": USER, "type": "to", "delivery": None, "updated_at": None}], result
     [copy] = received(early)
     assert copy["login"] == ["resend", "key-one"] and copy["host"] == "smtp.resend.com", copy
     other = submit(bob, "early", subject="Grüße", html="<b>Olá</b>", to=["One@c.test", "two@c.test"])
@@ -226,6 +341,8 @@ def exercise(worker, sns_paths):
     for key, status in [(bob, 404), (orders, 404), (reader, 403), (a, 403)]:
         call(key, "GET", "send/" + early, status=status)
     print("PASS idempotent replay, payload conflict, concurrent duplicates and status isolation")
+
+    attachments(a, alice, bob)
 
     fault("defer")
     job = submit(alice, "defer")

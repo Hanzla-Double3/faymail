@@ -82,7 +82,7 @@ def exercise():
     call(sender, "GET", "mail/1", status=403)
     print("PASS Maddy to LMTP to sync, Bcc and key isolation")
 
-    raw = (b"From: someone <sender@outside.test>\r\nTo: bob@two.test\r\nSubject: =?utf-8?B?SGVsbG8=?=\r\n"
+    raw = (b"From: someone <sender@outside.test>\r\nReply-To: Desk <desk@outside.test>\r\nTo: bob@two.test\r\nSubject: =?utf-8?B?SGVsbG8=?=\r\n"
            b"MIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=BOUND\r\n\r\n"
            b"--BOUND\r\nContent-Type: text/plain\r\n\r\nhello\r\n--BOUND\r\nContent-Type: application/octet-stream\r\n"
            b"Content-Disposition: attachment; filename=example.bin\r\nContent-Transfer-Encoding: base64\r\n\r\n"
@@ -93,6 +93,7 @@ def exercise():
     assert sync(other)["emails"] == []
     msg = call(key, "GET", "mail/2")
     assert msg["text"].strip() == "hello" and msg["subject"] == "Hello", msg
+    assert msg["reply_to"] == "desk@outside.test" and call(key, "GET", "mail/1")["reply_to"] is None
     assert msg["attachments"][0]["name"] == "example.bin"
     assert download(key, "2/attachments/0") == b"\x00\x01\xff"
     assert download(key, "2/raw") == raw

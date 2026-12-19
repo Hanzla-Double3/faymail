@@ -63,7 +63,7 @@ target.smtp relay_{id} {{
     submission_timeout 2m
 }}
 smtp unix:///relay/sockets/{name} {{
-    max_message_size 14M
+    max_message_size 20M
     shutdown_timeout 5m
     deliver_to &relay_{id}
 }}

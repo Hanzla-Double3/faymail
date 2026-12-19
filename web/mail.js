@@ -155,7 +155,7 @@ function message(box, mail) {
   const reply = box.send && mail.from && h("a", { class: "btn btn-primary", href: `#/mail/${box.id}/compose`, onclick: () => {
     const subject = mail.subject ?? "";
     draft[box.id] = {
-      to: mail.from, subject: /^re:/i.test(subject) ? subject : "Re: " + subject,
+      to: mail.reply_to || mail.from, cc: "", reply_to: "", files: [], subject: /^re:/i.test(subject) ? subject : "Re: " + subject,
       text: `\n\nOn ${new Date(mail.received_at).toLocaleString()}, ${mail.from} wrote:\n` + (text ?? "").split("\n").map((l) => "> " + l).join("\n"),
       id: crypto.randomUUID(),
     };
@@ -168,7 +168,8 @@ function message(box, mail) {
       h("h2", { tabindex: "-1", class: "text-lg! break-words outline-none" }, mail.subject || "No subject"),
       h("p", { class: "text-muted" }, h("span", { class: "text-ink break-all" }, mail.from || "Unknown sender"), " to ", box.address),
       h("p", { class: "hint" }, when(mail.received_at, true), " · ", bytes(mail.size_bytes),
-        mail.from && mail.envelope_from && mail.from.toLowerCase() !== mail.envelope_from.toLowerCase() && [" · Sent through ", mail.envelope_from])),
+        mail.from && mail.envelope_from && mail.from.toLowerCase() !== mail.envelope_from.toLowerCase() && [" · Sent through ", mail.envelope_from],
+        mail.reply_to && mail.reply_to.toLowerCase() !== mail.from?.toLowerCase() && [" · Replies go to ", mail.reply_to])),
     mail.parse_warning && h("p", { class: "notice notice-warn" }, "This message is damaged or unusual, so parts may be missing here. The original download is complete."),
     body,
     mail.attachments.length > 0 && h("section", { class: "space-y-2 border-t border-line pt-5" }, h("h3", {}, "Attachments"),
@@ -177,24 +178,92 @@ function message(box, mail) {
         button("Download", () => save(key, `mail/${mail.id}/attachments/${a.part}`, a.name || `attachment-${a.part}.bin`), "", "down"))))));
 }
 
+const MAX_FILES = 20, MAX_ATTACHED = 10 * 1024 * 1024;
+const base64 = (file) => new Promise((resolve, reject) => {
+  const reader = new FileReader();
+  reader.onload = () => resolve(reader.result.slice(reader.result.indexOf(",") + 1));
+  reader.onerror = () => reject(new Error(`"${file.name}" can no longer be read. Remove it and attach it again.`));
+  reader.readAsDataURL(file);
+});
+// The server refuses names that contain a path or characters that reorder text.
+const safeName = (name) => name.replace(/[\p{Cc}\/\\\u200e\u200f\u202a-\u202e\u2066-\u2069]/gu, "_");
+const mediaType = (type) => /^(?!multipart|message)[\w.+-]+\/[\w.+-]+$/i.test(type) ? type : undefined;
+
+/** The chosen files stay in the draft until the message is queued. */
+function filePicker(mail) {
+  const problem = h("p", { class: "error", role: "alert", hidden: true });
+  const list = h("ul", { class: "space-y-2" });
+  const total = h("p", { class: "hint" });
+  const pick = h("input", { type: "file", multiple: true, hidden: true, onchange: () => {
+    const next = [...mail.files, ...pick.files];
+    pick.value = "";
+    const empty = next.find((f) => !f.size);
+    const error = empty ? `"${empty.name}" is empty.`
+      : next.length > MAX_FILES ? `Attach up to ${MAX_FILES} files.`
+      : next.reduce((sum, f) => sum + f.size, 0) > MAX_ATTACHED ? "Attachments can total 10 MB. Share larger files with a link." : "";
+    problem.textContent = error;
+    problem.hidden = !error;
+    if (!error) mail.files = next;
+    draw();
+  } });
+  const add = h("button", { type: "button", class: "btn", onclick: () => pick.click() }, icon("clip"), "Attach files");
+  const draw = () => {
+    list.hidden = !mail.files.length;
+    list.replaceChildren(...mail.files.map((file) => h("li", { class: "flex flex-wrap items-center gap-x-3 gap-y-1" },
+      h("span", { class: "break-all" }, file.name), h("span", { class: "hint" }, bytes(file.size)),
+      h("button", { type: "button", class: "btn btn-quiet", "aria-label": "Remove " + file.name, onclick: () => {
+        mail.files = mail.files.filter((f) => f !== file);
+        problem.hidden = true;
+        draw();
+        add.focus();
+      } }, "Remove"))));
+    total.textContent = mail.files.length ? `${bytes(mail.files.reduce((sum, f) => sum + f.size, 0))} of 10 MB used` : "Up to 10 MB in total.";
+  };
+  draw();
+  return h("div", { class: "space-y-2" }, list, problem, h("div", { class: "flex flex-wrap items-center gap-3" }, add, pick, total));
+}
+
 async function compose(box) {
   const key = box.send;
-  const mail = draft[box.id] ??= { to: "", subject: "", text: "", id: crypto.randomUUID() };
+  const mail = draft[box.id] ??= { to: "", cc: "", reply_to: "", subject: "", text: "", files: [], id: crypto.randomUUID() };
   const keep = (name) => ({ name, value: mail[name], oninput: (e) => { mail[name] = e.target.value; } });
+  /** A field that starts as a button, unless the draft already uses it. */
+  const optional = (label, name, hint) => {
+    const input = () => field({ label, ...keep(name), autocomplete: "off", inputmode: "email", hint });
+    if (mail[name]) return [input(), null];
+    const slot = h("div", { hidden: true });
+    const open = h("button", { type: "button", class: "btn btn-quiet", onclick: () => {
+      slot.replaceChildren(input());
+      slot.hidden = false;
+      open.remove();
+      slot.querySelector("input").focus();
+    } }, icon("plus"), label);
+    return [slot, open];
+  };
+  const [cc, openCc] = optional("Cc", "cc", "Separate addresses with commas. Everyone sees these too.");
+  const [replyTo, openReplyTo] = optional("Reply-To", "reply_to", `One address. Replies go there instead of ${box.address}.`);
+  const split = (text) => text.split(/[,;\s]+/).filter(Boolean);
   const node = form({
     wide: true, action: "Send",
     fields: [
       h("p", {}, h("span", { class: "text-muted" }, "From "), box.address),
       field({ label: "To", ...keep("to"), required: true, autocomplete: "off", inputmode: "email",
-        hint: "Separate addresses with commas. Up to 50, and everyone sees the full list." }),
+        hint: "Separate addresses with commas. Up to 50 with Cc, and everyone sees the full list." }),
+      cc, replyTo,
+      (openCc || openReplyTo) && h("div", { class: "-ml-2 flex flex-wrap gap-1" }, openCc, openReplyTo),
       field({ label: "Subject", ...keep("subject"), required: true, maxlength: "900" }),
       field({ label: "Message", ...keep("text"), required: true, rows: "14" }),
+      filePicker(mail),
     ],
-    save: async ({ to, subject, text }) => {
-      const recipients = to.split(/[,;\s]+/).filter(Boolean);
+    save: async () => {
+      const copies = split(mail.cc), reply = mail.reply_to.trim();
+      const attachments = await Promise.all(mail.files.map(async (file) => (
+        { name: safeName(file.name), content_type: mediaType(file.type), content: await base64(file) })));
       try {
         // The same ID after a lost response returns the first job, so nothing is sent twice.
-        const job = await request(key, "POST", "send", { headers: { "Idempotency-Key": mail.id }, body: { to: recipients, subject, text } });
+        const job = await request(key, "POST", "send", { headers: { "Idempotency-Key": mail.id }, body: {
+          to: split(mail.to), ...(copies.length && { cc: copies }), ...(reply && { reply_to: reply }),
+          subject: mail.subject, text: mail.text, ...(attachments.length && { attachments }) } });
         delete draft[box.id];
         location.hash = `#/mail/${box.id}/sent/${job.id}`;
       } catch (e) {
@@ -243,8 +312,12 @@ async function sent(box, [open]) {
       h("div", { class: "notice space-y-1 " + ({ unknown: "notice-warn", failed: "notice-bad" }[job.status] ?? "") },
         h("h2", {}, statusName(job.status)), h("p", {}, EXPLAIN[job.status]),
         job.error && h("p", { class: "font-medium" }, reason(job.error), job.smtp_code && ` (SMTP ${job.smtp_code})`)),
-      table(["Recipient", "Delivery", "Updated"], job.recipients.map((r) => [h("span", { class: "break-all" }, r.address),
+      table(["Recipient", "Delivery", "Updated"], job.recipients.map((r) => [h("span", {}, h("span", { class: "break-all" }, r.address), r.type === "cc" && h("span", { class: "badge ml-2" }, "Cc")),
         r.delivery ? status(r.delivery) : h("span", { class: "text-muted" }, "No report yet"), r.updated_at ? when(r.updated_at) : "–"])),
+      job.reply_to && h("p", { class: "text-muted" }, "Replies go to ", h("span", { class: "text-ink break-all" }, job.reply_to)),
+      job.attachments?.length > 0 && h("section", { class: "space-y-2" }, h("h3", {}, "Attachments"),
+        h("ul", { class: "space-y-1" }, job.attachments.map((f) => h("li", {}, h("span", { class: "break-all" }, f.name), " ", h("span", { class: "hint" }, bytes(f.size_bytes))))),
+        h("p", { class: "hint" }, "FayMail removes its copy once the outcome is final.")),
       h("p", { class: "hint" }, "Created ", when(job.created_at, true), ` · ${job.attempts} ${job.attempts === 1 ? "attempt" : "attempts"}`,
         job.next_attempt_at && [" · Next attempt ", when(job.next_attempt_at, true)]));
     const active = ["queued", "submitting"].includes(job.status);
