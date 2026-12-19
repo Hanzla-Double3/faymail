@@ -1,0 +1,51 @@
+# Product
+
+<!-- impeccable:product-schema 1 -->
+
+## Platform
+
+web
+
+## Stack
+
+Vanilla JavaScript modules and compiled Tailwind CSS, embedded in the Rust API binary. No framework and no build step for people running FayMail.
+
+## Users
+
+Two equal audiences, confirmed by the owner:
+
+- **Developers and tenant admins** set up domains, mailboxes, keys, relays and webhooks, and look into failed deliveries.
+- **People reading mail** open a mailbox to read and send.
+
+The key someone signs in with decides which area they see first.
+
+## Product Purpose
+
+FayMail gives each tenant API-based mailboxes on stock Maddy, sending through the tenant's own Resend or Amazon SES account.
+
+## Operating Context
+
+There are no user accounts. Admin, mailbox read and mailbox send keys are separate credentials. A person may hold several. The dashboard exchanges each key for a short server session, so page scripts never hold the key.
+
+## Capabilities and Constraints
+
+- An admin key cannot read mail. The interface must not hide or blur that boundary.
+- Secrets appear once, at creation.
+- An `unknown` send may have reached the recipient. Never present it as failed or safe to repeat.
+- `accepted` means accepted by the provider, not delivered.
+- The server removes links, images and styles from HTML mail.
+- Compose supports To, subject and plain text. CC, Reply-To and attachments are not available yet.
+
+## Brand Commitments
+
+Name: FayMail. The owner asked for a conventional, well-made developer tool, at the quality level of products like Resend or Linear.
+
+## Evidence on Hand
+
+Synthetic data only. No customers, benchmarks or testimonials exist.
+
+## Product Principles
+
+1. Say what happened and what to do next.
+2. Keep credentials and mailbox access visibly separate.
+3. Show uncertainty plainly.

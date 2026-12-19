@@ -1,10 +1,10 @@
 # FayMail
 
-FayMail sends and receives mail through Maddy. Its HTTP API offers mailbox-scoped sending, sync, message details, raw MIME and attachment downloads. PostgreSQL stores tenant data, usage and message metadata. Raw mail uses local disk by default or a private S3-compatible bucket.
+FayMail sends and receives mail through Maddy. Its HTTP API offers mailbox-scoped sending, sync, message details, raw MIME and attachment downloads. A built-in dashboard covers setup, keys, the inbox and sending. PostgreSQL stores tenant data, usage and message metadata. Raw mail uses local disk by default or a private S3-compatible bucket.
 
-[Set up FayMail](SETUP.md) · [Receive and sync](SETUP.md#5-receive-and-sync) · [Send](SETUP.md#6-send) · [Architecture and roadmap](ARCHITECTURE.md) · [Phase history](PHASES.md) · [Agent guide](agent.md)
+[Set up FayMail](SETUP.md) · [Receive and sync](SETUP.md#5-receive-and-sync) · [Send](SETUP.md#6-send) · [Notifications](SETUP.md#7-notifications) · [Dashboard](SETUP.md#8-dashboard) · [Architecture and roadmap](ARCHITECTURE.md) · [Phase history](PHASES.md) · [Agent guide](agent.md)
 
-Phase 4 adds outbound sending through each tenant's own Resend or Amazon SES account, with idempotency, delivery status and signed provider callbacks. It passes local tests but has not been tried with live provider accounts. The inbound Maddy configuration runs offline. Push and webhook notifications come in Phase 5. For the persistent inbox use `faymail receive`. The independent `serve` lab below records test captures only.
+Each tenant sends through its own Resend or Amazon SES account, with idempotency, delivery status and signed provider callbacks. New mail can trigger a signed webhook or a browser push notification. All of this passes local tests, but live provider accounts and browser push services have not been tried. The inbound Maddy configuration runs offline. For the persistent inbox use `faymail receive`. The independent `serve` lab below records test captures only.
 
 ## Offline transport lab
 

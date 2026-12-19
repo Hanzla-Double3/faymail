@@ -1,6 +1,9 @@
 use super::*;
 use crate::outbound::Content;
-use axum::{body::to_bytes, extract::Request};
+use axum::{
+    body::to_bytes,
+    extract::{Query, Request},
+};
 use std::{collections::BTreeSet, time::Duration};
 
 const MAX_REQUEST: usize = 3 * 1024 * 1024;
@@ -190,6 +193,33 @@ pub(super) async fn status(mut g: Grant, Path(id): Path<Uuid>) -> Reply {
     .fetch_one(&mut *g.tx)
     .await?;
     g.finish(value).await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Page {
+    before: Option<Uuid>,
+}
+
+/// Newest first. The subject is gone once the outcome is final.
+pub(super) async fn list(mut g: Grant, Query(page): Query<Page>) -> Reply {
+    let mailbox = g.outbox()?;
+    let mut rows: Vec<Value> = sqlx::query_scalar(
+        "SELECT jsonb_build_object('id',send_id,'status',status,'error',error,'recipients',recipients,
+        'subject',content->'subject','created_at',created_at,'updated_at',updated_at)
+        FROM sends WHERE tenant_id=$1 AND mailbox_id=$2
+        AND ($3::uuid IS NULL OR (created_at,send_id)<(SELECT created_at,send_id FROM sends
+            WHERE tenant_id=$1 AND mailbox_id=$2 AND send_id=$3))
+        ORDER BY created_at DESC,send_id DESC LIMIT 51",
+    )
+    .bind(g.tenant)
+    .bind(mailbox)
+    .bind(page.before)
+    .fetch_all(&mut *g.tx)
+    .await?;
+    let more = rows.len() > 50;
+    rows.truncate(50);
+    g.finish(json!({"sends":rows,"has_more":more})).await
 }
 
 #[cfg(test)]

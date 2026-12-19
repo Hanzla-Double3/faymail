@@ -1,6 +1,6 @@
 # FayMail architecture and delivery plan
 
-**Phases 1–4 complete locally · Phase 5 next**
+**Phases 1–5 complete locally · Phase 6 next**
 
 [Phase history and test evidence](PHASES.md) · [Setup and API examples](SETUP.md) · [Agent guide](agent.md)
 
@@ -23,15 +23,18 @@ Client → loopback HTTP → faymail api → scoped mailbox queries and download
                     PostgreSQL send jobs → faymail send-worker → tenant socket → outbound Maddy → Resend or SES
                               ↑                                                                       ↓
                               └──────────────── signed delivery callbacks ────────────────────────────┘
+
+Browser → loopback HTTP → faymail api → dashboard pages and cookie sessions
+PostgreSQL notification jobs → faymail notify-worker → webhook endpoints and browser push services
 ```
 
-The supplied [Maddy configuration](config/maddy.conf) runs stock [Maddy](https://github.com/foxcpp/maddy) 0.9.8 with container networking disabled. The Rust binary runs separate API, receiver and send worker processes. All use the same PostgreSQL database and storage settings. The API binds to loopback on port 8080 by default. The separate `serve` command runs the original capture lab and mock relays. It shares the inbox socket with `receive`, so run only one at a time.
+The supplied [Maddy configuration](config/maddy.conf) runs stock [Maddy](https://github.com/foxcpp/maddy) 0.9.8 with container networking disabled. The Rust binary runs separate API, receiver, send worker and notification worker processes. All use the same PostgreSQL database and storage settings. The API binds to loopback on port 8080 by default. The separate `serve` command runs the original capture lab and mock relays. It shares the inbox socket with `receive`, so run only one at a time.
 
 ### Planned production paths
 
 - Publish inbound SMTP on port 25 and serve the API over HTTPS. Keep LMTP and relay submission private.
 - Verify Phase 4 sending and callbacks with controlled Resend and SES accounts. Expose the callback routes over HTTPS.
-- Phase 5 consumes committed mail events for Web Push and signed webhooks. The dashboard will use vanilla JavaScript and compiled Tailwind CSS.
+- Verify Web Push with real browsers. Browsers offer push only on HTTPS or localhost.
 - Phase 6 covers release packaging, operations and production safeguards.
 
 ### What changes from the reference architecture
@@ -51,11 +54,15 @@ An operator runs `tenant-create` to set a tenant name and byte limit and issue i
 | Credential | Available now | Planned |
 |---|---|---|
 | Operator database login | Migrations, tenant bootstrap, admin key recovery, route export, relay rendering and cleanup | Deployment automation |
-| Tenant admin key | Domains, mailbox settings, quotas, held mail recovery, relay and callback settings, send limits, suppressions, unknown sends, scoped keys and audit history | Dashboard sessions and notification settings |
-| Mailbox read key | Sync, message detail, raw mail and attachments | Client subscriptions with the optional `push:register` grant |
+| Tenant admin key | Domains, mailbox settings, quotas, held mail recovery, relay and callback settings, send limits, suppressions, unknown sends, scoped keys, notification settings and history, and audit history | None |
+| Mailbox read key | Sync, message detail, raw mail and attachments. Browser push registration with the optional `push_register` grant | None |
 | Mailbox send key | Send from the bound mailbox and inspect its submissions | CC, Reply-To and attachments |
 
 The API accepts bearer keys. It returns the secret once and retains a digest, prefix, scope, expiry, last use and revocation state. Requests use a restricted database role and transaction-local tenant context under PostgreSQL row-level security. Mail reads check the mailbox binding too. Tenants configure their own relay credentials. FayMail encrypts them using a separate master key and returns only configuration metadata. Live provider verification remains pending.
+
+**Dashboard sessions.** The browser sends a key once and gets an HttpOnly, Secure, SameSite=Strict cookie for it. The session lasts 12 hours, cannot extend itself and ends when the key is revoked or expires. PostgreSQL stores only its digest. A browser can hold several keys, so each request names one in the `X-FayMail-Key` header. Other sites cannot send that header, because the API never grants CORS access. A cookie without the header is rejected.
+
+The pages come from the same binary. Their Content Security Policy allows only scripts from this origin and requires Trusted Types. Message HTML is sanitized by the server and can contain formatting tags only.
 
 ## 3. Receiving and durable storage
 
@@ -99,6 +106,7 @@ Content-Type: application/json
 
 | Route | Purpose |
 |---|---|
+| GET /v1/mail?before={id} | List summaries, newest first, for an inbox view |
 | POST /v1/mail/sync | Fetch summaries after a mailbox cursor |
 | GET /v1/mail/{id} | Fetch parsed content and attachment descriptors |
 | GET /v1/mail/{id}/raw | Download original .eml |
@@ -112,6 +120,7 @@ The [setup guide](SETUP.md) lists the administration and key routes. Invalid key
 | Route | Purpose |
 |---|---|
 | POST /v1/send | Accept an authenticated outbound job |
+| GET /v1/send?before={id} | List the mailbox's submissions, newest first |
 | GET /v1/send/{id} | Return the submission state, safe error details and delivery per recipient |
 | PUT /v1/admin/sending | Set the tenant's daily recipient limit |
 | PUT /v1/admin/callbacks | Save a Resend signing secret or an SNS topic |
@@ -120,25 +129,33 @@ The [setup guide](SETUP.md) lists the administration and key routes. Invalid key
 | DELETE /v1/admin/suppressions/{address} | Allow a recipient again |
 | POST /v1/callbacks/{provider}/{tenant} | Receive signed Resend or SES events |
 
-### Planned routes for Phase 5
+### Available notification and session routes
 
 | Route | Purpose |
 |---|---|
-| POST /v1/push/subscriptions | Register or refresh a device's Web Push subscription |
-| DELETE /v1/push/subscriptions/{id} | Revoke that client's subscription |
 | PUT /v1/admin/mailboxes/{id}/notifications | Choose off, push or webhook and configure the destination |
+| GET /v1/admin/notifications | List jobs, newest first, with optional `status` and `before` |
+| POST /v1/admin/notifications/{id}/replay | Queue an exhausted or cancelled job again |
+| GET /v1/push/key | Return the public VAPID key |
+| POST /v1/push/subscriptions | Register or refresh a browser's Web Push subscription |
+| DELETE /v1/push/subscriptions/{id} | Remove that subscription |
+| POST /v1/session | Exchange a bearer key for a cookie |
+| GET /v1/session | List the keys this browser is signed in with |
+| DELETE /v1/session | End the selected session |
 
-## 5. Notifications planned for Phase 5
+## 5. Notifications
 
-Phase 3 writes one durable event per ready message. No dispatcher runs yet.
+Each mailbox selects one mode. **Off** supports polling. **Push** fans out to up to 20 registered browsers using Web Push with VAPID. **Webhook** sends a signed HTTPS POST to one configured endpoint. Defer native APNs and FCM integrations beyond launch.
 
-Each mailbox selects one mode. **Off** supports polling. **Push** fans out to active registered clients using Web Push with VAPID. **Webhook** sends a signed HTTPS POST to one configured endpoint. Defer native APNs and FCM integrations beyond launch.
+**Payload.** An event is `{"event_id":"…","type":"mail.received","mailbox_id":"…","email_id":"42"}`. It never contains addresses, subjects or body content. It is only a wake-up signal. Clients fetch mail through the authenticated API, so a client that misses every event still catches up.
 
-Use a minimal event such as `{"event_id":"evt_123","type":"mail.received","mailbox_id":"mb_7","email_id":"42"}`. Keep addresses, subjects and body content out of notifications. Push is a wake-up signal. Clients always fetch mail through the authenticated API.
+**Delivery.** A trigger on `mail_events` creates one job per destination in the transaction that makes the message ready. Workers hold two-minute leases, handle at most four jobs per tenant at once and recheck the destination before every attempt. Timeouts, connection failures, 408, 429 and 5xx responses are retried with backoff for up to 24 hours. Other refusals exhaust the job. A push service's 404 or 410 deletes the subscription. Changing or removing a destination cancels its pending jobs. Receivers deduplicate by `event_id` and return 2xx after accepting an event.
 
-Persist one job per event and destination. Workers lease jobs with expiry, retry transient failures with backoff and jitter, disable expired push subscriptions and expose exhausted jobs for inspection and replay. Check destination ownership and active version before every attempt. Cancel pending jobs for revoked destinations. Webhook receivers deduplicate by event ID and return 2xx after accepting an event.
+**Signatures.** Each webhook has its own secret, encrypted at rest and shown once. `FayMail-Signature` is an HMAC-SHA256 over the timestamp, a dot and the exact body. The [setup guide](SETUP.md#7-notifications) shows how to verify it.
 
-Sign the timestamp, a dot and exact request body with HMAC-SHA256 using an independent endpoint secret. Send timestamp and signature headers. Verify freshness and signature before processing. Encrypt recoverable secrets at rest. Restrict outbound connections to approved public HTTPS destinations, enforce address checks at connection time, disable redirects, and bound timeouts and response sizes. Apply these controls to subscription URLs too.
+**Destinations.** Webhook and push URLs must use HTTPS on port 443 with a hostname. The resolver used for the connection accepts public addresses only, so a DNS change cannot redirect it inside the network. Redirects and proxies are off, requests stop after 15 seconds and response bodies are never read. An operator can exempt trusted hosts with `FAY_NOTIFY_PRIVATE_HOSTS`.
+
+**Push keys.** The VAPID key is derived from the master key. Changing the master key invalidates every subscription. A subscription lasts only while the read key that registered it is valid.
 
 ## 6. Sending through Maddy
 
@@ -203,10 +220,10 @@ The receiver holds over-quota copies and deliveries to disabled addresses separa
 | 2 · Complete · Tenant foundation | Both PostgreSQL modes, migrations, domain ownership, scoped keys, tenant relay settings, quota limits and storage adapters | Tenant A cannot obtain a grant for B. Revoked keys fail. Send-only keys cannot sync |
 | 3 · Complete · Receive and sync | MIME storage, atomic quota accounting, attachment downloads and cursor API | Tenant and mailbox limits under concurrent commits, empty pages, Bcc, malformed MIME and lost LMTP acknowledgements pass |
 | 4 · Complete locally · Send API | Durable jobs and both relay configurations | Duplicate requests, throttling, ambiguous replies and callbacks pass against a fake provider. Controlled live accounts are still to be tested |
-| 5 · Next · Notifications and UI | Push, webhook, mailbox settings, key management, inbox and delivery history | Offline clients catch up. Invalid signatures, unsafe URLs, expired subscriptions and replay are covered |
-| 6 · Planned · Open-source release | Deployment guide, CI, backups, abuse controls and license | Fresh installations pass both database paths. Restore drill and tenant isolation tests pass |
+| 5 · Complete locally · Notifications and UI | Push, webhook, mailbox settings, key management, inbox and delivery history | Offline clients catch up. Invalid signatures, unsafe URLs, expired subscriptions and replay are covered. Real browser push services are still to be tested |
+| 6 · Next · Open-source release | Deployment guide, CI, backups, abuse controls and license | Fresh installations pass both database paths. Restore drill and tenant isolation tests pass |
 
 ## 9. Decisions still open
 
 - License selection is deferred to the owner. Do not publish a release until the license is chosen.
-- Choose default quota values, the daily recipient limit (currently 1,000 per tenant), recovery capacity and retention for mail and finished sends before production. Both tenant and mailbox limits must be configurable.
+- Choose default quota values, the daily recipient limit (currently 1,000 per tenant), recovery capacity and retention for mail, finished sends and notification jobs before production. Both tenant and mailbox limits must be configurable.

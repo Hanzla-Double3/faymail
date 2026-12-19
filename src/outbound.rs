@@ -21,6 +21,12 @@ const WORKERS: usize = 4;
 const SETUP: Duration = Duration::from_secs(240);
 const RESPONSE: Duration = Duration::from_secs(300);
 
+/// Exponential from the base delay, capped at an hour, with jitter.
+pub fn backoff(base: f64, attempts: i32) -> f64 {
+    (base * 2f64.powi((attempts - 1).clamp(0, 12))).min(3600.0)
+        * (0.75 + rand::random::<f64>() / 2.0)
+}
+
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(deny_unknown_fields)]
 pub struct Content {
@@ -272,9 +278,7 @@ impl Worker {
             Failed(error, code) => ("failed", Some(error), code),
             Unknown(code) => ("unknown", Some("response_lost"), code),
         };
-        // Exponential from the base delay, capped at an hour, with jitter.
-        let delay = (self.retry_seconds * 2f64.powi((attempts - 1).clamp(0, 12))).min(3600.0)
-            * (0.75 + rand::random::<f64>() / 2.0);
+        let delay = backoff(self.retry_seconds, attempts);
         let mut tx = begin(&self.pool, tenant).await?;
         // The row lock orders this decision against a concurrent provider callback.
         sqlx::query("SELECT 1 FROM sends WHERE tenant_id=$1 AND send_id=$2 FOR UPDATE")

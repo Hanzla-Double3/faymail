@@ -1,0 +1,132 @@
+@import "tailwindcss" source(none);
+@source "./*.js";
+@source "./index.html";
+
+@theme {
+  --font-sans: system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans", sans-serif;
+  --font-mono: ui-monospace, "SF Mono", "Cascadia Mono", Menlo, Consolas, monospace;
+  --color-*: initial;
+  --color-white: #ffffff;
+  --color-canvas: light-dark(#ffffff, #131518);
+  --color-side: light-dark(#f5f6f8, #191c20);
+  --color-raise: light-dark(#ffffff, #1e2226);
+  --color-hover: light-dark(#eceef2, #262b31);
+  --color-line: light-dark(#e1e4e9, #2d3238);
+  --color-field: light-dark(#8a929d, #69727d);
+  --color-ink: light-dark(#16191d, #e9ebee);
+  --color-muted: light-dark(#57606b, #a0a8b2);
+  --color-accent: light-dark(#2350c8, #93b1ff);
+  --color-fill: light-dark(#2350c8, #3761d6);
+  --color-fill-hover: light-dark(#1b41a8, #2d54c2);
+  --color-tint: light-dark(#e8eefc, #202b47);
+  --color-good: light-dark(#176c3e, #6fce9a);
+  --color-good-tint: light-dark(#e4f4ea, #17301f);
+  --color-warn: light-dark(#805300, #e6b95c);
+  --color-warn-tint: light-dark(#fcf1d8, #352a12);
+  --color-bad: light-dark(#ac241c, #f79489);
+  --color-bad-tint: light-dark(#fdebe9, #3b1b18);
+}
+
+@layer base {
+  :root { color-scheme: light dark; accent-color: var(--color-fill); }
+  body { @apply bg-canvas text-ink font-sans text-sm leading-normal antialiased; }
+  h1 { @apply text-xl font-semibold tracking-tight outline-none; }
+  h2 { @apply text-base font-semibold; }
+  h3 { @apply text-sm font-semibold; }
+  a { @apply text-accent underline-offset-2 hover:underline; }
+  ::selection { background: var(--color-tint); color: var(--color-ink); }
+  :focus-visible { outline: 2px solid var(--color-accent); outline-offset: 2px; }
+  h1:focus-visible { outline: none; }
+  button:not(:disabled), summary { cursor: pointer; }
+  td, time, code { font-variant-numeric: tabular-nums; }
+}
+
+@layer components {
+  .btn {
+    @apply inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-md border border-line bg-raise
+      px-3 h-8 text-sm font-medium text-ink no-underline transition-colors duration-150
+      hover:bg-hover hover:no-underline disabled:opacity-55 disabled:cursor-not-allowed;
+  }
+  .btn-primary { @apply border-transparent bg-fill text-white hover:bg-fill-hover; }
+  .btn-danger { @apply text-bad; }
+  .btn-quiet { @apply border-transparent bg-transparent px-2; }
+  .btn svg, .nav svg { @apply size-4 shrink-0; }
+
+  .input {
+    @apply block w-full rounded-md border border-field bg-raise px-2.5 h-9 text-sm text-ink
+      placeholder:text-muted disabled:opacity-60;
+  }
+  textarea.input { @apply h-auto py-2 leading-relaxed; }
+  .input[aria-invalid="true"] { @apply border-bad; }
+  .hint { @apply text-[13px] text-muted; }
+  .error { @apply text-[13px] text-bad; }
+
+  .nav {
+    @apply flex items-center gap-2.5 rounded-md px-2.5 h-8 text-ink no-underline hover:bg-hover hover:no-underline;
+  }
+  .nav svg { @apply text-muted; }
+  .nav[aria-current="page"] { @apply bg-tint font-medium text-accent; }
+  .nav[aria-current="page"] svg { @apply text-accent; }
+
+  .table { @apply w-full border-collapse text-left; }
+  .table th { @apply border-b border-line pb-2 pr-4 text-[13px] font-medium text-muted whitespace-nowrap; }
+  .table td { @apply border-b border-line py-2.5 pr-4 align-middle; }
+  .table tr > :last-child { @apply pr-0; }
+  .scroll { @apply relative overflow-x-auto; }
+  /* On phones each row becomes a labelled block. */
+  @media (width < 40rem) {
+    .table, .table tbody, .table tr { @apply block; }
+    .table thead { @apply sr-only; }
+    .table tr { @apply border-b border-line py-3; }
+    .table tr:first-child { @apply border-t; }
+    .table td { @apply flex items-baseline gap-4 border-0 py-1 pr-0; }
+    .table td:empty { @apply hidden; }
+    .table td[data-label]::before { content: attr(data-label); @apply w-24 shrink-0 text-[13px] text-muted; }
+  }
+
+  .badge { @apply inline-flex items-center rounded px-1.5 h-5 text-xs font-medium whitespace-nowrap bg-hover text-ink; }
+  .badge-good { @apply bg-good-tint text-good; }
+  .badge-warn { @apply bg-warn-tint text-warn; }
+  .badge-bad { @apply bg-bad-tint text-bad; }
+  .badge-info { @apply bg-tint text-accent; }
+
+  .notice { @apply rounded-md bg-hover px-3.5 py-3; }
+  .notice-warn { @apply bg-warn-tint; }
+  .notice-bad { @apply bg-bad-tint; }
+  .notice-good { @apply bg-good-tint; }
+
+  .row { @apply block border-b border-line px-4 py-3 text-ink no-underline hover:bg-hover hover:no-underline; }
+  .row[aria-current="true"] { @apply bg-tint; }
+
+  .code { @apply font-mono text-[13px] break-all; }
+  .bone { @apply rounded bg-hover animate-pulse motion-reduce:animate-none; }
+
+  .meter { @apply h-1.5 w-full appearance-none overflow-hidden rounded-full border-0 bg-hover; }
+  .meter::-webkit-progress-bar { background: var(--color-hover); }
+  .meter::-webkit-progress-value { background: var(--color-fill); }
+  .meter::-moz-progress-bar { background: var(--color-fill); }
+  .meter-full::-webkit-progress-value { background: var(--color-bad); }
+  .meter-full::-moz-progress-bar { background: var(--color-bad); }
+
+  /* The page title already separates the first section. */
+  .section ~ .section { @apply pt-10; }
+
+  dialog.box {
+    @apply m-auto w-[min(27rem,calc(100vw-2rem))] rounded-lg border border-line bg-raise p-5 text-ink shadow-xl;
+  }
+  dialog.box::backdrop, dialog.drawer::backdrop { background: rgb(10 12 15 / 0.45); }
+  dialog.drawer { @apply m-0 h-dvh max-h-none w-72 max-w-[85vw] border-0 border-r border-line bg-side p-0 text-ink; }
+
+  #toasts { @apply pointer-events-none fixed bottom-4 right-4 z-50 flex max-w-[calc(100vw-2rem)] flex-col items-end gap-2; }
+  .toast { @apply rounded-md border border-line bg-raise px-3.5 py-2.5 shadow-lg; }
+
+  /* Sanitized mail. Tags only, never attributes. */
+  .mail { @apply max-w-[72ch] leading-relaxed break-words; }
+  .mail > * + * { @apply mt-3; }
+  .mail ul { @apply list-disc pl-5; }
+  .mail ol { @apply list-decimal pl-5; }
+  .mail blockquote { @apply pl-4 text-muted; }
+  .mail pre { @apply overflow-x-auto font-mono text-[13px]; }
+  .mail td, .mail th { @apply pr-3 align-top text-left; }
+  .mail h1, .mail h2, .mail h3, .mail h4 { @apply text-base font-semibold; }
+}

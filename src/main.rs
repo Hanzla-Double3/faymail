@@ -1,11 +1,15 @@
 mod api;
 mod db;
+mod guard;
 mod inbox;
+mod notify;
 mod outbound;
+mod push;
 mod relay;
 mod secrets;
 mod storage;
 mod transport;
+mod web;
 
 use anyhow::{Result, bail, ensure};
 use serde::Deserialize;
@@ -122,10 +126,11 @@ fn main() -> Result<()> {
                     [cmd] if cmd=="receive" => inbox::receive().await,
                     [cmd] if cmd=="relays" => relay::render().await,
                     [cmd] if cmd=="send-worker" => outbound::run().await,
+                    [cmd] if cmd=="notify-worker" => notify::run().await,
                     [cmd] if cmd=="cleanup" => inbox::cleanup().await,
                     [cmd] if cmd=="api" => api::run().await,
                     [cmd] if cmd=="storage-check" => storage::check().await,
-                    _ => bail!("usage: faymail routes [file.toml] | serve | migrate | tenant-create NAME BYTES | admin-key TENANT_ID | routes-db | receive | relays | send-worker | cleanup | api | storage-check"),
+                    _ => bail!("usage: faymail routes [file.toml] | serve | migrate | tenant-create NAME BYTES | admin-key TENANT_ID | routes-db | receive | relays | send-worker | notify-worker | cleanup | api | storage-check"),
                 }
             })
         }

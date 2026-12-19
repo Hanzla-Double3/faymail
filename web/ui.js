@@ -1,0 +1,256 @@
+// Shared building blocks. Text always goes through text nodes.
+
+const trusted = globalThis.trustedTypes?.createPolicy("faymail", {
+  createHTML: (html) => html,
+  createScriptURL: (url) => {
+    if (url !== "/sw.js") throw new TypeError("unexpected script");
+    return url;
+  },
+});
+/** Only for the `html` field of a message, which the server has sanitized. */
+export const mailHtml = (html) => trusted ? trusted.createHTML(html) : html;
+export const workerUrl = () => trusted ? trusted.createScriptURL("/sw.js") : "/sw.js";
+
+function fill(node, props, children) {
+  for (const [name, value] of Object.entries(props ?? {})) {
+    if (value == null || value === false) continue;
+    if (name.startsWith("on")) node.addEventListener(name.slice(2), value);
+    else if (name === "value" || name === "checked") node[name] = value;
+    else node.setAttribute(name === "class" ? "class" : name, value === true ? "" : value);
+  }
+  node.append(...children.flat(3).filter((c) => c != null && c !== false));
+  return node;
+}
+export const h = (tag, props, ...children) => fill(document.createElement(tag), props, children);
+
+const PATHS = {
+  home: "M4 11l8-7 8 7v9h-5v-6H9v6H4z",
+  globe: "M12 3a9 9 0 100 18 9 9 0 000-18zM3 12h18M12 3c5 5 5 13 0 18M12 3c-5 5-5 13 0 18",
+  box: "M3 13l3-8h12l3 8v6H3zM3 13h5l2 3h4l2-3h5",
+  key: "M12 15.5a4 4 0 11-8 0 4 4 0 018 0zM10.8 12.7L19 4.5M15.5 8l3 3",
+  send: "M21 3L10 14M21 3l-7 18-4-7-7-4z",
+  bell: "M6 16V10a6 6 0 0112 0v6l2 2H4zM10 21h4",
+  list: "M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01",
+  edit: "M4 20h4L19 9l-4-4L4 16zM13 7l4 4",
+  clip: "M20 11l-8.5 8.5a5 5 0 01-7-7L13 4a3.3 3.3 0 014.7 4.7L9.5 17A1.7 1.7 0 017 14.5L14.5 7",
+  back: "M19 12H5M11 6l-6 6 6 6",
+  menu: "M4 7h16M4 12h16M4 17h16",
+  out: "M10 4H5v16h5M14 8l4 4-4 4M18 12H9",
+  plus: "M12 5v14M5 12h14",
+  copy: "M9 9h11v11H9zM5 15H4V4h11v1",
+  down: "M12 4v11M7 11l5 5 5-5M5 20h14",
+  sync: "M20 11a8 8 0 00-14-4L4 9M4 4v5h5M4 13a8 8 0 0014 4l2-2M20 20v-5h-5",
+};
+export function icon(name) {
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  const path = document.createElementNS(ns, "path");
+  const set = (node, attrs) => Object.entries(attrs).forEach(([k, v]) => node.setAttribute(k, v));
+  set(svg, { viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", "stroke-width": "1.8",
+    "stroke-linecap": "round", "stroke-linejoin": "round", "aria-hidden": "true", class: "size-4 shrink-0" });
+  set(path, { d: PATHS[name] });
+  svg.append(path);
+  return svg;
+}
+
+const ERRORS = {
+  already_exists: "That already exists.",
+  content_too_large: "The message is too large. The limit is 1 MB of text.",
+  daily_recipient_limit: "This tenant has reached its daily recipient limit. It resets at midnight UTC.",
+  destination_revoked: "The destination was removed or notifications are off for this mailbox. Set it up again before replaying.",
+  dns_unavailable: "The DNS lookup failed. Try again shortly.",
+  domain_not_verified: "Verify this domain before adding mailboxes to it.",
+  idempotency_key_reused: "An earlier version of this message was already queued. Check Sent first. Press Send again to send this version as a separate message.",
+  insufficient_scope: "This key does not allow that.",
+  invalid_key: "That key is not valid. It may be mistyped, expired or revoked.",
+  invalid_request: "Some of these values are not valid. Check them and try again.",
+  mail_storage_unavailable: "The stored message cannot be read right now. Try again shortly.",
+  not_found: "That no longer exists.",
+  notification_not_replayable: "Only notifications that gave up or were cancelled can be replayed.",
+  outcome_already_known: "This message already has a final outcome.",
+  push_not_configured: "Push is not set up on this server. An operator needs to set FAY_VAPID_SUBJECT.",
+  recipient_suppressed: "A recipient is blocked because of an earlier bounce, complaint or admin decision.",
+  relay_not_configured: "This tenant has no sending provider yet. An admin can add one under Sending.",
+  subscription_limit: "This mailbox already notifies 20 devices. Remove one first.",
+  txt_not_found: "The TXT record is not visible yet. DNS changes can take a while to spread.",
+  webhook_url_not_allowed: "Use a public https:// address with a hostname, on the standard port.",
+};
+export class ApiError extends Error {
+  constructor(status, code) {
+    super(ERRORS[code] ?? (status === 0 ? "FayMail did not respond. Check your connection and try again."
+      : status === 422 ? ERRORS.invalid_request : "Something went wrong on the server. Try again shortly."));
+    Object.assign(this, { status, code });
+  }
+}
+
+export const session = { keys: [], onEnd: () => {} };
+
+/** Call the API as one signed-in key. */
+export async function request(key, method, path, { body, headers, raw } = {}) {
+  let res;
+  try {
+    res = await fetch("/v1/" + path, {
+      method,
+      credentials: "same-origin",
+      headers: { "X-FayMail-Key": key?.key_id ?? "none", ...(body && { "Content-Type": "application/json" }), ...headers },
+      body: body && JSON.stringify(body),
+    });
+  } catch {
+    throw new ApiError(0);
+  }
+  if (res.ok) return raw ? res.blob() : res.json();
+  const code = await res.json().then((v) => v.error, () => undefined);
+  if (res.status === 401 && key) session.onEnd(key);
+  throw new ApiError(res.status, code);
+}
+
+export function toast(text) {
+  const node = h("div", { class: "toast" }, text);
+  document.getElementById("toasts").replaceChildren(node);
+  setTimeout(() => node.remove(), 5000);
+}
+
+/** Ask before something that is hard to undo. Resolves to true or false. */
+export function confirm({ title, text, action, danger }) {
+  return new Promise((resolve) => {
+    const box = h("dialog", { class: "box", "aria-labelledby": "confirm-title" },
+      h("h2", { id: "confirm-title" }, title),
+      h("p", { class: "mt-2 text-muted" }, text),
+      h("div", { class: "mt-5 flex justify-end gap-2" },
+        h("button", { class: "btn", onclick: () => box.close() }, "Cancel"),
+        h("button", { class: "btn " + (danger ? "btn-danger" : "btn-primary"), onclick: () => box.close("yes") }, action)));
+    box.addEventListener("close", () => { box.remove(); resolve(box.returnValue === "yes"); });
+    document.body.append(box);
+    box.showModal();
+  });
+}
+
+/** Run an action from a button, showing progress and any error. */
+export async function busy(button, work) {
+  button.disabled = true;
+  button.setAttribute("aria-busy", "true");
+  try {
+    return await work();
+  } catch (e) {
+    if (!(e instanceof ApiError)) console.error(e);
+    toast(e.message);
+  } finally {
+    button.disabled = false;
+    button.removeAttribute("aria-busy");
+  }
+}
+
+export const button = (label, work, kind = "", name) =>
+  h("button", { type: "button", class: "btn " + kind, onclick: (e) => busy(e.currentTarget, work) }, name && icon(name), label);
+
+export function copyButton(value, label = "Copy") {
+  return button(label, async () => {
+    await navigator.clipboard.writeText(value);
+    toast("Copied");
+  }, "", "copy");
+}
+
+let serial = 0;
+/** One labelled control. `options` makes a select and `rows` a textarea. */
+export function field({ label, hint, options, rows, ...props }) {
+  const id = "f" + ++serial;
+  const attrs = { id, class: "input", "aria-describedby": hint && id + "h", ...props };
+  const input = options
+    ? h("select", { ...attrs, value: undefined }, options.map(([value, text]) => h("option", { value, selected: value === props.value }, text)))
+    : h(rows ? "textarea" : "input", { ...attrs, rows });
+  return h("div", { class: "space-y-1.5" },
+    h("label", { for: id, class: "block font-medium" }, label), input,
+    hint && h("p", { id: id + "h", class: "hint" }, hint));
+}
+
+/** A form that sends its named fields to `save` and shows errors in place. */
+export function form({ fields, action, save, wide, extra }) {
+  const problem = h("p", { class: "error", role: "alert", hidden: true });
+  const submit = h("button", { class: "btn btn-primary" }, action);
+  const node = h("form", { class: wide ? "space-y-4" : "max-w-md space-y-4" }, fields, problem,
+    h("div", { class: "flex flex-wrap gap-2" }, submit, extra));
+  node.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    problem.hidden = true;
+    submit.disabled = true;
+    try {
+      await save(Object.fromEntries(new FormData(node)), node);
+    } catch (e) {
+      if (!(e instanceof ApiError)) console.error(e);
+      problem.textContent = e.message;
+      problem.hidden = false;
+    } finally {
+      submit.disabled = false;
+    }
+  });
+  return node;
+}
+
+/** Shows a credential the server will not repeat. */
+export function secret({ title, text, value, extra }) {
+  return h("div", { class: "notice notice-good space-y-3", role: "status" },
+    h("div", {}, h("h3", {}, title), h("p", { class: "mt-1" }, text)),
+    h("p", { class: "code select-all rounded bg-canvas p-2.5" }, value),
+    h("div", { class: "flex flex-wrap gap-2" }, copyButton(value), extra));
+}
+
+export function table(heads, rows, empty) {
+  if (!rows.length) return h("p", { class: "text-muted" }, empty);
+  return h("div", { class: "scroll" }, h("table", { class: "table" },
+    h("thead", {}, h("tr", {}, heads.map((t) => h("th", { scope: "col" }, t || h("span", { class: "sr-only" }, "Actions"))))),
+    h("tbody", {}, rows.map((cells) => h("tr", {}, cells.map((c, i) => h("td", { "data-label": heads[i] || null }, c === "" ? null : c)))))));
+}
+
+export const section = (title, text, ...children) => h("section", { class: "section space-y-4" },
+  h("div", { class: "max-w-[68ch] space-y-1" }, h("h2", {}, title), text && h("p", { class: "text-muted" }, text)), children);
+
+export const page = (title, ...children) => h("div", { class: "mx-auto max-w-5xl px-5 py-7 md:px-9" },
+  h("h1", { tabindex: "-1", class: "mb-7" }, title), children);
+
+export const bones = () => h("div", { class: "space-y-3 p-7", "aria-busy": "true" }, h("span", { class: "sr-only" }, "Loading"),
+  ["w-40 h-6", "w-full h-4", "w-5/6 h-4", "w-2/3 h-4"].map((c) => h("div", { class: "bone " + c })));
+
+const STATUS = {
+  queued: ["Queued", "info"], submitting: ["Sending", "info"], accepted: ["Accepted", "good"],
+  failed: ["Failed", "bad"], unknown: ["Unknown", "warn"],
+  sending: ["Sending", "info"], delivered: ["Delivered", "good"], exhausted: ["Gave up", "bad"], cancelled: ["Cancelled", ""],
+  sent: ["Sent", "info"], delayed: ["Delayed", "warn"], bounced: ["Bounced", "bad"], complained: ["Marked as spam", "bad"],
+};
+export const badge = (text, kind) => h("span", { class: "badge" + (kind ? " badge-" + kind : "") }, text);
+export const statusName = (code) => STATUS[code]?.[0] ?? code;
+export const status = (code) => badge(...(STATUS[code] ?? [code, ""]));
+
+const REASONS = {
+  provider_deferred: "The provider asked to try later", provider_rejected: "The provider refused the message",
+  relay_unavailable: "The relay could not be reached", relay_not_deployed: "Waiting for an operator to run ./relay apply",
+  relay_not_configured: "No sending provider is configured", relay_authentication_failed: "The provider refused the saved credentials",
+  relay_changed: "Provider settings changed during sending", worker_interrupted: "The worker stopped and will try again",
+  response_lost: "The provider's answer was lost", mailbox_disabled: "The mailbox is disabled",
+  recipient_suppressed: "A recipient is blocked", resolved_by_admin: "Marked as failed by an admin",
+  destination_unavailable: "The endpoint had a temporary error", destination_rejected: "The endpoint refused the event",
+  destination_revoked: "The destination was removed", destination_not_allowed: "This address is no longer allowed",
+  subscription_expired: "The browser's subscription expired", push_rejected: "The push service refused the event",
+  push_not_configured: "Push is not set up on this server", connection_failed: "Could not connect", timeout: "No answer in time",
+  internal_error: "FayMail had an internal error",
+};
+export const reason = (code) => code ? REASONS[code] ?? code.replaceAll("_", " ") : "";
+
+export function bytes(n) {
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  let i = 0;
+  while (n >= 1024 && i < 4) { n /= 1024; i++; }
+  return (i && n < 10 ? n.toFixed(1) : Math.round(n)) + " " + units[i];
+}
+
+const full = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "medium" });
+const clock = new Intl.DateTimeFormat(undefined, { timeStyle: "short" });
+const day = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" });
+const old = new Intl.DateTimeFormat(undefined, { dateStyle: "medium" });
+/** Short date with the exact time on hover. */
+export function when(value, long) {
+  if (!value) return "Never";
+  const date = new Date(value), now = new Date();
+  const text = long ? full.format(date) : date.toDateString() === now.toDateString() ? clock.format(date)
+    : date.getFullYear() === now.getFullYear() ? `${day.format(date)}, ${clock.format(date)}` : old.format(date);
+  return h("time", { datetime: value, title: full.format(date), class: "whitespace-nowrap" }, text);
+}

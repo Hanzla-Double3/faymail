@@ -1,7 +1,9 @@
 mod admin;
 mod callbacks;
 mod mail;
+mod notifications;
 mod send;
+mod session;
 use crate::db::{self, Tx};
 use axum::{
     Json, Router,
@@ -23,6 +25,8 @@ struct App {
     store: Arc<crate::storage::Store>,
     master: Arc<crate::secrets::Master>,
     sns: Arc<callbacks::Sns>,
+    guard: Arc<crate::guard::Guard>,
+    vapid: Arc<Option<crate::push::Vapid>>,
 }
 
 struct Error(StatusCode, &'static str);
@@ -68,27 +72,49 @@ struct Grant {
 impl FromRequestParts<App> for Grant {
     type Rejection = Error;
     async fn from_request_parts(parts: &mut Parts, state: &App) -> Result<Self, Error> {
-        let token = parts
-            .headers
-            .get(header::AUTHORIZATION)
-            .and_then(|v| v.to_str().ok())
-            .and_then(|v| v.strip_prefix("Bearer "))
-            .ok_or(UNAUTHORIZED)?;
+        // An explicit key always wins over a dashboard session.
+        if let Some(value) = parts.headers.get(header::AUTHORIZATION) {
+            let token = value
+                .to_str()
+                .ok()
+                .and_then(|v| v.strip_prefix("Bearer "))
+                .ok_or(UNAUTHORIZED)?;
+            return Self::open(&state.pool, "fm_", token, None).await;
+        }
+        let (key, token) = session::selected(&parts.headers).ok_or(UNAUTHORIZED)?;
+        Self::from_session(&state.pool, key, token).await
+    }
+}
+
+impl Grant {
+    async fn from_session(pool: &PgPool, key: Uuid, token: &str) -> Result<Self, Error> {
+        Self::open(pool, "fs_", token, Some(key)).await
+    }
+
+    /// `session` names the expected key when the token is a session's.
+    async fn open(
+        pool: &PgPool,
+        prefix: &str,
+        token: &str,
+        session: Option<Uuid>,
+    ) -> Result<Self, Error> {
         let (id, secret) = token
-            .strip_prefix("fm_")
+            .strip_prefix(prefix)
             .and_then(|v| v.split_once('_'))
             .ok_or(UNAUTHORIZED)?;
         let tenant = Uuid::parse_str(id).map_err(|_| UNAUTHORIZED)?;
         if secret.len() != 64 || !secret.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err(UNAUTHORIZED);
         }
-        let mut tx = db::begin(&state.pool, tenant).await?;
+        let mut tx = db::begin(pool, tenant).await?;
         let (key,mailbox,scope,push)=sqlx::query_as::<_,(Uuid,Option<Uuid>,String,bool)>(
-            "UPDATE api_keys k SET last_used_at=now() WHERE tenant_id=$1 AND digest=$2
+            "UPDATE api_keys k SET last_used_at=now() WHERE tenant_id=$1
+            AND CASE WHEN $3::uuid IS NULL THEN digest=$2 ELSE key_id=$3 AND EXISTS(SELECT 1 FROM sessions s
+                WHERE s.tenant_id=k.tenant_id AND s.key_id=k.key_id AND s.digest=$2 AND s.expires_at>now()) END
             AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at>now())
             AND (mailbox_id IS NULL OR EXISTS(SELECT 1 FROM mailboxes m WHERE m.tenant_id=k.tenant_id AND m.mailbox_id=k.mailbox_id AND active))
             RETURNING key_id,mailbox_id,scope,push_register")
-            .bind(tenant).bind(Sha256::digest(token.as_bytes()).to_vec()).fetch_optional(&mut *tx).await?.ok_or(UNAUTHORIZED)?;
+            .bind(tenant).bind(Sha256::digest(token.as_bytes()).to_vec()).bind(session).fetch_optional(&mut *tx).await?.ok_or(UNAUTHORIZED)?;
         Ok(Self {
             tx,
             tenant,
@@ -98,9 +124,7 @@ impl FromRequestParts<App> for Grant {
             push,
         })
     }
-}
 
-impl Grant {
     async fn finish(self, value: Value) -> Reply {
         self.tx.commit().await?;
         Ok(Json(value))
@@ -147,14 +171,24 @@ async fn access(mut g: Grant, Path(id): Path<Uuid>, Json(req): Json<Access>) -> 
 }
 
 pub async fn run() -> anyhow::Result<()> {
+    let master = crate::secrets::master()?;
     let state = App {
         pool: db::runtime().await?,
         store: Arc::new(crate::storage::Store::configured()?),
-        master: Arc::new(crate::secrets::master()?),
+        vapid: Arc::new(crate::push::Vapid::configured(&master)?),
+        master: Arc::new(master),
+        guard: Arc::new(crate::guard::Guard::configured()?),
         sns: Arc::new(callbacks::Sns::new()?),
     };
     let router = Router::new()
         .route("/v1/me", get(me))
+        .route(
+            "/v1/session",
+            post(session::create)
+                .get(session::list)
+                .delete(session::end),
+        )
+        .route("/v1/mail", get(mail::list))
         .route("/v1/mail/sync", post(mail::sync))
         .route("/v1/mail/{id}", get(mail::detail))
         .route("/v1/mail/{id}/raw", get(mail::raw))
@@ -167,6 +201,21 @@ pub async fn run() -> anyhow::Result<()> {
         .route("/v1/admin/domains/{domain}/verify", post(admin::verify))
         .route("/v1/admin/mailboxes", post(admin::mailbox))
         .route("/v1/admin/mailboxes/{id}", put(admin::update))
+        .route(
+            "/v1/admin/mailboxes/{id}/notifications",
+            put(notifications::configure),
+        )
+        .route("/v1/admin/notifications", get(notifications::history))
+        .route(
+            "/v1/admin/notifications/{id}/replay",
+            post(notifications::replay),
+        )
+        .route("/v1/push/key", get(notifications::push_key))
+        .route("/v1/push/subscriptions", post(notifications::subscribe))
+        .route(
+            "/v1/push/subscriptions/{id}",
+            delete(notifications::unsubscribe),
+        )
         .route("/v1/admin/relay", put(admin::relay))
         .route("/v1/admin/keys", post(admin::issue))
         .route("/v1/admin/keys/{id}", delete(admin::revoke))
@@ -179,7 +228,7 @@ pub async fn run() -> anyhow::Result<()> {
         )
         .route("/v1/admin/sends/{id}/resolve", post(admin::resolve))
         // Reads its own larger body after checking the key.
-        .route("/v1/send", post(send::submit))
+        .route("/v1/send", post(send::submit).get(send::list))
         .route("/v1/send/{id}", get(send::status))
         .route(
             "/v1/callbacks/resend/{tenant}",
@@ -199,7 +248,8 @@ pub async fn run() -> anyhow::Result<()> {
                 response
             },
         ))
-        .with_state(state);
+        .with_state(state)
+        .merge(crate::web::router());
     let port: u16 = env::var("FAY_API_PORT")
         .unwrap_or_else(|_| "8080".into())
         .parse()?;

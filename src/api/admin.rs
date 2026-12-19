@@ -3,7 +3,7 @@ use crate::{relay, secrets};
 use rand::random;
 use tokio::process::Command;
 
-pub(super) struct Admin(Grant);
+pub(super) struct Admin(pub(super) Grant);
 impl FromRequestParts<App> for Admin {
     type Rejection = Error;
     async fn from_request_parts(parts: &mut Parts, state: &App) -> Result<Self, Error> {
@@ -16,7 +16,7 @@ impl FromRequestParts<App> for Admin {
 }
 
 impl Grant {
-    async fn change(mut self, action: &str, subject: String, value: Value) -> Reply {
+    pub(super) async fn change(mut self, action: &str, subject: String, value: Value) -> Reply {
         sqlx::query("INSERT INTO audit_events(tenant_id,actor,action,subject) VALUES($1,$2,$3,$4)")
             .bind(self.tenant)
             .bind(self.key)

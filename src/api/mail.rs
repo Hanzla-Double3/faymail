@@ -1,7 +1,18 @@
 use super::*;
 use crate::{inbox, storage::Object};
+use axum::extract::Query;
 
 const UNAVAILABLE: Error = Error(StatusCode::SERVICE_UNAVAILABLE, "mail_storage_unavailable");
+
+macro_rules! summary {
+    () => {
+        "SELECT jsonb_build_object(
+        'id',email_id::text,'from',metadata->'from','subject',metadata->'subject',
+        'received_at',received_at,'has_attachments',jsonb_array_length(metadata->'attachments')>0,
+        'size_bytes',size_bytes,'parse_warning',metadata->'parse_warning')
+        FROM mail WHERE tenant_id=$1 AND mailbox_id=$2 AND state='ready'"
+    };
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -26,14 +37,10 @@ pub(super) async fn sync(mut g: Grant, Json(request): Json<SyncRequest>) -> Repl
         return Err(INVALID);
     }
     let after = cursor.parse::<i64>().map_err(|_| INVALID)?;
-    let mut rows: Vec<Value> = sqlx::query_scalar(
-        "SELECT jsonb_build_object(
-        'id',email_id::text,'from',metadata->'from','subject',metadata->'subject',
-        'received_at',received_at,'has_attachments',jsonb_array_length(metadata->'attachments')>0,
-        'size_bytes',size_bytes,'parse_warning',metadata->'parse_warning')
-        FROM mail WHERE tenant_id=$1 AND mailbox_id=$2 AND email_id>$3 AND state='ready'
-        ORDER BY email_id LIMIT $4",
-    )
+    let mut rows: Vec<Value> = sqlx::query_scalar(concat!(
+        summary!(),
+        " AND email_id>$3 ORDER BY email_id LIMIT $4"
+    ))
     .bind(g.tenant)
     .bind(mailbox)
     .bind(after)
@@ -48,6 +55,29 @@ pub(super) async fn sync(mut g: Grant, Json(request): Json<SyncRequest>) -> Repl
         .unwrap_or(&cursor);
     g.finish(json!({"emails":rows,"next_last_email_id":next,"has_more":more}))
         .await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Page {
+    before: Option<i64>,
+}
+
+/// Newest first, for people browsing. Clients that keep a copy use sync.
+pub(super) async fn list(mut g: Grant, Query(page): Query<Page>) -> Reply {
+    let mailbox = g.inbox()?;
+    let mut rows: Vec<Value> = sqlx::query_scalar(concat!(
+        summary!(),
+        " AND email_id<$3 ORDER BY email_id DESC LIMIT 51"
+    ))
+    .bind(g.tenant)
+    .bind(mailbox)
+    .bind(page.before.unwrap_or(i64::MAX))
+    .fetch_all(&mut *g.tx)
+    .await?;
+    let more = rows.len() > 50;
+    rows.truncate(50);
+    g.finish(json!({"emails":rows,"has_more":more})).await
 }
 
 #[derive(sqlx::FromRow)]

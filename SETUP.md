@@ -1,6 +1,6 @@
 # FayMail setup
 
-Use Linux, current stable Rust and the BIND `dig` utility. Run commands from the repository root. The Rust API runs on the host and binds only to loopback. Keep this development service private. The administration API uses bearer keys. Browser sessions and a dashboard come later.
+Use Linux, current stable Rust and the BIND `dig` utility. Run commands from the repository root. The Rust API runs on the host and binds only to loopback. Keep this development service private. The administration API uses bearer keys. A [dashboard](#8-dashboard) is served at the same address.
 
 ## 1. Pick one PostgreSQL setup
 
@@ -15,7 +15,7 @@ The database uses a named volume. Stop it with `docker compose -f compose.db.yam
 
 **Existing PostgreSQL** uses a dedicated database and two logins. Create a migration owner with permission to create tables in public and an ordinary application login with no ownership, elevated privileges or role memberships. Use [the environment example](.env.example) to configure both URLs and a random 32-byte hex master key. Use URL-encoded passwords. Non-loopback PostgreSQL connections require `sslmode=verify-full`. Add `sslrootcert=/path/to/ca.pem` when a private CA is needed.
 
-The migration command grants the application login access to the FayMail tables. The API checks that row-level security applies to its connection. The operator commands use the owner connection. Keep `MIGRATION_DATABASE_URL` and Compose passwords out of the runtime environment in deployed installations. Store the master key separately from database backups. Losing it makes saved relay credentials unusable.
+The migration command grants the application login access to the FayMail tables. The API checks that row-level security applies to its connection. The operator commands use the owner connection. Keep `MIGRATION_DATABASE_URL` and Compose passwords out of the runtime environment in deployed installations. Store the master key separately from database backups. Losing it makes saved relay credentials and webhook secrets unusable and invalidates push subscriptions.
 
 ## 2. Bootstrap
 
@@ -136,7 +136,7 @@ Each ready copy consumes its raw MIME byte count in the tenant and mailbox count
 
 Mail over quota or addressed to a recently disabled mailbox is held separately. The default emergency allowance is 64 MiB per tenant, adjustable with `FAY_RECOVERY_BYTES` on the receiver. Held mail remains private and has no sync ID. Monitor receiver logs and `GET /v1/admin` under `recovery`. If the allowance is exhausted the recipient gets temporary LMTP status 452. Unknown routes and storage outages return 451. Monitor the Maddy queue before retry exhaustion. The lab deliberately uses short retry intervals.
 
-After raising a quota or reactivating a mailbox, use the admin token to run `POST /v1/admin/mailboxes/{id}/recover`. Each call promotes up to 100 copies, oldest first, stopping at the first that cannot fit. Repeat until `remaining` reaches zero. A released copy receives a new cursor and a durable event. Notification dispatch is planned for Phase 5.
+After raising a quota or reactivating a mailbox, use the admin token to run `POST /v1/admin/mailboxes/{id}/recover`. Each call promotes up to 100 copies, oldest first, stopping at the first that cannot fit. Repeat until `remaining` reaches zero. A released copy receives a new cursor and a durable event. That event triggers the mailbox's [notifications](#7-notifications).
 
 Run `target/debug/faymail cleanup` with the operator URL and the original storage settings to remove discarded objects and unfinished uploads older than 24 hours. This command leaves held and ready mail intact. Back up the raw store with PostgreSQL. Keep the configured backend, directory or bucket stable. There is no automatic storage migration. The current implementation is append-only.
 
@@ -208,7 +208,70 @@ fay_request PUT admin/callbacks -d '{"provider":"resend","signing_secret":"whsec
 fay_request PUT admin/callbacks -d '{"provider":"ses","topic_arn":"arn:aws:sns:us-east-1:123456789012:faymail"}'
 ```
 
-## 7. Repeatable checks
+## 7. Notifications
+
+Run the worker alongside the API. It needs the runtime database URL, the master key and outbound HTTPS access.
+
+```sh
+target/debug/faymail notify-worker
+```
+
+Each mailbox uses one mode. Choose it in the dashboard or with an admin key.
+
+```bash
+fay_request PUT admin/mailboxes/MAILBOX_UUID/notifications -d '{"mode":"webhook","url":"https://example.com/hooks/mail"}'
+fay_request PUT admin/mailboxes/MAILBOX_UUID/notifications -d '{"mode":"push"}'
+fay_request PUT admin/mailboxes/MAILBOX_UUID/notifications -d '{"mode":"off"}'
+```
+
+### Webhooks
+
+The first response for a URL contains `signing_secret`. Save it then, because it is not shown again. A new URL gets a new secret. Add `"rotate_secret":true` to replace the secret for the same URL. The URL must be public HTTPS on port 443.
+
+FayMail sends this body with `FayMail-Timestamp` and `FayMail-Signature` headers.
+
+```json
+{"event_id":"…","type":"mail.received","mailbox_id":"…","email_id":"42"}
+```
+
+Verify the exact bytes before parsing them. This Python example rejects events older than five minutes.
+
+```python
+import hashlib, hmac, time
+
+def verify(secret: str, headers, body: bytes) -> bool:
+    timestamp = headers["FayMail-Timestamp"]
+    if abs(time.time() - int(timestamp)) > 300:
+        return False
+    digest = hmac.new(secret.encode(), timestamp.encode() + b"." + body, hashlib.sha256).hexdigest()
+    return hmac.compare_digest("v1=" + digest, headers["FayMail-Signature"])
+```
+
+Return any 2xx status once the event is stored. The same event can arrive twice, so ignore an `event_id` you have already handled. Then fetch the message, or call `mail/sync` with your last cursor to pick up anything you missed.
+
+### Browser push
+
+Set `FAY_VAPID_SUBJECT` to a contact address such as `mailto:ops@example.org` for both the API and the worker. Then set the mailbox to push and issue a read key with `push_register:true`. Sign in to the dashboard with that key and choose **Notify this device** in the inbox. Browsers require HTTPS or localhost. This has not been tested with a real push service yet.
+
+### History and replay
+
+`GET /v1/admin/notifications` lists jobs with their last error. Filter with `?status=exhausted`. `POST /v1/admin/notifications/{id}/replay` queues an exhausted or cancelled job again. Retries start after `FAY_NOTIFY_RETRY_SECONDS`, double up to an hour and stop after 24 hours.
+
+## 8. Dashboard
+
+Start the API and open `http://127.0.0.1:8080/`. Paste an admin key for tenant settings, or a mailbox key for the inbox or sending. Use **Add another key** to work with several at once. Each key becomes a 12-hour session. Revoking the key ends it.
+
+For remote access, put an HTTPS reverse proxy on its own hostname in front of the API and serve it from the root path. The session cookie requires HTTPS everywhere except loopback.
+
+The compiled stylesheet is committed, so building FayMail does not need Node.js. To change the styles, run the following and commit `web/app.css`.
+
+```sh
+cd web
+npm ci
+npm run build
+```
+
+## 9. Repeatable checks
 
 ```sh
 cargo test --locked
@@ -218,6 +281,8 @@ python3 tests/storage.py
 python3 tests/transport.py
 python3 tests/inbox.py
 python3 tests/sending.py
+python3 tests/notify.py
+python3 tests/dashboard.py
 ```
 
-The Python suites require Docker, Compose, OpenSSL and Python 3.10+. They use disposable test directories, PostgreSQL 17 through Compose, a standalone PostgreSQL 16 container, simulated DNS TXT responses, Adobe S3Mock, stock Maddy and a fake SMTP provider on an internal Docker network. They do not use live tenant accounts, external mail providers or a production bucket.
+The Python suites require Docker, Compose, OpenSSL and Python 3.10+. `notify.py` also needs the `cryptography` package. `dashboard.py` needs `cryptography`, `playwright` and an installed Chromium or Chrome. They use disposable test directories, PostgreSQL 17 through Compose, a standalone PostgreSQL 16 container, simulated DNS TXT responses, Adobe S3Mock, stock Maddy a fake SMTP provider on an internal Docker network and a local HTTPS webhook receiver. They do not use live tenant accounts, external mail providers or a production bucket.

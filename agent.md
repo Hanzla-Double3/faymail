@@ -1,6 +1,6 @@
 # Working on FayMail
 
-FayMail is a multi-tenant Rust mail API built on stock Maddy. **Phases 1–4 are complete locally. Phase 5 is next.** Live-provider checks for Phase 4 are still open. Read [PHASES.md](PHASES.md) for verified scope, [ARCHITECTURE.md](ARCHITECTURE.md) for design decisions and [SETUP.md](SETUP.md) for commands and API examples.
+FayMail is a multi-tenant Rust mail API built on stock Maddy. **Phases 1–5 are complete locally. Phase 6 is next.** Live checks for sending and browser push are still open. Read [PHASES.md](PHASES.md) for verified scope, [ARCHITECTURE.md](ARCHITECTURE.md) for design decisions and [SETUP.md](SETUP.md) for commands and API examples.
 
 ## Code map
 
@@ -16,6 +16,10 @@ FayMail is a multi-tenant Rust mail API built on stock Maddy. **Phases 1–4 are
 | Send worker and SMTP outcomes | [src/outbound.rs](src/outbound.rs) |
 | Outbound Maddy configuration | [src/relay.rs](src/relay.rs), [relay](relay), [compose.relay.yaml](compose.relay.yaml) |
 | Resend and SES callbacks | [src/api/callbacks.rs](src/api/callbacks.rs) |
+| Notification modes, subscriptions, history and replay | [src/api/notifications.rs](src/api/notifications.rs) |
+| Notification worker, Web Push and destination checks | [src/notify.rs](src/notify.rs), [src/push.rs](src/push.rs), [src/guard.rs](src/guard.rs) |
+| Dashboard sessions | [src/api/session.rs](src/api/session.rs) |
+| Dashboard pages and their response headers | [web](web), [src/web.rs](src/web.rs), [DESIGN.md](DESIGN.md), [PRODUCT.md](PRODUCT.md) |
 | Credential encryption | [src/secrets.rs](src/secrets.rs) |
 
 ## Working rules
@@ -28,7 +32,11 @@ FayMail is a multi-tenant Rust mail API built on stock Maddy. **Phases 1–4 are
 - Route incoming mail by envelope recipient. Preserve Bcc isolation, raw bytes and per-recipient LMTP status. Keep retry handling independent of sender-supplied Message-ID.
 - Preserve local storage as the default and S3-compatible storage as optional. Test both for changes to ingestion or retrieval.
 - Use synthetic mail and disposable test resources. Keep credentials, real messages, `.env` and `.local/` out of version control. The supplied Maddy lab is offline. `serve` captures fixtures and `receive` persists mail. They use the same socket.
-- Keep future UI work in vanilla JavaScript and Tailwind CSS. Web Push and signed webhooks are planned. Native APNs and FCM are deferred. The owner will choose the license.
+- Keep UI work in vanilla JavaScript and Tailwind CSS. After changing `web/app.src.css` or any class name, run `npm ci && npm run build` in `web/` and commit `app.css`. Cargo embeds the result and does not need npm.
+- Build pages with the `h()` helper in `web/ui.js`, which writes text nodes. Only the server-sanitized `html` field may use `mailHtml`. Keep the Content Security Policy free of `unsafe-*`.
+- Session requests must name their key in `X-FayMail-Key`. This header is the cross-site request check, so never accept a cookie without it and never add a CORS grant for it.
+- Send webhook and push requests only through `Guard`. Keep addresses, subjects and content out of notification payloads.
+- Native APNs and FCM are deferred. The owner will choose the license.
 
 ## Verification
 
@@ -43,14 +51,16 @@ python3 tests/foundation.py
 python3 tests/storage.py
 python3 tests/inbox.py
 python3 tests/sending.py
+python3 tests/notify.py
+python3 tests/dashboard.py
 ```
 
-The Python suites create temporary resources. DNS answers and provider endpoints are simulated. Report which checks ran and distinguish local results from live-provider verification.
+`notify.py` needs the Python `cryptography` package. `dashboard.py` also needs `playwright` and an installed Chromium or Chrome. Set `FAY_SHOTS` to a directory to save screenshots. The Python suites create temporary resources. DNS answers and provider endpoints are simulated. Report which checks ran and distinguish local results from live-provider verification.
 
 ## Next implementation
 
 Before relying on Phase 4 in production, run the [live-provider checks](PHASES.md#phase-4--sending--complete-locally) with controlled accounts.
 
-Phase 5 consumes `mail_events` for Web Push and signed webhooks, then adds the dashboard. Reuse the lease pattern in `fay_claim_send` for dispatch and `src/secrets.rs` for endpoint secrets. Unlike sends, notification jobs can be retried safely after a lost response.
+Phase 6 covers deployment hardening, CI, backups and restore drills, retention, abuse controls and the license. See the [release gates](ARCHITECTURE.md#8-build-order-and-release-gates).
 
 When a phase changes, update [PHASES.md](PHASES.md), the architecture status and relevant setup examples together.

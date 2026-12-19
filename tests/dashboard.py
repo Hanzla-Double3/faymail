@@ -1,0 +1,336 @@
+"""Dashboard sessions over HTTP, then the real pages in headless Chromium.
+
+Set FAY_SHOTS to a directory to keep a screenshot of every page.
+"""
+import http.client
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess as sp
+import urllib.error
+
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+from playwright.sync_api import expect, sync_playwright
+
+from foundation import BIN, call, cli, prepare, run
+from inbox import deliver, provision
+from notify import b64
+from sending import sql
+from transport import ALICE, BOB, wait_for
+
+# Read now. The shared setup clears FayMail variables.
+SHOTS = os.environ.get("FAY_SHOTS")
+HTML = (b"From: Ada <ada@outside.test>\r\nSubject: Invoice <img src=x onerror=alert(1)>\r\nMIME-Version: 1.0\r\n"
+        b"Content-Type: multipart/mixed; boundary=B\r\n\r\n--B\r\nContent-Type: multipart/alternative; boundary=C\r\n\r\n"
+        b"--C\r\nContent-Type: text/plain\r\n\r\nPlain version of the invoice.\r\n"
+        b"--C\r\nContent-Type: text/html\r\n\r\n<h1>Invoice</h1><p onclick='x()'>Formatted <b>version</b></p>"
+        b"<img src='https://tracker.invalid/x'><script>document.title='owned'</script>\r\n--C--\r\n"
+        b"--B\r\nContent-Type: application/pdf\r\nContent-Disposition: attachment; filename=invoice.pdf\r\n\r\nPDF\r\n--B--\r\n")
+
+
+def http_call(method, path, headers=None, status=200):
+    conn = http.client.HTTPConnection("127.0.0.1", int(os.environ["FAY_API_PORT"]), timeout=10)
+    conn.request(method, path, headers=headers or {})
+    res = conn.getresponse()
+    body = res.read()
+    assert res.status == status, (path, res.status, status, body[:200])
+    return res, body
+
+
+def sessions(admin, other, reader):
+    def start(token):
+        res, body = http_call("POST", "/v1/session", {"Authorization": "Bearer " + token})
+        cookie, *flags = res.headers["Set-Cookie"].split("; ")
+        assert {"HttpOnly", "Secure", "SameSite=Strict", "Path=/v1"} <= set(flags)
+        assert token not in cookie and token.encode() not in body
+        return cookie, json.loads(body)["key_id"]
+    cookie, key = start(admin)
+    foreign, stranger = start(other)
+    good = {"Cookie": f"{cookie}; {foreign}", "X-FayMail-Key": key}
+    http_call("GET", "/v1/admin", good)
+    # A cookie alone is what another site could cause a browser to send.
+    http_call("GET", "/v1/admin", {"Cookie": cookie}, 401)
+    http_call("GET", "/v1/session", {"Cookie": cookie}, 401)
+    http_call("POST", "/v1/session", good, 401)
+    http_call("GET", "/v1/admin", {"Cookie": cookie, "X-FayMail-Key": stranger}, 401)
+    swapped = f"fay_{stranger.replace('-', '')}={cookie.split('=')[1]}"
+    http_call("GET", "/v1/admin", {"Cookie": swapped, "X-FayMail-Key": stranger}, 401)
+    http_call("GET", "/v1/admin", {"Authorization": "Bearer " + cookie.split("=")[1]}, 401)
+    listed = json.loads(http_call("GET", "/v1/session", good)[1])["keys"]
+    assert {k["key_id"] for k in listed} == {key, stranger}
+    reading, box_key = start(reader)
+    both = {"Cookie": reading, "X-FayMail-Key": box_key}
+    http_call("GET", "/v1/mail", both)
+    http_call("GET", "/v1/admin", both, 403)
+    res, _ = http_call("DELETE", "/v1/session", {"Cookie": foreign, "X-FayMail-Key": stranger})
+    assert "Max-Age=0" in res.headers["Set-Cookie"]
+    http_call("GET", "/v1/admin", {"Cookie": foreign, "X-FayMail-Key": stranger}, 401)
+    sql(f"UPDATE sessions SET expires_at=now() WHERE key_id='{key}'")
+    http_call("GET", "/v1/admin", good, 401)
+    call(admin, "GET", "admin")
+    res, _ = http_call("GET", "/")
+    assert "script-src 'self'" in res.headers["Content-Security-Policy"] and "unsafe" not in res.headers["Content-Security-Policy"]
+    print("PASS session cookies, cross-site requests, key separation, sign-out and expiry")
+
+
+class Pages:
+    def __init__(self, page, shots):
+        self.page, self.shots, self.problems = page, shots, []
+        page.on("pageerror", lambda e: self.problems.append(str(e)))
+        page.on("console", lambda m: self.problems.append(m.text)
+                if m.type == "error" and "Failed to load resource" not in m.text else None)
+
+    def go(self, hash):
+        # The app handles the event first, so its loading state is already up.
+        self.page.evaluate("""hash => location.hash === hash ? null : new Promise(done => {
+            addEventListener("hashchange", done, { once: true });
+            location.hash = hash;
+        }).then(() => null)""", hash)
+
+    def show(self, name, hash=None, size=(1280, 820)):
+        page = self.page
+        page.set_viewport_size({"width": size[0], "height": size[1]})
+        if hash:
+            self.go(hash)
+        expect(page.locator("[aria-busy]")).to_have_count(0)
+        wide = page.evaluate("[document.documentElement, document.querySelector('main')].some(n => n && n.scrollWidth > n.clientWidth)")
+        if wide:
+            self.problems.append(f"{name} scrolls sideways at {size[0]}px")
+        if self.shots:
+            page.screenshot(path=f"{self.shots}/{name}-{size[0]}.png")
+
+
+def browse(page, view, a, box, reader, sender, base):
+    page.goto(base)
+    page.get_by_label("API key").fill("fm_wrong")
+    page.get_by_role("button", name="Sign in").click()
+    expect(page.get_by_role("alert")).to_contain_text("not valid")
+    view.show("signin")
+    view.show("signin", size=(390, 780))
+    page.set_viewport_size({"width": 1280, "height": 820})
+    page.get_by_label("API key").fill(a)
+    page.get_by_role("button", name="Sign in").click()
+    expect(page.get_by_role("heading", level=1)).to_have_text("one.test")
+    assert page.evaluate("document.cookie + JSON.stringify(localStorage) + JSON.stringify(sessionStorage)") == "{}{}"
+
+    page.get_by_role("link", name="Domains").click()
+    page.get_by_label("Domain", exact=True).fill("second.test")
+    page.get_by_role("button", name="Add domain").click()
+    value = page.locator(".code", has_text="faymail-verification=").text_content()
+    Path("answer").write_text('"unrelated"\n')
+    page.get_by_role("button", name="Verify").click()
+    expect(page.locator("#toasts")).to_contain_text("not visible yet")
+    view.show("domains")
+    Path("answer").write_text(json.dumps(value) + "\n")
+    page.get_by_role("button", name="Verify").click()
+    expect(page.get_by_text("Verified", exact=True)).to_have_count(2)
+
+    page.get_by_role("link", name="Mailboxes").click()
+    page.get_by_label("Address").fill("team@second.test")
+    page.get_by_role("button", name="Create mailbox").click()
+    page.get_by_role("link", name="team@second.test").click()
+    page.get_by_label("Webhook", exact=False).first.check()
+    page.get_by_label("Webhook URL").fill("https://127.0.0.1/")
+    page.get_by_role("button", name="Save notifications").click()
+    expect(page.get_by_role("alert").first).to_contain_text("public https://")
+    page.get_by_label("Webhook URL").fill("https://hooks.example.com/mail")
+    page.get_by_role("button", name="Save notifications").click()
+    expect(page.locator(".code", has_text="fmwh_")).to_be_visible()
+    page.get_by_role("button", name="Create key").click()
+    token = page.locator(".code", has_text="fm_").last.text_content()
+    view.show("mailbox")
+    page.get_by_role("button", name="Open in this dashboard").click()
+    expect(page.get_by_text("No mail yet")).to_be_visible()
+    call(token, "GET", "mail")
+    print("PASS sign-in, domain, mailbox, webhook and key setup in the browser")
+
+    for credential in (reader, sender):
+        page.get_by_role("link", name="Add another key").click()
+        page.get_by_label("API key").fill(credential)
+        page.get_by_role("button", name="Add key").click()
+        expect(page).to_have_url(re.compile("#/mail/"))
+    view.show("inbox-list", f"#/mail/{box}/inbox")
+    page.get_by_role("link", name=re.compile("Invoice")).click()
+    expect(page.get_by_text("Plain version")).to_be_visible()
+    view.show("message")
+    page.get_by_role("button", name="Show formatting").click()
+    expect(page.locator(".mail b")).to_have_text("version")
+    assert page.locator(".mail img, .mail script, .mail [onclick]").count() == 0
+    with page.expect_download() as download:
+        page.get_by_role("button", name="Download", exact=True).click()
+    assert download.value.suggested_filename == "invoice.pdf" and Path(download.value.path()).read_bytes() == b"PDF"
+    deliver(b"From: new@outside.test\r\nSubject: Just arrived\r\n\r\nhi\r\n")
+    page.get_by_role("button", name="Refresh").click()
+    expect(page.locator(".row").first).to_contain_text("Just arrived")
+
+    page.get_by_role("link", name="Reply").click()
+    expect(page.get_by_label("To")).to_have_value("ada@outside.test")
+    view.show("compose")
+
+    def lose(route):
+        route.fetch()
+        route.abort()
+    page.route("**/v1/send", lose, times=1)
+    page.get_by_role("button", name="Send", exact=True).click()
+    expect(page.get_by_role("alert")).to_contain_text("did not respond")
+    page.get_by_role("button", name="Send", exact=True).click()
+    expect(page.get_by_role("heading", level=1)).to_have_text("Sent message")
+    assert sql("SELECT count(*) FROM sends") == "1"
+    print("PASS inert mail, attachments, live refresh, reply and one message after a lost response")
+
+
+# Headless Chromium has no push service. Replace only that network step.
+BROWSER_PUSH = """(keys) => {
+    let device = null;
+    const make = (options) => ({
+        options, unsubscribe: async () => { device = null; },
+        toJSON: () => ({ endpoint: "https://push.example.com/device", expirationTime: null, keys }),
+    });
+    PushManager.prototype.getSubscription = async () => device;
+    PushManager.prototype.subscribe = async (o) => device = make({ applicationServerKey: o.applicationServerKey.buffer });
+}"""
+
+
+def push(page, view, a, box, base):
+    page.context.grant_permissions(["notifications"], origin=base.rstrip("/"))
+    token = call(a, "POST", "admin/keys", {"mailbox_id": box, "scope": "mail:read", "push_register": True})["token"]
+    view.go("#/signin")
+    page.get_by_label("API key").fill(token)
+    page.get_by_role("button", name="Add key").click()
+    expect(page.get_by_role("heading", name="Inbox")).to_be_visible()
+    point = ec.generate_private_key(ec.SECP256R1()).public_key().public_bytes(
+        serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint)
+    page.evaluate(BROWSER_PUSH, {"p256dh": b64(point), "auth": b64(bytes(16))})
+    page.get_by_role("button", name="Notify this device").click()
+    expect(page.locator("#toasts")).to_contain_text("An admin still has to switch")
+    assert [d["service"] for d in call(a, "GET", "admin")["subscriptions"]] == ["push.example.com"]
+
+    cdp, found = page.context.new_cdp_session(page), []
+    cdp.on("ServiceWorker.workerRegistrationUpdated", lambda e: found.extend(e["registrations"]))
+    cdp.send("ServiceWorker.enable")
+    wait_for(lambda: page.evaluate("1") and found)
+    deliver(b"From: pushed@outside.test\r\nSubject: Pushed here\r\n\r\nhi\r\n")
+    cdp.send("ServiceWorker.deliverPushMessage", {
+        "origin": base.rstrip("/"), "registrationId": found[0]["registrationId"],
+        "data": json.dumps({"type": "mail.received", "mailbox_id": box, "email_id": "4"})})
+    expect(page.locator(".row").first).to_contain_text("Pushed here")
+    shown = page.evaluate("""async () => (await (await navigator.serviceWorker.ready).getNotifications())
+        .map((n) => [n.title, n.body, n.data.email_id])""")
+    assert shown == [["New mail", "Open FayMail to read it.", "4"]], shown
+    page.get_by_role("button", name="Stop notifying").click()
+    expect(page.get_by_role("button", name="Notify this device")).to_be_visible()
+    assert call(a, "GET", "admin")["subscriptions"] == []
+    print("PASS device registration, service worker notice, live inbox update and removal")
+
+
+def everything(page, view, tenant, box, send):
+    admin = f"#/admin/{tenant}/"
+    pages = {"overview": admin + "overview", "domains": admin + "domains", "mailboxes": admin + "mailboxes",
+             "mailbox": admin + "mailboxes/" + box, "keys": admin + "keys", "sending": admin + "sending",
+             "notifications": admin + "notifications", "activity": admin + "activity", "inbox": f"#/mail/{box}/inbox",
+             "message": f"#/mail/{box}/inbox/2", "compose": f"#/mail/{box}/compose", "sent": f"#/mail/{box}/sent",
+             "job": f"#/mail/{box}/sent/{send}", "add-key": "#/signin"}
+    for size in [(1280, 820), (390, 780)]:
+        for name, hash in pages.items():
+            view.show(name, hash, size)
+    page.emulate_media(color_scheme="dark")
+    for name in ("overview", "message", "sending"):
+        view.show("dark-" + name, pages[name])
+    page.emulate_media(color_scheme="light")
+    print("PASS every page at 1280 and 390 pixels without overflow, script errors or policy violations")
+
+
+def checks():
+    dig = Path("dig")
+    dig.write_text(dig.read_text().replace("_faymail.two.test.)", "_faymail.two.test.|_faymail.second.test.)"))
+    os.environ["FAY_VAPID_SUBJECT"] = "mailto:ops@faymail.test"
+    cli("migrate")
+    procs = [sp.Popen([BIN, "receive"]), sp.Popen([BIN, "api"])]
+    try:
+        def up():
+            try:
+                call("bad", "GET", "me", status=401)
+                return Path(".local/sockets/inbox.sock").exists()
+            except urllib.error.URLError:
+                return False
+        wait_for(up)
+        a, box, reader, sender = provision("one.test", ALICE)
+        b, *_ = provision("two.test", BOB)
+        sessions(a, b, reader)
+        call(a, "PUT", "admin/relay", {"provider": "resend", "password": "synthetic"})
+        deliver(b"From: first@outside.test\r\nSubject: Welcome\r\n\r\nHello there.\r\n")
+        deliver(HTML)
+        tenant = call(a, "GET", "me")["tenant_id"]
+        base = f"http://127.0.0.1:{os.environ['FAY_API_PORT']}/"
+        with sync_playwright() as p:
+            browser = p.chromium.launch(executable_path=shutil.which("chromium") or shutil.which("google-chrome"))
+            page = browser.new_page()
+            page.set_default_timeout(8000)
+            view = Pages(page, SHOTS)
+            try:
+                browse(page, view, a, box, reader, sender, base)
+                push(page, view, a, box, base)
+                send = sql("UPDATE sends SET status='unknown',error='response_lost',data_at=now() RETURNING send_id").split()[0]
+                sql(f"UPDATE mailboxes SET notify_mode='webhook' WHERE mailbox_id='{box}'")
+                sql(f"INSERT INTO webhook_endpoints(tenant_id,mailbox_id,url,encrypted_secret) VALUES('{tenant}','{box}','https://hooks.example.com/','x')")
+                for n in range(3):
+                    deliver(f"From: robot{n}@outside.test\r\nSubject: Build {n} finished\r\n\r\nok\r\n".encode())
+                sql("UPDATE notification_jobs SET status='exhausted',error='destination_unavailable',http_status=503,attempts=9 WHERE email_id=5")
+                call(a, "POST", "admin/suppressions", {"address": "bounced@outside.test"})
+                everything(page, view, tenant, box, send)
+                assert view.problems == [], view.problems
+
+                page.set_viewport_size({"width": 1280, "height": 820})
+                view.go(f"#/admin/{tenant}/sending")
+                page.get_by_role("button", name="Send again").click()
+                page.get_by_role("dialog").get_by_role("button", name="Send again").click()
+                expect(page.get_by_text("Unknown outcomes")).to_have_count(0)
+                assert sql("SELECT status FROM sends") == "queued"
+                page.get_by_role("link", name="Notifications").click()
+                page.get_by_role("button", name="Replay").click()
+                expect(page.locator("#toasts")).to_contain_text("Queued again")
+                read = [k for k in call(a, "GET", "admin")["keys"] if k["scope"] == "mail:read" and k["mailbox_id"] == box]
+                view.go(f"#/mail/{box}/inbox")
+                expect(page.get_by_role("heading", name="Inbox")).to_be_visible()
+                for key in read:
+                    call(a, "DELETE", "admin/keys/" + key["key_id"])
+                page.get_by_role("button", name="Refresh").click()
+                expect(page.locator("#toasts")).to_contain_text("has ended")
+                # The page tries the other read key, finds it revoked too, and moves on.
+                expect(page).not_to_have_url(re.compile(box + "/inbox"))
+                page.get_by_role("button", name="Sign out").click()
+                page.get_by_role("dialog").get_by_role("button", name="Sign out").click()
+                expect(page.get_by_role("heading", name="Sign in to FayMail")).to_be_visible()
+                assert page.context.cookies() == []
+                print("PASS unknown send, replay, revoked key and sign-out in the browser")
+            except BaseException:
+                page.screenshot(path=(SHOTS or ".") + "/failure.png")
+                print("page problems:", view.problems)
+                raise
+            finally:
+                browser.close()
+    finally:
+        for proc in procs:
+            proc.terminate()
+            proc.wait()
+
+
+def styles():
+    """The repository keeps compiled CSS, so check it against its source."""
+    web = Path(__file__).resolve().parent.parent / "web"
+    if not (web / "node_modules").exists():
+        print("SKIP stylesheet check. Run npm ci in web/ to enable it.")
+        return
+    built = sp.run(["npx", "--no-install", "tailwindcss", "-i", "app.src.css", "--minify"], cwd=web,
+                   check=True, capture_output=True, text=True).stdout
+    assert built.strip() == (web / "app.css").read_text().strip(), "run npm run build in web/"
+    print("PASS compiled stylesheet matches its source")
+
+
+if __name__ == "__main__":
+    styles()
+    prepare()
+    run(False, checks)

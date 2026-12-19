@@ -10,6 +10,13 @@ SELECT jsonb_build_object(
   'sends', (SELECT coalesce(jsonb_object_agg(status,n),'{}') FROM (SELECT status,count(*) AS n FROM sends GROUP BY status) s),
   'unresolved_sends', (SELECT coalesce(jsonb_agg(u),'[]') FROM
     (SELECT send_id,mailbox_id,recipients,attempts,smtp_code,updated_at FROM sends WHERE status='unknown' ORDER BY updated_at LIMIT 50) u),
+  'webhooks', (SELECT coalesce(jsonb_agg(w),'[]') FROM
+    (SELECT mailbox_id,url,updated_at FROM webhook_endpoints) w),
+  'subscriptions', (SELECT coalesce(jsonb_agg(p),'[]') FROM
+    (SELECT subscription_id,mailbox_id,key_id,split_part(endpoint,'/',3) AS service,updated_at
+    FROM push_subscriptions ORDER BY updated_at DESC LIMIT 200) p),
+  'notifications', (SELECT coalesce(jsonb_object_agg(status,n),'{}') FROM
+    (SELECT status,count(*) AS n FROM notification_jobs GROUP BY status) n),
   'suppressions', (SELECT coalesce(jsonb_agg(x),'[]') FROM
     (SELECT address,reason,created_at FROM suppressions ORDER BY created_at DESC LIMIT 100) x),
   'keys', (SELECT coalesce(jsonb_agg(k),'[]') FROM

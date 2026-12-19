@@ -1,0 +1,302 @@
+// Tenant administration. Every page reads one overview and reloads after changes.
+import {
+  badge, button, bytes, confirm, copyButton, field, form, h, page, reason, request, secret, section, status, table, toast, when,
+} from "./ui.js";
+
+const MB = 1048576;
+const live = (k) => !k.revoked_at && (!k.expires_at || new Date(k.expires_at) > new Date());
+const access = (k) => k.scope === "admin" ? "Admin" : k.scope === "mail:send" ? "Send" : k.push_register ? "Read and push" : "Read";
+const modes = { off: "Off", push: "Push", webhook: "Webhook" };
+/** Keep the exact byte count unless someone edits the rounded number. */
+const toMb = (n) => n == null ? "" : String(+(n / MB).toFixed(2));
+const toBytes = (text, before) => text === toMb(before) ? before ?? null : text === "" ? null : Math.round(Number(text) * MB);
+
+function context(key, reload) {
+  const base = `#/admin/${key.tenant_id}/`;
+  const call = (method, path, body) => request(key, method, "admin" + path, body && { body });
+  /** Change something, say so, then show the new state. */
+  const change = async (done, ...args) => {
+    const value = await call(...args);
+    toast(done);
+    reload();
+    return value;
+  };
+  return { base, call, change };
+}
+const addressOf = (data, id) => data.mailboxes.find((m) => m.mailbox_id === id)?.address ?? "Unknown mailbox";
+
+function usage(label, used, limit, show = String) {
+  const value = limit > 0 ? Math.min(used / limit, 1) : 1;
+  return h("div", { class: "space-y-1.5" },
+    h("div", { class: "flex justify-between gap-4" }, h("span", {}, label), h("span", { class: "text-muted tabular-nums" }, `${show(used)} of ${show(limit)}`)),
+    h("progress", { class: "meter" + (value >= 0.95 ? " meter-full" : ""), max: "1", value, "aria-label": label }));
+}
+
+async function overview(key, _, { reload }) {
+  const { base, call } = context(key, reload), d = await call("GET", "");
+  const today = new Date().toISOString().slice(0, 10);
+  const spent = d.tenant.sent_on === today ? d.tenant.sent_recipients : 0;
+  const pending = d.domains.filter((x) => !x.verified_at);
+  const held = d.recovery.reduce((n, r) => n + r.messages, 0);
+  const plural = (n, one, many = one + "s") => `${n} ${n === 1 ? one : many}`;
+  const issues = [
+    d.unresolved_sends.length && ["sending", `${plural(d.unresolved_sends.length, "sent message")} with an unknown outcome`, "Check the provider, then settle each one."],
+    d.notifications.exhausted && ["notifications", `${plural(d.notifications.exhausted, "notification")} gave up`, "Fix the destination, then replay."],
+    held && ["mailboxes", `${plural(held, "message")} held back`, "Raise a limit or enable the mailbox, then release them."],
+    d.domains.length && pending.length && ["domains", `${plural(pending.length, "domain")} waiting for DNS`, "Add the TXT record, then verify."],
+  ].filter(Boolean);
+  const steps = [
+    ["domains", "Add and verify a domain", d.domains.some((x) => x.verified_at)],
+    ["mailboxes", "Create a mailbox", d.mailboxes.length > 0],
+    ["keys", "Issue a mailbox key", d.keys.some((k) => k.mailbox_id)],
+    ["sending", "Connect Resend or Amazon SES to send mail", Boolean(d.relay)],
+  ];
+  return { node: page(d.tenant.name,
+    steps.some((s) => !s[2]) && section("Finish setting up", "Receiving needs the first three. Sending needs all four.",
+      h("ol", { class: "divide-y divide-line border-y border-line" }, steps.map(([to, text, done]) => h("li", { class: "flex items-center gap-3 py-2.5" },
+        done ? h("span", { class: "flex-1 text-muted" }, text) : h("a", { class: "flex-1 font-medium", href: base + to }, text),
+        done ? badge("Done", "good") : badge("To do"))))),
+    section("Needs attention", null, issues.length
+      ? h("ul", { class: "divide-y divide-line border-y border-line" }, issues.map(([to, text, next]) => h("li", { class: "py-3" },
+        h("a", { class: "font-medium", href: base + to }, text), h("p", { class: "text-muted" }, next))))
+      : h("p", { class: "text-muted" }, "Nothing right now. Failed notifications, unknown sends and held mail show up here.")),
+    section("Usage", null, h("div", { class: "max-w-md space-y-5" },
+      usage("Storage", d.tenant.used_bytes, d.tenant.quota_bytes, bytes),
+      usage("Recipients today (UTC)", spent, d.tenant.daily_recipients)),
+    h("details", { class: "max-w-md" }, h("summary", { class: "text-accent" }, "Change storage limit"),
+      h("div", { class: "pt-4" }, form({ action: "Save limit",
+        fields: [field({ label: "Storage limit in MB", name: "mb", type: "number", min: "0.01", step: "any", required: true, value: toMb(d.tenant.quota_bytes) })],
+        save: async ({ mb }) => {
+          await call("PUT", "/quota", { quota_bytes: toBytes(mb, d.tenant.quota_bytes) });
+          toast("Storage limit saved");
+          reload();
+        } })))),
+  ) };
+}
+
+async function domains(key, _, { reload }) {
+  const { call, change } = context(key, reload), d = await call("GET", "");
+  const record = (label, value) => h("div", { class: "flex flex-wrap items-center gap-x-3 gap-y-1" },
+    h("span", { class: "w-12 text-muted" }, label), h("span", { class: "code min-w-0 flex-1" }, value), copyButton(value));
+  return { node: page("Domains",
+    section("Your domains", "Mailboxes can only use a domain you have proved you own.",
+      d.domains.length ? h("ul", { class: "divide-y divide-line border-y border-line" }, d.domains.map((x) => h("li", { class: "space-y-3 py-4" },
+        h("div", { class: "flex flex-wrap items-center gap-3" }, h("h3", { class: "break-all" }, x.domain), x.verified_at ? badge("Verified", "good") : badge("Waiting for DNS", "warn"),
+          !x.verified_at && h("span", { class: "ml-auto" }, button("Verify", () => change("Domain verified", "POST", `/domains/${x.domain}/verify`)))),
+        !x.verified_at && h("div", { class: "space-y-2" }, h("p", { class: "text-muted" }, "Add this TXT record at your DNS provider, then verify."),
+          record("Name", "_faymail." + x.domain), record("Value", x.challenge)))))
+        : h("p", { class: "text-muted" }, "No domains yet. Add the first one below.")),
+    section("Add a domain", null, form({ action: "Add domain",
+      fields: [field({ label: "Domain", name: "domain", required: true, placeholder: "example.com", autocomplete: "off", spellcheck: "false" })],
+      save: ({ domain }) => change("Domain added", "POST", "/domains", { domain: domain.trim() }) }))) };
+}
+
+async function mailboxes(key, [id], { reload, signIn }) {
+  const { base, call, change } = context(key, reload), d = await call("GET", "");
+  const box = id && d.mailboxes.find((m) => m.mailbox_id === id);
+  if (box) return mailbox(key, box, d, { base, call, change, signIn });
+  const verified = d.domains.filter((x) => x.verified_at);
+  const held = new Map(d.recovery.map((r) => [r.mailbox_id, r.messages]));
+  return { node: page("Mailboxes",
+    section("All mailboxes", null, table(["Address", "Status", "Storage", "Notifications"], d.mailboxes.map((m) => [
+      h("a", { class: "font-medium", href: `${base}mailboxes/${m.mailbox_id}` }, m.address),
+      h("div", { class: "flex gap-1.5" }, m.active ? badge("Active", "good") : badge("Disabled"), held.has(m.mailbox_id) && badge(`${held.get(m.mailbox_id)} held`, "warn")),
+      bytes(m.used_bytes) + (m.quota_bytes ? " of " + bytes(m.quota_bytes) : ""), modes[m.notify_mode]]),
+    "No mailboxes yet.")),
+    section("Create a mailbox", null, verified.length
+      ? form({ action: "Create mailbox",
+        fields: [field({ label: "Address", name: "address", required: true, placeholder: "hello@" + verified[0].domain, autocomplete: "off", spellcheck: "false",
+          hint: "Verified domains: " + verified.map((x) => x.domain).join(", ") + ". An operator must run routes-db before new addresses receive mail." }),
+        field({ label: "Storage limit in MB (optional)", name: "mb", type: "number", min: "0.01", step: "any", hint: "Leave empty to share the tenant limit." })],
+        save: ({ address, mb }) => change("Mailbox created", "POST", "/mailboxes", { address: address.trim(), quota_bytes: toBytes(mb) }) })
+      : h("p", { class: "text-muted" }, "First ", h("a", { href: base + "domains" }, "add and verify a domain"), "."))) };
+}
+
+function mailbox(key, box, d, { base, call, change, signIn }) {
+  const path = "/mailboxes/" + box.mailbox_id;
+  const held = d.recovery.find((r) => r.mailbox_id === box.mailbox_id);
+  const hook = d.webhooks.find((w) => w.mailbox_id === box.mailbox_id);
+  const devices = d.subscriptions.filter((s) => s.mailbox_id === box.mailbox_id);
+  const settings = (active, quota) => ["PUT", path, { active, quota_bytes: quota }];
+
+  const url = field({ label: "Webhook URL", name: "url", type: "url", placeholder: "https://example.com/hooks/mail", value: hook?.url ?? "",
+    hint: "A public https:// address. FayMail signs every event with a secret shown once. A new URL gets a new secret." });
+  const shown = h("div", {});
+  const choice = (value, title, text) => h("label", { class: "flex items-start gap-3" },
+    h("input", { type: "radio", name: "mode", value, checked: box.notify_mode === value, class: "mt-1 shrink-0", onchange: () => { url.hidden = value !== "webhook"; } }),
+    h("span", {}, h("span", { class: "block font-medium" }, title), h("span", { class: "text-muted" }, text)));
+  url.hidden = box.notify_mode !== "webhook";
+  const saveNotify = async (body) => {
+    const saved = await call("PUT", path + "/notifications", body);
+    box.notify_mode = saved.mode;
+    toast("Notification settings saved");
+    shown.replaceChildren(saved.signing_secret ? secret({ title: "Webhook signing secret", value: saved.signing_secret,
+      text: "Store this in your receiver now. It is not shown again. Any earlier secret has stopped working." }) : "");
+  };
+
+  return { node: page(box.address, h("p", { class: "-mt-5 mb-7" }, h("a", { href: base + "mailboxes" }, "All mailboxes")),
+    held && h("div", { class: "notice notice-warn mb-8 flex flex-wrap items-center gap-3" },
+      h("p", { class: "flex-1" }, `${held.messages} held (${bytes(held.bytes)}). They arrived while the mailbox was disabled or over its limit.`),
+      button("Release held mail", async () => {
+        const r = await change("Release finished", "POST", path + "/recover");
+        toast(r.remaining ? `${r.released} released, ${r.remaining} still held. Check the limits.` : `${r.released} released`);
+      })),
+    section("Notifications", "Tell an app or device that new mail arrived. Events contain identifiers only, never mail content.",
+      form({ action: "Save notifications", fields: [h("fieldset", { class: "space-y-3" }, h("legend", { class: "sr-only" }, "How to notify"),
+        choice("off", "Off", "Clients check for new mail themselves."),
+        choice("webhook", "Webhook", "FayMail calls your server once per message."),
+        choice("push", "Push", `Registered browsers get a notice. ${devices.length} registered now.`)), url],
+      extra: hook && button("Replace signing secret", async () => {
+        if (await confirm({ title: "Replace the signing secret?", text: "Your receiver will reject events until it uses the new secret.", action: "Replace secret" }))
+          await saveNotify({ mode: "webhook", url: hook.url, rotate_secret: true });
+      }),
+      save: ({ mode, url }) => saveNotify(mode === "webhook" ? { mode, url: url.trim() } : { mode }) }), shown),
+    section("Keys", "Each key opens this mailbox only. Reading and sending use separate keys.",
+      keyTable(d.keys.filter((k) => k.mailbox_id === box.mailbox_id && live(k)), null, { change }), h("h3", { class: "pt-2" }, "Create a key"), issueForm([box], call, signIn)),
+    section("Storage", null, form({ action: "Save limit",
+      fields: [field({ label: "Storage limit in MB", name: "mb", type: "number", min: "0.01", step: "any", value: toMb(box.quota_bytes),
+        hint: `Using ${bytes(box.used_bytes)}. Leave empty to share the tenant limit.` })],
+      save: ({ mb }) => change("Storage limit saved", ...settings(box.active, toBytes(mb, box.quota_bytes))) })),
+    box.active
+      ? section("Disable this mailbox", "Its keys stop working. New mail is held until you enable it again.", button("Disable mailbox", async () => {
+        if (await confirm({ title: `Disable ${box.address}?`, text: "Its keys stop working at once and queued messages will not be sent. You can enable it again later.", action: "Disable mailbox", danger: true }))
+          await change("Mailbox disabled", ...settings(false, box.quota_bytes));
+      }, "btn-danger"))
+      : section("This mailbox is disabled", "Its keys do not work, and new mail is held.",
+        button("Enable mailbox", () => change("Mailbox enabled", ...settings(true, box.quota_bytes)), "btn-primary")),
+  ) };
+}
+
+function keyTable(keys, d, { change }) {
+  return table(["Key", "Access", ...(d ? ["Mailbox"] : []), "Last used", "Expires", ""], keys.map((k) => [
+    h("span", { class: "code" }, k.prefix + "…"), access(k), ...(d ? [k.mailbox_id ? addressOf(d, k.mailbox_id) : "All settings"] : []), when(k.last_used_at),
+    k.expires_at ? when(k.expires_at) : "Never",
+    live(k) ? button("Revoke", async () => {
+      if (await confirm({ title: "Revoke this key?", text: "Anything using it stops working at once, including dashboard sessions and push devices. This cannot be undone.", action: "Revoke key", danger: true }))
+        await change("Key revoked", "DELETE", "/keys/" + k.key_id);
+    }, "btn-danger") : badge(k.revoked_at ? "Revoked" : "Expired")]), "No keys yet.");
+}
+
+function issueForm(boxes, call, signIn) {
+  const shown = h("div", {});
+  const node = form({ action: "Create key",
+    fields: [
+      boxes.length > 1 && field({ label: "Mailbox", name: "mailbox", options: boxes.map((m) => [m.mailbox_id, m.address]) }),
+      field({ label: "Access", name: "access", options: [["read", "Read mail"], ["push", "Read mail and register for push"], ["send", "Send mail"]] }),
+      field({ label: "Expires", name: "expires", options: [["", "Never"], ["86400", "In 1 day"], ["2592000", "In 30 days"], ["31536000", "In 1 year"]] }),
+    ].filter(Boolean),
+    save: async ({ mailbox = boxes[0].mailbox_id, access, expires }) => {
+      const key = await call("POST", "/keys", { mailbox_id: mailbox, scope: access === "send" ? "mail:send" : "mail:read",
+        push_register: access === "push", ...(expires && { expires_in_seconds: Number(expires) }) });
+      shown.replaceChildren(secret({ title: "New key", value: key.token, text: "Copy it now. It is not shown again.",
+        extra: button("Open in this dashboard", () => signIn(key.token)) }));
+    } });
+  return h("div", { class: "space-y-4" }, node, shown);
+}
+
+async function keys(key, _, { reload, signIn }) {
+  const { base, call, change } = context(key, reload), d = await call("GET", "");
+  const active = d.mailboxes.filter((m) => m.active);
+  const old = d.keys.filter((k) => !live(k));
+  return { node: page("Keys",
+    section("Active keys", "Admin keys change settings and cannot read mail. An operator issues them with the admin-key command.", keyTable(d.keys.filter(live), d, { change })),
+    section("Create a mailbox key", "Each key opens one mailbox, for reading or for sending.", active.length ? issueForm(active, call, signIn)
+      : h("p", { class: "text-muted" }, "First ", h("a", { href: base + "mailboxes" }, "create a mailbox"), ".")),
+    old.length > 0 && section("Revoked and expired", null, keyTable(old, d, { change }))) };
+}
+
+async function sending(key, _, { reload }) {
+  const { call, change } = context(key, reload), d = await call("GET", "");
+  const provider = field({ label: "Provider", name: "provider", value: d.relay?.provider ?? "resend", options: [["resend", "Resend"], ["ses", "Amazon SES"]],
+    onchange: (e) => { ses.hidden = e.target.value !== "ses"; } });
+  const ses = h("div", { class: "space-y-4" },
+    field({ label: "AWS region", name: "region", placeholder: "us-east-1", value: d.relay?.region ?? "", spellcheck: "false" }),
+    field({ label: "SMTP username", name: "username", autocomplete: "off", spellcheck: "false", hint: "From SES SMTP credentials, not an IAM access key." }));
+  ses.hidden = d.relay?.provider !== "ses";
+  const settle = (s, action, done, text, label) => button(label, async () => {
+    if (await confirm({ title: `${label}?`, text, action: label })) await change(done, "POST", `/sends/${s.send_id}/resolve`, { action });
+  });
+  const hooks = new Map(d.callbacks.map((c) => [c.provider, c]));
+  const register = (name) => h("p", { class: "code" }, `${location.origin}/v1/callbacks/${name}/${key.tenant_id}`);
+  return { node: page("Sending",
+    d.unresolved_sends.length > 0 && section("Unknown outcomes", "These went out, but the provider's answer was lost. Look them up at the provider before choosing. Sending again can deliver a second copy.",
+      table(["Recipients", "Mailbox", "Since", ""], d.unresolved_sends.map((s) => [h("span", { class: "break-all" }, s.recipients.join(", ")), addressOf(d, s.mailbox_id), when(s.updated_at),
+        h("div", { class: "flex flex-wrap gap-2" },
+          settle(s, "accepted", "Marked as accepted", "Choose this if the provider has the message.", "Mark accepted"),
+          settle(s, "failed", "Marked as failed", "Choose this if the provider never got it and it should not be sent.", "Mark failed"),
+          settle(s, "retry", "Queued again", "If the provider already has this message, recipients will get it twice.", "Send again"))]))),
+    section("Provider", d.relay ? `Using ${d.relay.provider === "ses" ? "Amazon SES in " + d.relay.region : "Resend"}. Saving replaces the credentials. Changes take effect after an operator runs ./relay apply.`
+      : "Mail goes out through your own account. Changes take effect after an operator runs ./relay apply.",
+    form({ action: "Save provider", fields: [provider, ses,
+      field({ label: "API key or SMTP password", name: "password", type: "password", required: true, autocomplete: "off", hint: "Stored encrypted and never shown again." })],
+    save: ({ provider, region, username, password }) => change("Provider saved. An operator must run ./relay apply.", "PUT", "/relay",
+      provider === "ses" ? { provider, region: region.trim(), username: username.trim(), password } : { provider, password }) })),
+    section("Delivery reports", "Reports show whether mail was delivered, bounced or marked as spam. Register the address with your provider over HTTPS.",
+      h("div", { class: "grid gap-10 lg:grid-cols-2" },
+        h("div", { class: "space-y-4" }, h("h3", {}, "Resend ", hooks.has("resend") && badge("Set up", "good")), register("resend"),
+          form({ action: "Save secret", fields: [field({ label: "Webhook signing secret", name: "s", type: "password", required: true, autocomplete: "off", placeholder: "whsec_…" })],
+            save: ({ s }) => change("Signing secret saved", "PUT", "/callbacks", { provider: "resend", signing_secret: s.trim() }) })),
+        h("div", { class: "space-y-4" }, h("h3", {}, "Amazon SES ", hooks.has("ses") && badge("Set up", "good")), register("ses"),
+          form({ action: "Save topic", fields: [field({ label: "SNS topic ARN", name: "arn", required: true, value: hooks.get("ses")?.topic_arn ?? "", placeholder: "arn:aws:sns:us-east-1:123456789012:faymail", spellcheck: "false",
+            hint: "Set the topic's SignatureVersion to 2." })],
+          save: ({ arn }) => change("Topic saved", "PUT", "/callbacks", { provider: "ses", topic_arn: arn.trim() }) })))),
+    section("Daily limit", null, form({ action: "Save limit", fields: [field({ label: "Recipients per day", name: "n", type: "number", min: "0", max: "2147483647", step: "1", required: true,
+      value: String(d.tenant.daily_recipients), hint: "Resets at midnight UTC. Zero stops new messages." })],
+    save: ({ n }) => change("Daily limit saved", "PUT", "/sending", { daily_recipients: Number(n) }) })),
+    section("Blocked recipients", "FayMail blocks an address after a permanent bounce or a spam complaint. The newest 100 are listed.",
+      table(["Address", "Reason", "Since", ""], d.suppressions.map((s) => [h("span", { class: "break-all" }, s.address), { bounced: "Bounced", complained: "Marked as spam", manual: "Blocked by an admin" }[s.reason], when(s.created_at),
+        button("Unblock", async () => {
+          if (await confirm({ title: `Unblock ${s.address}?`, text: "Mailing addresses that bounce or complain harms your sending reputation.", action: "Unblock" }))
+            await change("Address unblocked", "DELETE", "/suppressions/" + encodeURIComponent(s.address));
+        })]), "No blocked addresses."),
+      form({ action: "Block address", fields: [field({ label: "Address to block", name: "address", type: "email", required: true, autocomplete: "off" })],
+        save: ({ address }) => change("Address blocked", "POST", "/suppressions", { address }) }))) };
+}
+
+async function notifications(key, [filter = ""], { reload }) {
+  const { base, call } = context(key, reload);
+  const query = filter && "status=" + encodeURIComponent(filter);
+  const [d, first] = await Promise.all([call("GET", ""), call("GET", "/notifications?" + query)]);
+  let jobs = first.notifications, more = first.has_more;
+  const body = h("div", { class: "space-y-4" });
+  const draw = () => body.replaceChildren(table(["Status", "Mailbox", "Type", "Created", "Attempts", ""], jobs.map((j) => [
+    h("div", {}, status(j.status), j.error && h("div", { class: "hint mt-1" }, reason(j.error), j.http_status && ` (HTTP ${j.http_status})`)),
+    addressOf(d, j.mailbox_id), modes[j.kind], when(j.created_at), j.attempts,
+    ["exhausted", "cancelled"].includes(j.status) ? button("Replay", async () => {
+      await call("POST", `/notifications/${j.id}/replay`);
+      Object.assign(j, { status: "queued", error: null, http_status: null, attempts: 0 });
+      toast("Queued again");
+      draw();
+    }) : ""]), filter ? "None with this status." : "No notifications yet. Turn on a webhook or push in a mailbox's settings."),
+  more ? button("Load older", async () => {
+    const next = await call("GET", `/notifications?before=${jobs.at(-1).id}&${query}`);
+    jobs = [...jobs, ...next.notifications];
+    more = next.has_more;
+    draw();
+  }) : "");
+  draw();
+  const tabs = [["", "All"], ["queued", "Queued"], ["delivered", "Delivered"], ["exhausted", "Gave up"], ["cancelled", "Cancelled"]];
+  return { node: page("Notifications",
+    h("nav", { "aria-label": "Filter by status", class: "mb-6 flex flex-wrap gap-1" }, tabs.map(([id, label]) =>
+      h("a", { class: "nav", href: base + "notifications" + (id && "/" + id), "aria-current": id === filter && "page" }, label, id && d.notifications[id] ? ` ${d.notifications[id]}` : ""))),
+    body) };
+}
+
+const ACTIONS = {
+  "admin.issued": "Admin key issued", "callback.updated": "Delivery reports changed", "domain.claimed": "Domain added", "domain.verified": "Domain verified",
+  "key.issued": "Key created", "key.revoked": "Key revoked", "mailbox.created": "Mailbox created", "mailbox.updated": "Mailbox settings changed",
+  "mailbox.recovered": "Held mail released", "mailbox.notifications.off": "Notifications turned off", "mailbox.notifications.push": "Push notifications turned on",
+  "mailbox.notifications.webhook": "Webhook saved", "notification.replayed": "Notification replayed", "relay.updated": "Sending provider changed",
+  "send.resolved.accepted": "Unknown send marked accepted", "send.resolved.failed": "Unknown send marked failed", "send.resolved.retry": "Unknown send queued again",
+  "suppression.added": "Address blocked", "suppression.removed": "Address unblocked", "tenant.quota": "Storage limit changed", "tenant.sending": "Daily limit changed",
+};
+async function activity(key, _, { reload }) {
+  const { call } = context(key, reload), d = await call("GET", "");
+  const prefix = new Map(d.keys.map((k) => [k.key_id, k.prefix]));
+  const subject = (a) => d.mailboxes.find((m) => m.mailbox_id === a.subject)?.address ?? (prefix.has(a.subject) ? prefix.get(a.subject) + "…" : a.action.startsWith("tenant.") ? "" : a.subject);
+  return { node: page("Activity", h("p", { class: "-mt-5 mb-6 text-muted" }, "The last 50 changes to this tenant."),
+    table(["Change", "Subject", "By key", "When"], d.audit.map((a) => [ACTIONS[a.action] ?? a.action, h("span", { class: "break-all" }, subject(a)),
+      a.actor ? h("span", { class: "code" }, (prefix.get(a.actor) ?? "Unknown") + "…") : "Operator", when(a.occurred_at)]), "No changes yet.")) };
+}
+
+export const adminViews = { overview, domains, mailboxes, keys, sending, notifications, activity };

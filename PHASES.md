@@ -1,6 +1,6 @@
 # FayMail phase history
 
-**Last verified 19 December 2026.** Phases 1–4 passed local integration tests. The next milestone is Phase 5. No live SMTP provider, public MX server or production bucket was used.
+**Last verified 20 December 2026.** Phases 1–5 passed local integration tests. The next milestone is Phase 6. No live SMTP provider, browser push service, public MX server or production bucket was used.
 
 ## Phase 1 · Mail transport · Complete
 
@@ -26,7 +26,7 @@
 
 **Evidence** — [Inbox suite](tests/inbox.py) tested the full Maddy-to-API path with both storage backends. It covered Bcc, lost acknowledgements, concurrent duplicates, malformed MIME, tenant and sibling-mailbox isolation, quota races and recovery. Local disk tests also covered corruption, failed writes, cleanup and event counts.
 
-**Operational limits** — The inbox is append-only. Identical raw copies from the same envelope sender to the same mailbox can merge within the 48-hour retry window. The default recovery allowance is 64 MiB per tenant. Administrators release held mail explicitly. Event delivery is pending.
+**Operational limits** — The inbox is append-only. Identical raw copies from the same envelope sender to the same mailbox can merge within the 48-hour retry window. The default recovery allowance is 64 MiB per tenant. Administrators release held mail explicitly. Phase 5 added event delivery.
 
 ## Phase 4 · Sending · Complete locally
 
@@ -48,11 +48,28 @@
 
 **Operational limits** — CC, Reply-To, custom headers and attachments are not supported yet. One refused recipient fails the whole message. Finished sends and their idempotency keys are kept indefinitely. After changing relay settings, an operator must run `./relay apply`.
 
+## Phase 5 · Notifications and dashboard · Complete locally
+
+- Added one notification mode per mailbox: off, push or webhook. A database trigger creates one job per destination in the transaction that makes a message ready.
+- Added `faymail notify-worker` with leases, backoff, a 24-hour expiry, per-tenant limits, history and replay.
+- Added signed webhooks and encrypted Web Push with VAPID. Connections are limited to public HTTPS destinations, checked at connection time, without redirects.
+- Added dashboard sessions. Each key is exchanged for its own 12-hour HttpOnly cookie, and revoking the key ends the session.
+- Added the dashboard for setup, keys, sending, notifications, inbox, compose and sent mail. It is embedded in the binary and needs no separate web server.
+
+**Evidence** — [Notification suite](tests/notify.py) uses a local HTTPS receiver and covers signatures, push decryption, retries, lost responses, unsafe URLs, expired subscriptions, revoked destinations, tenant isolation and replay. [Dashboard suite](tests/dashboard.py) covers sessions over HTTP, then runs the pages in headless Chromium at desktop and phone sizes.
+
+**Not yet verified live**
+
+- Delivery through a real browser push service. The tests check encryption against the RFC 8291 example and replace the browser's subscribe step.
+- The dashboard in Firefox and Safari, or behind a public HTTPS proxy.
+- Screen reader use. The pages use labelled native controls, but nobody has tested them with one.
+
+**Operational limits** — Receivers can get an event more than once and must deduplicate by `event_id`. Finished jobs are kept indefinitely. Changing the master key invalidates every push subscription. Compose in the dashboard sends plain text without attachments.
+
 ## Remaining roadmap
 
 | Phase | Status | Scope |
 |---|---|---|
-| 5 · Notifications and UI | Next | Web Push, signed webhooks, retries, mailbox settings, inbox and dashboard |
-| 6 · Open-source release | Planned | Deployment hardening, CI, backups and restore testing, abuse controls, release documentation and owner-selected license |
+| 6 · Open-source release | Next | Deployment hardening, CI, backups and restore testing, abuse controls, release documentation and owner-selected license |
 
-See the [architecture](ARCHITECTURE.md) for release gates and the [setup guide](SETUP.md#7-repeatable-checks) for verification commands.
+See the [architecture](ARCHITECTURE.md) for release gates and the [setup guide](SETUP.md#9-repeatable-checks) for verification commands.
