@@ -279,7 +279,23 @@ def exercise():
         api("PUT", path, {"paused": False}, headers=bearer)
         send(sender, "Unpaused", 202)
         assert sql(f"SELECT count(*) FROM audit_events WHERE tenant_id='{joined['tenant_id']}' AND action='platform.trial_ended' AND subject='paused'") == "1"
+        # Turning the free allowance on moves a paused trial to it and ends the pause.
+        api("PUT", path, {"plan": "trial"}, headers=bearer)
+        sql(f"""UPDATE tenants SET trial_ends_at=now()-interval '1 day',trial_notice=3,paused_at=now()-interval '1 day',
+            paused_until=now()+interval '29 days',pause_notice=4,delete_after=now() WHERE tenant_id='{joined['tenant_id']}'""")
+        send(sender, "Paused before free", 402)
         api("PUT", "platform/settings", {"free_enabled": True}, headers=bearer)
+        worker = sp.Popen([BIN, "maintain"])
+        try:
+            wait_for(lambda: call(admin, "GET", "admin")["tenant"]["plan"] == "free", 30)
+        finally:
+            worker.terminate()
+            worker.wait()
+        tenant = call(admin, "GET", "admin")["tenant"]
+        assert tenant["paused_at"] is None and tenant["paused_until"] is None, tenant
+        assert call(admin, "GET", "me")["paused"] is None
+        assert sql(f"SELECT pause_notice,delete_after IS NULL FROM tenants WHERE tenant_id='{joined['tenant_id']}'") == "0|t"
+        send(sender, "Free after pause", 202)
         print("PASS a trial without a free allowance pauses: notices, reading grace, refusals and un-pausing")
 
         deletion(bearer)
