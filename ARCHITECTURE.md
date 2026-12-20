@@ -1,6 +1,6 @@
 # FayMail architecture and delivery plan
 
-**Phases 1–12 complete locally · Live checks open**
+**Phases 1–13 complete locally · Live checks open**
 
 [Phase history and test evidence](PHASES.md) · [Setup and API examples](SETUP.md) · [Agent guide](agent.md)
 
@@ -79,7 +79,9 @@ The IMAP server is part of FayMail rather than Maddy, so it reads the same rows 
 
 **Hosted mode.** `FAY_MODE=saas` serves a product page at `/` and the dashboard at `/app`. A visitor asks for a sign-up link by email. The link creates a tenant on a 14-day trial with an admin key. Owners sign in later with an emailed link, which issues a 12-hour admin key. Links last an hour and work once. Each address gets three links an hour and each client address ten requests. The answer never shows whether an address has an account. System emails go through an ordinary FayMail send key named by `FAY_SYSTEM_SEND_KEY`.
 
-**Plans.** A tenant is self-managed, on a trial, on the free allowance or on a custom plan. Plan tenants cannot change their own storage or sending limits, and their mailbox and domain counts are capped. Sending can also have a limit per UTC calendar month, kept beside the daily count in the same row update. `maintain` ends expired trials. The operator's settings and tenant table live in tables the runtime role cannot read. The API reaches them only through `SECURITY DEFINER` functions that check the platform key or session.
+**Plans.** A tenant is self-managed, on a trial, on the free allowance or on a custom plan. Plan tenants cannot change their own storage or sending limits, and their mailbox and domain counts are capped. Sending can also have a limit per UTC calendar month, kept beside the daily count in the same row update. `maintain` ends expired trials.
+
+**Paused accounts.** When a trial ends and the operator offers no free allowance, `maintain` pauses the tenant instead of suspending it. A pause sets `paused_at` and `paused_until`, the end of a grace period the operator chooses. A paused tenant can still sign in, view its pages and, until `paused_until`, read mail over the API and IMAP. Sending and every change return `402 account_paused`; `enqueue` checks the pause under the tenant lock, so mail apps are covered too. After the grace period, reading stops and the receiver answers new mail with a temporary 451, so the edge queue retries and finally bounces. Nothing is deleted. A new plan, a later trial end or `paused: false` from the platform ends the pause; billing does this after payment. The API emails the owner a week and a day before such a trial ends and when it pauses, through the system send key, with a definer function that lists who is due. The operator's settings and tenant table live in tables the runtime role cannot read. The API reaches them only through `SECURITY DEFINER` functions that check the platform key or session.
 
 ## 3. Receiving and durable storage
 
@@ -268,6 +270,7 @@ The receiver holds over-quota copies and deliveries to disabled addresses separa
 | 10 · Complete locally · Plans on the product page | Plan cards, footer links and a monthly sending limit | Cards and links are validated, the monthly limit refuses the next send and resets each UTC month |
 | 11 · Complete locally · Send-only addresses | Addresses that send but have no inbox, with their own cap | Mail to them is refused, they take only send keys and their cap is separate from mailboxes |
 | 12 · Complete locally · AI assistants | An MCP server at /mcp, a stdio bridge and Copy for AI in the dashboard | Tools follow the key's scope and REST rules, other origins are refused and the copied prompt holds no key. Live assistant clients are still to be tested |
+| 13 · Complete locally · Paused accounts | Trials without a free allowance pause instead of suspending, with a dashboard banner, an upgrade link and owner emails | Sending and changes stop, reading continues for the grace period, then IMAP stops and new mail is deferred; a plan change ends the pause |
 
 ## 9. Owner decisions
 

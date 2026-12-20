@@ -110,6 +110,19 @@ impl Receiver {
         else {
             return Ok("451 4.1.1 no verified recipient mapping");
         };
+        // A paused account past its grace period takes no new mail. Senders
+        // retry and eventually get a bounce. Nothing is deleted.
+        let mut tx = begin(&self.pool, tenant).await?;
+        let closed: bool = sqlx::query_scalar(
+            "SELECT coalesce(paused_until<=now(),false) FROM tenants WHERE tenant_id=$1",
+        )
+        .bind(tenant)
+        .fetch_one(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        if closed {
+            return Ok("451 4.2.1 mailbox temporarily unavailable");
+        }
         keep(
             &self.pool,
             &self.store,

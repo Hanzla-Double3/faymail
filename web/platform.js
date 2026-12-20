@@ -1,6 +1,6 @@
 // The platform console: every tenant's plan and limits, and sign-up settings.
 // Platform keys reach no mail and no tenant settings beyond these.
-import { badge, bytes, confirm, field, form, h, page, request, section, table, toast, when } from "./ui.js";
+import { badge, bytes, confirm, field, form, h, on, page, request, section, table, toast, when } from "./ui.js";
 
 const MB = 1048576;
 const PLANS = { trial: "Trial", free: "Free", custom: "Custom" };
@@ -14,6 +14,7 @@ const local = (value) => {
 
 function planBadge(t) {
   if (t.suspended_at) return badge("Suspended", "bad");
+  if (t.paused_at) return badge("Paused", "warn");
   if (!t.plan) return badge("Self-managed");
   return badge(PLANS[t.plan], t.plan === "trial" ? "info" : t.plan === "custom" ? "good" : "");
 }
@@ -46,7 +47,7 @@ function tenant(t, call, base, reload) {
     reload();
   };
   const trialEnd = field({ label: "Trial ends", name: "trial_ends_at", type: "datetime-local", value: t.trial_ends_at ? local(t.trial_ends_at) : "",
-    hint: "In your local time. The account moves to the free allowance, or is suspended if free accounts are off, within a minute of this time." });
+    hint: "In your local time. The account moves to the free allowance, or is paused if free accounts are off, within a minute of this time. A later date ends a pause." });
   trialEnd.hidden = t.plan !== "trial";
   const limits = [
     field({ label: "Storage in MB", name: "mb", type: "number", min: "0.01", step: "any", required: true, value: toMb(t.quota_bytes) }),
@@ -79,6 +80,15 @@ function tenant(t, call, base, reload) {
           if ((changes.plan ?? t.plan) === "trial" && !changes.plan && trial_ends_at) changes.trial_ends_at = new Date(trial_ends_at).toISOString();
           await save(changes, "Tenant saved");
         } })),
+    t.paused_at && section("Paused", [`Since `, on(t.paused_at), ". Sending and changes wait for an upgrade. ",
+      new Date(t.paused_until) > new Date()
+        ? ["Its people can read mail until ", on(t.paused_until), "."]
+        : "Its grace period is over, so reading stops and new mail is refused for now. Nothing is deleted.",
+      t.plan === "trial" && new Date(t.trial_ends_at) <= new Date()
+        ? " To end the pause, move it to another plan or set a later trial end above."
+        : " Moving it to another plan, or a later trial end, also ends the pause."],
+      !(t.plan === "trial" && new Date(t.trial_ends_at) <= new Date())
+        && h("button", { class: "btn btn-primary", onclick: () => save({ paused: false }, "Pause ended").catch((e) => toast(e.message)) }, "End pause")),
     t.suspended_at
       ? section("Suspended", ["Since ", when(t.suspended_at, true), ". Mail still arrives within the storage limit, but its keys, sessions and IMAP do not work."],
         h("button", { class: "btn btn-primary", onclick: () => save({ suspended: false }, "Suspension lifted").catch((e) => toast(e.message)) }, "Lift suspension"))
@@ -177,13 +187,19 @@ async function settings(key, _, { reload, info }) {
           hint: "0 skips the trial, so new accounts start on the free allowance." }),
         ...allowance("trial", s)]),
       group("Free", "Where accounts go when their trial ends.", [
-        toggle("free_enabled", "Offer a free allowance", "When off, accounts are suspended at the end of their trial.", s.free_enabled),
+        toggle("free_enabled", "Offer a free allowance", "When off, accounts pause at the end of their trial until they upgrade.", s.free_enabled),
         ...allowance("free", s)]),
       h("div", { class: "md:col-span-2 md:max-w-sm" }, field({ label: "Send-only addresses per account", name: "send_only_addresses", type: "number", min: "0", step: "1",
         required: true, value: String(s.send_only_addresses),
-        hint: "For codes and notifications. They do not count toward mailboxes. Applies to trial and free accounts and to accounts moved onto those plans." })))],
+        hint: "For codes and notifications. They do not count toward mailboxes. Applies to trial and free accounts and to accounts moved onto those plans." })),
+      group("Paused accounts", "When a trial ends without a free allowance, the account pauses: its owner can sign in and read mail, but not send. Nothing is deleted.", [
+        field({ label: "Days they can still read mail", name: "pause_grace_days", type: "number", min: "0", max: "365", step: "1", required: true,
+          value: String(s.pause_grace_days), hint: "After this, reading stops and new mail is refused for now, so senders retry later." }),
+        field({ label: "Upgrade link", name: "upgrade_url", type: "url", value: s.upgrade_url ?? "", placeholder: "https://",
+          hint: "The banner's Upgrade button. ?tenant= and the account's ID are added. Leave empty to show no button." })]))],
     save: async (v) => {
-      const body = { trial_days: Number(v.trial_days), free_enabled: v.free_enabled === "on", send_only_addresses: Number(v.send_only_addresses) };
+      const body = { trial_days: Number(v.trial_days), free_enabled: v.free_enabled === "on", send_only_addresses: Number(v.send_only_addresses),
+        pause_grace_days: Number(v.pause_grace_days), upgrade_url: v.upgrade_url.trim() || null };
       if (hosted) body.signups_open = v.signups_open === "on";
       for (const p of ["trial", "free"]) Object.assign(body, {
         [p + "_quota_bytes"]: Math.round(Number(v[p + "_mb"]) * MB), [p + "_daily_recipients"]: Number(v[p + "_daily_recipients"]),

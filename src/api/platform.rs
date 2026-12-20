@@ -163,6 +163,16 @@ pub(super) struct Settings {
     plans_note: Option<Option<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     legal_links: Option<Vec<Link>>,
+    /// Days a paused account can still read its mail.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pause_grace_days: Option<i32>,
+    /// Where the dashboard's Upgrade button leads, with ?tenant=ID added.
+    #[serde(
+        default,
+        deserialize_with = "double",
+        skip_serializing_if = "Option::is_none"
+    )]
+    upgrade_url: Option<Option<String>>,
 }
 
 /// A plan as the product page shows it. Display text only: FayMail does not
@@ -227,6 +237,11 @@ impl Settings {
                 .plans_note
                 .as_ref()
                 .is_none_or(|n| n.as_deref().is_none_or(|v| text(v, 300)))
+            && self.pause_grace_days.is_none_or(|d| (0..=365).contains(&d))
+            && self
+                .upgrade_url
+                .as_ref()
+                .is_none_or(|u| u.as_deref().is_none_or(link))
     }
 }
 
@@ -298,6 +313,9 @@ pub(super) struct Change {
     max_domains: Option<Option<i32>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     suspended: Option<bool>,
+    /// False ends a pause, as billing does after payment.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    paused: Option<bool>,
 }
 
 pub(super) async fn update(

@@ -1,6 +1,6 @@
 // Tenant administration. Every page reads one overview and reloads after changes.
 import {
-  badge, button, bytes, confirm, copyButton, field, form, h, page, reason, request, secret, section, status, table, toast, when,
+  badge, button, bytes, confirm, copyButton, field, form, h, on, page, reason, request, secret, section, status, table, toast, when,
 } from "./ui.js";
 import { prompt, records } from "./assist.js";
 
@@ -88,9 +88,11 @@ function plan(d) {
   const t = d.tenant;
   const left = t.trial_ends_at && Math.max(0, Math.ceil((new Date(t.trial_ends_at) - new Date()) / 86400000));
   return section("Plan", null, h("div", { class: "notice max-w-md space-y-1" },
-    h("div", { class: "flex items-center gap-2" }, h("h3", {}, PLANS[t.plan] ?? t.plan), t.suspended_at && badge("Suspended", "bad")),
-    t.plan === "trial" && h("p", {}, `${left === 1 ? "1 day" : left + " days"} left. The trial ends on `, when(t.trial_ends_at, true), "."),
-    h("p", { class: "text-muted" }, "The service sets this account's limits. Ask it for more room.")));
+    h("div", { class: "flex items-center gap-2" }, h("h3", {}, PLANS[t.plan] ?? t.plan), t.suspended_at && badge("Suspended", "bad"), !t.suspended_at && t.paused_at && badge("Paused", "warn")),
+    t.plan === "trial" && (left > 0
+      ? h("p", {}, `${left === 1 ? "1 day" : left + " days"} left. The trial ends on `, on(t.trial_ends_at), ".")
+      : h("p", {}, "The trial ended on ", on(t.trial_ends_at), ".")),
+    h("p", { class: "text-muted" }, t.paused_at ? "Upgrade to send mail and make changes again." : "The service sets this account's limits. Ask it for more room.")));
 }
 
 /** Copies a prompt for an AI assistant. It holds no keys. */

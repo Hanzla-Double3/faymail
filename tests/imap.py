@@ -295,6 +295,18 @@ def exercise():
 
     smtp(admin, mailbox, send, key)
 
+    tenant = call(admin, "GET", "me")["tenant_id"]
+    sql(f"UPDATE tenants SET paused_at=now(),paused_until=now()+interval '1 day' WHERE tenant_id='{tenant}'")
+    p = client(ALICE, key)
+    assert p.select("INBOX")[0] == "OK"
+    p.logout()
+    deliver(note(5))
+    sql(f"UPDATE tenants SET paused_until=now()-interval '1 minute' WHERE tenant_id='{tenant}'")
+    assert "paused" in refused(ALICE, key)
+    deliver(note(6), expected=451)
+    sql(f"UPDATE tenants SET paused_at=NULL,paused_until=NULL WHERE tenant_id='{tenant}'")
+    print("PASS a paused account reads during its grace period, then IMAP stops and new mail is deferred")
+
     d = client(ALICE, key)
     d.select("INBOX")
     call(admin, "PUT", f"admin/mailboxes/{mailbox}", {"active": True, "imap": False})

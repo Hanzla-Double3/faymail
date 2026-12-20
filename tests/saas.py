@@ -47,6 +47,11 @@ def last_mail(to):
     return text, count
 
 
+def send(token, text, status):
+    request("POST", "/v1/send", {"to": ["a@b.test"], "subject": "Hi", "text": text},
+            {"Authorization": "Bearer " + token, "Idempotency-Key": re.sub("[^a-z]", "-", text.lower())}, status)
+
+
 def link(to, kind):
     text, _ = last_mail(to)
     found = re.search(PUBLIC + r"/app#/" + kind + r"/(fl_[0-9a-f]{64})", text)
@@ -95,7 +100,7 @@ def exercise():
         proc.wait()
     print("PASS self-hosted mode has no sign-up and serves the dashboard at the root")
 
-    proc = start(FAY_MODE="saas", FAY_PUBLIC_URL=PUBLIC + "/", FAY_SYSTEM_SEND_KEY=system)
+    proc = start(FAY_MODE="saas", FAY_PUBLIC_URL=PUBLIC + "/", FAY_SYSTEM_SEND_KEY=system, FAY_TRIAL_NOTICE_SECONDS="1")
     try:
         _, page = request("GET", "/")
         assert b"/landing.js" in page and b"/app.js" not in page
@@ -214,6 +219,68 @@ def exercise():
         tenant = call(admin, "GET", "admin")["tenant"]
         assert tenant["plan"] == "custom" and tenant["max_mailboxes"] is None and tenant["quota_bytes"] == 5 * 10**9
         print("PASS trial expiry moves to the free allowance and custom plans")
+
+        challenge = next(d for d in call(admin, "GET", "admin")["domains"] if d["domain"] == "two.test")["challenge"]
+        Path("answer").write_text(json.dumps(challenge) + "\n")
+        call(admin, "POST", "admin/domains/two.test/verify")
+        inbox = call(admin, "POST", "admin/mailboxes", {"address": "hello@two.test"})["mailbox_id"]
+        call(admin, "PUT", "admin/relay", {"provider": "resend", "password": "synthetic"})
+        sender = call(admin, "POST", "admin/keys", {"mailbox_id": inbox, "scope": "mail:send"})["token"]
+        reader = call(admin, "POST", "admin/keys", {"mailbox_id": inbox, "scope": "mail:read"})["token"]
+        api("PUT", "platform/settings", {"upgrade_url": "http://pay.example.test/"}, 400, bearer)
+        api("PUT", "platform/settings", {"pause_grace_days": 400}, 400, bearer)
+        configured = api("PUT", "platform/settings", {"free_enabled": False, "pause_grace_days": 30,
+                                                      "upgrade_url": "https://pay.example.test/up?from=app"}, headers=bearer)[0]
+        assert configured["pause_grace_days"] == 30 and configured["upgrade_url"].endswith("?from=app")
+        api("PUT", path, {"plan": "trial"}, headers=bearer)
+        before = last_mail("new@user.test")[1]
+        soon = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + 3 * 86400))
+        api("PUT", path, {"trial_ends_at": soon}, headers=bearer)
+        wait_for(lambda: last_mail("new@user.test")[1] == before + 1, 20)
+        assert "ends on" in last_mail("new@user.test")[0] and "fl_" not in last_mail("new@user.test")[0]
+        api("PUT", path, {"trial_ends_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + 7200))}, headers=bearer)
+        wait_for(lambda: last_mail("new@user.test")[1] == before + 2, 20)
+        time.sleep(3)
+        assert last_mail("new@user.test")[1] == before + 2
+        send(sender, "Sent while on trial", 202)
+        api("PUT", path, {"trial_ends_at": "2020-01-01T00:00:00Z"}, headers=bearer)
+        worker = sp.Popen([BIN, "maintain"])
+        try:
+            wait_for(lambda: call(admin, "GET", "admin")["tenant"]["paused_at"] is not None, 30)
+        finally:
+            worker.terminate()
+            worker.wait()
+        tenant = call(admin, "GET", "admin")["tenant"]
+        assert tenant["plan"] == "trial" and tenant["suspended_at"] is None
+        wait_for(lambda: last_mail("new@user.test")[1] == before + 3, 20)
+        assert "sending is paused" in last_mail("new@user.test")[0] and "Nothing is deleted" in last_mail("new@user.test")[0]
+        me = call(admin, "GET", "me")["paused"]
+        assert me["reading"] and me["upgrade_url"] == "https://pay.example.test/up?from=app&tenant=" + joined["tenant_id"], me
+        assert api("GET", "session", headers={"Cookie": later, "X-FayMail-Key": entered["key_id"]})[0]["keys"][0]["paused"]["reading"]
+        call(admin, "POST", "admin/domains", {"domain": "four.test"}, 402)
+        call(admin, "POST", "admin/keys", {"mailbox_id": inbox, "scope": "mail:send"}, 402)
+        send(sender, "Paused", 402)
+        call(sender, "GET", "send")
+        call(reader, "GET", "mail")
+        call(reader, "POST", "mail/sync", {"last_email_id": "0"})
+        api("PUT", path, {"paused": False}, 400, bearer)
+        sql(f"UPDATE tenants SET paused_until=now()-interval '1 minute' WHERE tenant_id='{joined['tenant_id']}'")
+        call(reader, "GET", "mail", status=402)
+        assert call(reader, "GET", "me")["paused"]["reading"] is False
+        call(admin, "GET", "admin")
+        listed = next(t for t in api("GET", "platform/tenants", headers=bearer)[0]["tenants"] if t["tenant_id"] == joined["tenant_id"])
+        assert listed["paused_at"] and listed["paused_until"]
+        api("PUT", path, {"plan": "custom", "quota_bytes": 5 * 10**9}, headers=bearer)
+        assert call(admin, "GET", "me")["paused"] is None
+        call(reader, "GET", "mail")
+        send(sender, "Upgraded", 202)
+        api("PUT", path, {"paused": True}, headers=bearer)
+        send(sender, "Paused again", 402)
+        api("PUT", path, {"paused": False}, headers=bearer)
+        send(sender, "Unpaused", 202)
+        assert sql(f"SELECT count(*) FROM audit_events WHERE tenant_id='{joined['tenant_id']}' AND action='platform.trial_ended' AND subject='paused'") == "1"
+        api("PUT", "platform/settings", {"free_enabled": True}, headers=bearer)
+        print("PASS a trial without a free allowance pauses: notices, reading grace, refusals and un-pausing")
 
         opened, res = api("POST", "platform/session", headers=bearer)
         console = cookie_of(res)

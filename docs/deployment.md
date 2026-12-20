@@ -43,6 +43,8 @@ FAY_PRODUCT_NAME=Example Mail
 
 Create a tenant for yourself, a mailbox such as `hello@example.org` and a send key for it, then add `FAY_SYSTEM_SEND_KEY=` with that key and run `./deploy up` again. Sign-up and sign-in emails come from that mailbox. Run `./deploy platform-key`, sign in with the key at `https://mail.example.org/app` and open sign-up on the Platform settings page. Sign-up stays closed until you do.
 
+When **Offer a free allowance** is off, accounts pause at the end of their trial. Owners are emailed a week and a day before, and when it happens. A paused account can sign in and read its mail for a grace period (30 days by default), but cannot send or change anything. After the grace period, new mail is deferred and later bounced. Nothing is deleted. Set **Upgrade link** on the Platform settings page to your billing page: the dashboard shows it on every page of a paused account, with `?tenant=` and the account's ID added. After payment, your billing system ends the pause with `PUT /v1/platform/tenants/{id}` and a new plan, or `{"paused": false}`.
+
 ### Change the Compose settings
 
 To change container settings such as memory limits, write your own Compose file and name it in `.env`. `./deploy` applies it after FayMail's files on every command, including upgrades.

@@ -57,6 +57,7 @@ paths:
     get:
       tags: [keys]
       summary: Describe the key in use
+      description: "`paused` is null, or the pause's start, the end of reading (`reading_until`), whether reading still works and the upgrade link. Session lists carry the same field per key."
       responses: &read
         "200": {$ref: "#/components/responses/Done"}
         default: {$ref: "#/components/responses/Error"}
@@ -638,7 +639,7 @@ paths:
                 trial_daily_recipients: {type: integer, minimum: 0}
                 trial_mailboxes: {type: integer, minimum: 0}
                 trial_domains: {type: integer, minimum: 0}
-                free_enabled: {type: boolean, description: "When false, accounts are suspended when their trial ends."}
+                free_enabled: {type: boolean, description: "When false, accounts pause when their trial ends."}
                 free_quota_bytes: {type: integer, minimum: 1}
                 free_daily_recipients: {type: integer, minimum: 0}
                 free_mailboxes: {type: integer, minimum: 0}
@@ -646,6 +647,8 @@ paths:
                 trial_monthly_recipients: {type: [integer, "null"], minimum: 0, description: Null means no monthly limit.}
                 free_monthly_recipients: {type: [integer, "null"], minimum: 0, description: Null means no monthly limit.}
                 send_only_addresses: {type: integer, minimum: 0, description: "Cap on send-only addresses for trial and free accounts. They do not count toward mailboxes."}
+                pause_grace_days: {type: integer, minimum: 0, maximum: 365, description: "Days a paused account can still read its mail. After that, reading stops and new mail is refused for now."}
+                upgrade_url: {type: [string, "null"], maxLength: 500, description: "An https or site-relative link for the dashboard's Upgrade button. ?tenant= and the account's ID are added."}
                 plans:
                   type: array
                   maxItems: 4
@@ -708,6 +711,7 @@ paths:
                 max_mailboxes: {type: [integer, "null"], minimum: 0, description: Null removes the limit.}
                 max_domains: {type: [integer, "null"], minimum: 0, description: Null removes the limit.}
                 suspended: {type: boolean}
+                paused: {type: boolean, description: "True pauses the account. False ends a pause, as billing does after payment; refused for a trial that has ended, which needs a new plan or a later trial end. A new plan or a later trial end also ends a pause."}
       responses: *read
   /v1/callbacks/resend/{tenant}:
     parameters: &tenant
@@ -742,9 +746,11 @@ components:
       content: {application/json: {schema: {type: object}}}
     Error:
       description: |
-        400 invalid request, 401 invalid key, 403 wrong scope, 404 not found or
-        not yours, 409 conflict, 422 suppressed recipient, 429 limit reached, 503
-        a dependency is down.
+        400 invalid request, 401 invalid key, 402 account_paused (a paused
+        account may sign in, look and, during its grace period, read mail, but
+        not send or change anything), 403 wrong scope, 404 not found or not
+        yours, 409 conflict, 422 suppressed recipient, 429 limit reached, 503 a
+        dependency is down.
       content:
         application/json:
           schema:

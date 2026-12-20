@@ -174,7 +174,25 @@ function sidebar(path) {
 
 let current, turn = 0;
 
-function frame(path, content) {
+/** Shown on every page of a paused account, with the way back. */
+function pauseBanner(key) {
+  const p = key?.paused;
+  if (!p) return null;
+  const until = p.reading_until && new Date(p.reading_until).toLocaleDateString(undefined, { day: "numeric", month: "long", year: "numeric" });
+  const text = p.reading
+    ? `Nothing is deleted. Mail keeps arriving and you can read it until ${until}. Upgrade to send again.`
+    : "Nothing is deleted, but reading and new mail are paused too. Upgrade to get everything back.";
+  return h("div", { class: "border-b border-line bg-warn-tint px-6 py-3 md:px-12", role: "status" },
+    h("div", { class: "flex max-w-5xl flex-wrap items-center gap-x-6 gap-y-2" },
+      h("p", { class: "min-w-0 flex-1 basis-72" },
+        h("span", { class: "block font-medium" }, "Your free trial has ended. Sending is paused."),
+        h("span", { class: "text-muted" }, text)),
+      p.upgrade_url
+        ? h("a", { class: "btn btn-primary", href: p.upgrade_url, target: "_blank", rel: "noopener" }, "Upgrade")
+        : h("span", { class: "text-muted" }, "Contact the service to upgrade.")));
+}
+
+function frame(path, content, banner) {
   const menu = h("button", { class: "btn btn-quiet", "aria-label": "Open menu", onclick: () => {
     const drawer = h("dialog", { class: "drawer", "aria-label": "Menu" }, sidebar(path));
     drawer.addEventListener("click", (e) => { if (e.target === drawer || e.target.closest("a")) drawer.close(); });
@@ -186,7 +204,7 @@ function frame(path, content) {
     h("aside", { class: "hidden w-60 shrink-0 border-r border-line bg-side md:block" }, sidebar(path)),
     h("header", { class: "flex h-12 shrink-0 items-center gap-1 border-b border-line bg-side px-2 md:hidden" }, menu,
       h("span", { class: "font-semibold" }, info.name)),
-    h("main", { class: "min-h-0 min-w-0 flex-1 overflow-y-auto" }, content)));
+    h("main", { class: "min-h-0 min-w-0 flex-1 overflow-y-auto" }, h("div", { "data-banner": "" }, banner), h("div", { "data-page": "" }, content))));
 }
 
 async function render() {
@@ -221,7 +239,7 @@ async function render() {
     document.title = `Sign in · ${info.name}`;
     return node.querySelector("input").focus();
   }
-  frame(path, bones());
+  frame(path, bones(), pauseBanner(opens || key));
   let result;
   try {
     result = await view(opens ? box : key || platform, rest, { reload: render, info, signIn: async (token) => go(landing(await signIn(token))) });
@@ -231,7 +249,7 @@ async function render() {
   }
   if (mine !== turn) return result.stop?.();
   current = { id, ...result };
-  root.querySelector("main").replaceChildren(result.node);
+  root.querySelector("[data-page]").replaceChildren(result.node);
   const title = result.node.querySelector("h1");
   document.title = `${title?.textContent ?? info.name} · ${box?.address ?? (key || platform).tenant}`;
   title?.focus({ preventScroll: true });

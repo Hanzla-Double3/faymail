@@ -193,6 +193,8 @@ pub(super) async fn join(
         mailbox: None,
         scope: "admin".into(),
         push: false,
+        // Signing in is allowed while paused. Later requests check the pause.
+        paused: super::Pause::No,
     };
     let cookie = session::start(&mut g).await?;
     let mut value = g.describe().await?;
@@ -282,10 +284,98 @@ pub(super) async fn enter(
         mailbox: None,
         scope: "admin".into(),
         push: false,
+        // Signing in is allowed while paused. Later requests check the pause.
+        paused: super::Pause::No,
     };
     let cookie = session::start(&mut g).await?;
     let value = g.describe().await?;
     Ok(([cookie], g.finish(value).await?))
+}
+
+/// Emails owners a week and a day before a trial ends in a pause, and when
+/// the account pauses. Runs in the API, which holds the system send key.
+pub(super) async fn trial_notices(app: App) {
+    // Tests shorten the wait.
+    let every = std::env::var("FAY_TRIAL_NOTICE_SECONDS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(600);
+    loop {
+        if let Err(Error(code, e)) = notify_trials(&app).await {
+            eprintln!("Trial notices not sent: {code} {e}");
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(every)).await;
+    }
+}
+
+async fn notify_trials(app: &App) -> Result<(), Error> {
+    let url = hosted(app)?.to_string();
+    type Due = (
+        Uuid,
+        String,
+        String,
+        Option<String>,
+        Option<String>,
+        i64,
+        i16,
+    );
+    let due: Vec<Due> = sqlx::query_as(
+        "SELECT tenant_id,owner_email,name,
+            to_char(trial_ends_at AT TIME ZONE 'UTC','FMDD FMMonth YYYY'),
+            to_char(paused_until AT TIME ZONE 'UTC','FMDD FMMonth YYYY'),
+            extract(epoch FROM coalesce(paused_at,trial_ends_at))::bigint,level
+            FROM fay_trial_notices()",
+    )
+    .fetch_all(&app.pool)
+    .await?;
+    for (tenant, address, account, ends, until, stamp, level) in due {
+        let (subject, text) = trial_text(&app.site.name, &url, &account, ends, until, level);
+        let key = format!("faymail-trial-{tenant}-{level}-{stamp}");
+        send::system(app, &address, &subject, &text, key).await?;
+        sqlx::query("SELECT fay_trial_noticed($1,$2)")
+            .bind(tenant)
+            .bind(level)
+            .execute(&app.pool)
+            .await?;
+    }
+    Ok(())
+}
+
+fn trial_text(
+    name: &str,
+    url: &str,
+    account: &str,
+    ends: Option<String>,
+    until: Option<String>,
+    level: i16,
+) -> (String, String) {
+    let ends = ends.unwrap_or_else(|| "soon".into());
+    let upgrade = format!("Upgrade from your dashboard: {url}/app");
+    match level {
+        3 => (
+            format!("Your {name} account is paused"),
+            format!(
+                "Your free trial for {account} has ended, so sending is paused.\n\n\
+                Nothing is deleted. Mail keeps arriving and you can read it{}. \
+                Upgrade to start sending again.\n\n{upgrade}",
+                until.map_or(String::new(), |d| format!(" until {d}"))
+            ),
+        ),
+        2 => (
+            format!("Your {name} free trial ends within a day"),
+            format!(
+                "Your free trial for {account} ends on {ends} (UTC). After that, sending pauses until you upgrade. \
+                Your mail and settings are kept.\n\n{upgrade}"
+            ),
+        ),
+        _ => (
+            format!("Your {name} free trial ends on {ends}"),
+            format!(
+                "Your free trial for {account} ends on {ends} (UTC). After that, sending pauses until you upgrade. \
+                Your mail and settings are kept.\n\n{upgrade}"
+            ),
+        ),
+    }
 }
 
 #[cfg(test)]

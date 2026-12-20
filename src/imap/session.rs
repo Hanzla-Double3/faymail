@@ -373,7 +373,8 @@ where
         let valid: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM api_keys k JOIN mailboxes m ON m.tenant_id=k.tenant_id AND m.mailbox_id=k.mailbox_id
             JOIN tenants t ON t.tenant_id=k.tenant_id WHERE k.tenant_id=$1 AND k.key_id=$2 AND k.revoked_at IS NULL
-            AND (k.expires_at IS NULL OR k.expires_at>now()) AND m.active AND m.imap AND t.suspended_at IS NULL)",
+            AND (k.expires_at IS NULL OR k.expires_at>now()) AND m.active AND m.imap AND t.suspended_at IS NULL
+            AND (t.paused_at IS NULL OR t.paused_until>now()))",
         )
         .bind(tenant)
         .bind(key)
@@ -403,16 +404,21 @@ where
                     WHERE k.tenant_id=$1 AND k.digest=$2 AND k.scope='mail:imap' AND k.revoked_at IS NULL
                     AND (k.expires_at IS NULL OR k.expires_at>now())
                     AND m.tenant_id=k.tenant_id AND m.mailbox_id=k.mailbox_id AND t.tenant_id=k.tenant_id
-                    RETURNING k.key_id,m.mailbox_id,m.address,m.active AND m.imap,t.suspended_at IS NOT NULL,m.active",
+                    RETURNING k.key_id,m.mailbox_id,m.address,m.active AND m.imap,t.suspended_at IS NOT NULL,
+                        t.paused_at IS NOT NULL AND t.paused_until<=now()",
                 )
                 .bind(tenant)
                 .bind(Sha256::digest(token.as_bytes()).to_vec())
                 .fetch_optional(&mut *tx)
                 .await?;
                 match row {
-                    Some((key, mailbox, address, open, suspended, _)) if address == user => {
+                    Some((key, mailbox, address, open, suspended, closed)) if address == user => {
                         if suspended {
                             Err("[AUTHORIZATIONFAILED] This account is suspended")
+                        } else if closed {
+                            Err(
+                                "[AUTHORIZATIONFAILED] This account is paused. Sign in to the dashboard to upgrade",
+                            )
                         } else if !open {
                             Err("[AUTHORIZATIONFAILED] IMAP is off for this mailbox")
                         } else {

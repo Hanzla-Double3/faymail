@@ -49,23 +49,26 @@ const ALLOWED: &str = "k.revoked_at IS NULL AND (k.expires_at IS NULL OR k.expir
     AND k.scope='mail:imap' AND m.tenant_id=k.tenant_id AND m.mailbox_id=k.mailbox_id
     AND t.tenant_id=k.tenant_id";
 
+const PAUSED_TEXT: &str = "This account is paused. Sign in to the dashboard to upgrade";
+
 pub async fn login(pool: &PgPool, user: &str, password: &str) -> Result<AppLogin, LoginError> {
     let user = user.trim().to_ascii_lowercase();
     let token = password.trim();
     let tenant = token_tenant(token).ok_or(LoginError::Invalid)?;
     let failed = |_| LoginError::Refused("Temporary problem. Try again shortly");
     let mut tx = db::begin(pool, tenant).await.map_err(failed)?;
-    let row: Option<(Uuid, Uuid, String, bool, bool, bool)> = sqlx::query_as(&format!(
+    let row: Option<(Uuid, Uuid, String, bool, bool, bool, bool)> = sqlx::query_as(&format!(
         "UPDATE api_keys k SET last_used_at=now() FROM mailboxes m, tenants t
         WHERE k.tenant_id=$1 AND k.digest=$2 AND {ALLOWED}
-        RETURNING k.key_id,m.mailbox_id,m.address,m.active AND m.imap,t.suspended_at IS NOT NULL,k.can_send"
+        RETURNING k.key_id,m.mailbox_id,m.address,m.active AND m.imap,t.suspended_at IS NOT NULL,k.can_send,
+            t.paused_at IS NOT NULL"
     ))
     .bind(tenant)
     .bind(Sha256::digest(token.as_bytes()).to_vec())
     .fetch_optional(&mut *tx)
     .await
     .map_err(|_| LoginError::Refused("Temporary problem. Try again shortly"))?;
-    let Some((key, mailbox, address, open, suspended, can_send)) = row else {
+    let Some((key, mailbox, address, open, suspended, can_send, paused)) = row else {
         return Err(LoginError::Invalid);
     };
     if address != user {
@@ -73,6 +76,9 @@ pub async fn login(pool: &PgPool, user: &str, password: &str) -> Result<AppLogin
     }
     if suspended {
         return Err(LoginError::Refused("This account is suspended"));
+    }
+    if paused {
+        return Err(LoginError::Refused(PAUSED_TEXT));
     }
     if !open {
         return Err(LoginError::Refused("Mail apps are off for this mailbox"));
@@ -310,6 +316,7 @@ fn refusal(error: Error) -> Refusal {
         ),
         "invalid_request" => Refusal(554, "5.6.0", "The message could not be sent as written"),
         "account_suspended" => Refusal(554, "5.7.1", "This account is suspended"),
+        "account_paused" => Refusal(554, "5.7.1", PAUSED_TEXT),
         "invalid_key" | "insufficient_scope" | "not_found" => Refusal(
             554,
             "5.7.1",
@@ -363,6 +370,8 @@ pub async fn queue(
         mailbox: Some(login.mailbox),
         scope: "mail:send".into(),
         push: false,
+        // enqueue checks the pause itself.
+        paused: super::Pause::No,
     };
     let (_, Json(value)) = enqueue(grant, key, digest, validated, "smtp")
         .await

@@ -110,10 +110,12 @@ pub async fn end_trials() -> Result<()> {
             max_mailboxes=CASE WHEN s.free_enabled THEN s.free_mailboxes ELSE t.max_mailboxes END,
             max_domains=CASE WHEN s.free_enabled THEN s.free_domains ELSE t.max_domains END,
             max_send_only=CASE WHEN s.free_enabled THEN s.send_only_addresses ELSE t.max_send_only END,
-            suspended_at=CASE WHEN s.free_enabled THEN t.suspended_at ELSE coalesce(t.suspended_at,now()) END
+            paused_at=CASE WHEN s.free_enabled THEN t.paused_at ELSE coalesce(t.paused_at,now()) END,
+            paused_until=CASE WHEN s.free_enabled THEN t.paused_until
+                ELSE coalesce(t.paused_until,now()+s.pause_grace_days*interval '1 day') END
         FROM s WHERE t.plan='trial' AND t.trial_ends_at<now()
-            AND (s.free_enabled OR t.suspended_at IS NULL)
-        RETURNING t.tenant_id,CASE WHEN s.free_enabled THEN 'free' ELSE 'suspended' END",
+            AND (s.free_enabled OR t.paused_at IS NULL)
+        RETURNING t.tenant_id,CASE WHEN s.free_enabled THEN 'free' ELSE 'paused' END",
     )
     .fetch_all(&mut *tx)
     .await?;

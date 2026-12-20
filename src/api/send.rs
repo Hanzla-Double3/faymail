@@ -433,10 +433,10 @@ pub(super) async fn enqueue(
     } = validated;
     let attached: usize = files.iter().map(Vec::len).sum();
     let mailbox = g.outbox()?;
-    let (spent, month_spent, monthly): (i32, i32, Option<i32>) = sqlx::query_as(
+    let (spent, month_spent, monthly, paused): (i32, i32, Option<i32>, bool) = sqlx::query_as(
         "SELECT CASE WHEN sent_on=(clock_timestamp() AT TIME ZONE 'UTC')::date THEN sent_recipients ELSE 0 END,
         CASE WHEN sent_month=date_trunc('month',clock_timestamp() AT TIME ZONE 'UTC')::date THEN month_recipients ELSE 0 END,
-        monthly_recipients
+        monthly_recipients,paused_at IS NOT NULL
         FROM tenants WHERE tenant_id=$1 FOR UPDATE",
     )
     .bind(g.tenant)
@@ -459,6 +459,10 @@ pub(super) async fn enqueue(
             .finish(json!({"id":id,"status":status,"message_id":message_id}))
             .await?;
         return Ok((StatusCode::ACCEPTED, result));
+    }
+    // Mail apps reach this without a Grant check.
+    if paused {
+        return Err(super::PAUSED);
     }
     let (relay, blocked, limit, waiting, from_name): (bool, bool, i32, i64, Option<String>) = sqlx::query_as(
         "SELECT EXISTS(SELECT 1 FROM relay_settings WHERE tenant_id=$1),

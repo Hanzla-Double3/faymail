@@ -55,6 +55,7 @@ export function icon(name) {
 
 const ERRORS = {
   account_suspended: "This account is suspended. Mail still arrives, but nothing else works until the service lifts the suspension.",
+  account_paused: "This account is paused, so this is not available. Upgrade to get it back. Nothing is deleted.",
   already_exists: "That already exists.",
   send_only_mailbox: "This address only sends. It has no inbox, storage or mail apps, and takes send keys only.",
   imap_not_enabled: "IMAP is not offered on this server. An operator can turn it on with FAY_ACCESS=api,imap.",
@@ -263,6 +264,13 @@ const clock = new Intl.DateTimeFormat(undefined, { timeStyle: "short" });
 const day = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" });
 const old = new Intl.DateTimeFormat(undefined, { dateStyle: "medium" });
 /** Short date with the exact time on hover. */
+const dateOnly = new Intl.DateTimeFormat(undefined, { day: "numeric", month: "long", year: "numeric" });
+/** A day without the time, such as 20 December 2026. */
+export function on(value) {
+  const date = new Date(value);
+  return h("time", { datetime: value, title: full.format(date), class: "whitespace-nowrap" }, dateOnly.format(date));
+}
+
 export function when(value, long) {
   if (!value) return "Never";
   const date = new Date(value), now = new Date();
