@@ -105,12 +105,13 @@
 - Added a bounce, refusal or complaint reason for each recipient.
 - Added an opt-in `send.status` webhook that carries identifiers only.
 - Added a display name in From, fixed for each send key.
+- Added an optional SES configuration set, named on each message.
 
 **Evidence** — The [sending suite](tests/sending.py) checks the headers at the fake provider, and the reasons and final Message-ID from signed callbacks. The [notification suite](tests/notify.py) covers the webhook, cancellation and retention.
 
 **Not yet verified live** — The Message-ID that Resend and SES deliver. AWS does not document the domain that SES uses.
 
-**Operational limits** — These options are in the API only. The dashboard does not offer them yet.
+**Operational limits** — Apart from the configuration set, these options are in the API only. The dashboard does not offer them yet.
 
 ## Phase 8 · IMAP and SaaS mode · Planned
 

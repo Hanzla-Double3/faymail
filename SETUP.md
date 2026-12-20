@@ -232,7 +232,7 @@ Expose only the callback paths through an HTTPS reverse proxy. Both commands ret
 fay_request PUT admin/callbacks -d '{"provider":"resend","signing_secret":"whsec_..."}'
 ```
 
-**Amazon SES** — Create a standard SNS topic with `SignatureVersion` set to `2`, since FayMail rejects version 1. Save its ARN before adding the HTTPS subscription, which FayMail then confirms. Publish events to the topic from a configuration set, and make that set the default for your SES identity. The API needs outbound HTTPS access to SNS.
+**Amazon SES** — Create a standard SNS topic with `SignatureVersion` set to `2`, since FayMail rejects version 1. Save its ARN before adding the HTTPS subscription, which FayMail then confirms. Publish events to the topic from a configuration set, and give its name to FayMail as `"configuration_set":"NAME"` in `PUT admin/relay`. FayMail then names it on its own messages only. Without it, make the set the default for your SES identity. Give FayMail its own topic when other software sends from the same identity, because any permanent bounce or complaint on the topic blocks that address for the tenant. The API needs outbound HTTPS access to SNS.
 
 ```bash
 fay_request PUT admin/callbacks -d '{"provider":"ses","topic_arn":"arn:aws:sns:us-east-1:123456789012:faymail"}'

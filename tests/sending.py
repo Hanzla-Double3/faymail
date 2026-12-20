@@ -477,7 +477,8 @@ def exercise(worker, sns_paths):
     print("PASS Resend signatures, tenant-safe correlation, replay and suppression")
 
     # Switch tenant one to SES while tenant two has a submission in flight.
-    relay_settings = {"provider": "ses", "region": "us-west-2", "username": "AKIASYNTHETIC", "password": "ses/pass+1="}
+    relay_settings = {"provider": "ses", "region": "us-west-2", "username": "AKIASYNTHETIC", "password": "ses/pass+1=",
+                      "configuration_set": "faymail-events"}
     call(a, "PUT", "admin/relay", relay_settings)
     moved = submit(alice, "moved")
     waiting(alice, moved, "relay_not_deployed")
@@ -491,6 +492,8 @@ def exercise(worker, sns_paths):
     [copy] = received(moved)
     assert (copy["host"], copy["login"]) == (SES, ["AKIASYNTHETIC", "ses/pass+1="]), copy
     assert f"X-SES-MESSAGE-TAGS: faymail={moved}" in copy["raw"]
+    assert "X-SES-CONFIGURATION-SET: faymail-events\r\n" in copy["raw"]
+    assert "CONFIGURATION-SET" not in received(flight)[0]["raw"]
     settled(bob, submit(bob, "after-restart"), "accepted")
     wait_for(lambda: len(list(Path(".local/relay/sockets").glob("*.sock"))) == 2)
     assert "key-one" not in config.read_text()

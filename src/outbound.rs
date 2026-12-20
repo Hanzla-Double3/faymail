@@ -191,6 +191,7 @@ struct Job {
     suppressed: bool,
     provider: Option<String>,
     version: Option<Uuid>,
+    configuration_set: Option<String>,
 }
 
 /// Base64 in 76-character lines. The library would send text files as text and
@@ -247,6 +248,10 @@ fn mime(id: Uuid, job: &Job) -> Result<Vec<u8>> {
         Some("resend") => msg.header("Resend-Idempotency-Key", raw(id.to_string())),
         _ => msg.header("X-SES-MESSAGE-TAGS", raw(format!("faymail={id}"))),
     };
+    // Restricted to letters, digits, hyphens and underscores when it was saved.
+    if let Some(set) = &job.configuration_set {
+        msg = msg.header("X-SES-CONFIGURATION-SET", raw(set.clone()));
+    }
     if let Some(text) = &content.text {
         msg = msg.text_body(text.as_str());
     }
@@ -275,7 +280,7 @@ impl Worker {
             m.active AND d.verified_at IS NOT NULL AS allowed,
             EXISTS(SELECT 1 FROM suppressions x WHERE x.tenant_id=s.tenant_id
                 AND x.address IN (SELECT lower(r) FROM unnest(s.recipients) r)) AS suppressed,
-            r.provider,r.version
+            r.provider,r.version,r.configuration_set
             FROM sends s JOIN mailboxes m USING(tenant_id,mailbox_id) JOIN domains d USING(tenant_id,domain)
             LEFT JOIN relay_settings r USING(tenant_id)
             WHERE s.tenant_id=$1 AND s.send_id=$2 AND s.lease_id=$3",
@@ -515,6 +520,7 @@ mod tests {
             suppressed: false,
             provider: Some("resend".into()),
             version: None,
+            configuration_set: None,
         };
         let id = Uuid::new_v4();
         let raw = mime(id, &job).unwrap();
