@@ -103,6 +103,7 @@ def exercise():
         assert b"/app.js" in app
         info = api("GET", "info")[0]
         assert info["mode"] == "saas" and info["signups_open"] is False and info["trial_days"] == 14
+        assert info["public_url"] == PUBLIC
         api("POST", "signup", {"email": "new@user.test"}, 403)
         # Operator-created tenants keep managing their own limits.
         call(ops, "PUT", "admin/quota", {"quota_bytes": 3000000})

@@ -24,7 +24,7 @@
 </header>
 
 <main>
-  <section class="mx-auto grid max-w-6xl items-center gap-12 px-5 pt-10 pb-20 md:px-8 lg:grid-cols-[1.05fr_1fr] lg:pt-16">
+  <section class="mx-auto grid max-w-6xl grid-cols-1 items-center gap-12 px-5 pt-10 pb-20 md:px-8 lg:grid-cols-[1.05fr_1fr] lg:pt-16">
     <div>
       <p class="eyebrow">Mail API for developers</p>
       <h1 class="hero-title">Mailboxes your code can&nbsp;read.</h1>
@@ -53,7 +53,8 @@
         <span class="dot"></span><span class="dot"></span><span class="dot"></span>
         <figcaption class="ml-2 font-mono text-xs text-muted">Read new mail</figcaption>
       </div>
-<pre class="code-block"><span class="c-mute">$</span> curl -X POST https://<span data-host>mail.example.com</span>/v1/mail/sync \
+<pre class="code-block"><span class="c-mute">$</span> curl -X POST \
+    <span data-url>https://mail.example.com</span>/v1/mail/sync \
     -H <span class="c-str">"Authorization: Bearer $READ_KEY"</span> \
     -d <span class="c-str">'{"last_email_id":"41"}'</span>
 
@@ -62,7 +63,9 @@
     <span class="c-key">"id"</span>: <span class="c-str">"42"</span>,
     <span class="c-key">"from"</span>: <span class="c-str">"orders@shop.example"</span>,
     <span class="c-key">"subject"</span>: <span class="c-str">"Your receipt"</span>,
-    <span class="c-key">"attachments"</span>: [{ <span class="c-key">"filename"</span>: <span class="c-str">"receipt.pdf"</span> }]
+    <span class="c-key">"attachments"</span>: [
+      { <span class="c-key">"filename"</span>: <span class="c-str">"receipt.pdf"</span> }
+    ]
   }],
   <span class="c-key">"last_email_id"</span>: <span class="c-str">"42"</span>
 }</pre>

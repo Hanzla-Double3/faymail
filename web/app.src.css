@@ -140,7 +140,8 @@
   .section-title { @apply text-2xl font-semibold tracking-tight md:text-[1.75rem]; }
   .code-card { @apply overflow-hidden rounded-xl border border-line bg-raise shadow-[0_1px_2px_rgb(0_0_0/0.04),0_12px_32px_-12px_rgb(15_23_42/0.18)]; }
   .code-card .dot { @apply size-2.5 rounded-full bg-line; }
-  .code-block { @apply overflow-x-auto px-5 py-4 font-mono text-[12.5px] leading-[1.7] text-ink; }
+  /* Smaller on phones so lines fit. A longer product address wraps instead of hiding behind a sideways scroll. */
+  .code-block { @apply overflow-x-auto px-5 py-4 font-mono text-[12.5px] leading-[1.7] text-ink max-sm:px-4 max-sm:text-[11px] max-sm:whitespace-pre-wrap max-sm:wrap-anywhere; }
   .c-mute { @apply text-muted select-none; }
   .c-key { @apply text-accent; }
   .c-str { @apply text-good; }

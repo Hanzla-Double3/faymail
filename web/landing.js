@@ -26,7 +26,8 @@ function render(info) {
   for (const node of $$("[data-name]")) node.textContent = name;
   document.title = `${name} · Mailboxes your code can read`;
   $("[data-runs-on]").hidden = name === "FayMail";
-  $$("[data-host]").forEach((node) => { node.textContent = location.host; });
+  // The configured address, since a proxy or a local test may show another one.
+  $$("[data-url]").forEach((node) => { node.textContent = info.public_url || location.origin; });
   if (info.imap) {
     for (const node of $$("[data-imap-inline], [data-imap-feature]")) node.hidden = false;
     $("[data-api-feature]").hidden = true;
