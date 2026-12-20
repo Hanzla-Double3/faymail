@@ -61,6 +61,8 @@ fay_request POST admin/keys -d '{"mailbox_id":"MAILBOX_UUID","scope":"mail:send"
 fay_request POST admin/keys -d '{"mailbox_id":"MAILBOX_UUID","scope":"mail:read","push_register":true}'
 ```
 
+Add `"from_name":"Example Support"` to a send key to set the display name in From. It is fixed for that key, so issue another key for another name.
+
 Use the mailbox token as the bearer credential for `POST /v1/mailboxes/{mailbox_id}/access` with a body such as `{"scope":"mail:send"}`. This checks the grant and returns the bound address. Invalid, expired or revoked keys return 401, incorrect scopes 403 and inaccessible mailbox IDs 404. A disabled mailbox blocks its keys until reactivation.
 
 ### Other routes
@@ -177,6 +179,8 @@ Supply `text`, `html` or both, up to 1 MiB together. `Idempotency-Key` is requir
 |---|---|
 | `cc` | More recipients. `to` and `cc` can have 50 distinct addresses together, and `to` needs at least one. Everyone sees both lists |
 | `reply_to` | One address that receives replies instead of the mailbox |
+| `in_reply_to` | The `message_id` of the message you are answering, with or without angle brackets |
+| `references` | Up to 50 earlier Message-IDs of the thread, oldest first. `in_reply_to` is added if it is missing |
 | `attachments` | Up to 20 files, 10 MiB together. Each has a `name`, base64 `content` and an optional `content_type` |
 
 ```bash
@@ -187,6 +191,10 @@ jq -n --rawfile file <(base64 -w0 invoice.pdf) '{to: ["buyer@example.net"], cc: 
         -H "Authorization: Bearer $SEND_KEY" -H "Content-Type: application/json" \
         -H "Idempotency-Key: order-123-invoice" --data-binary @-
 ```
+
+To match replies to a message, store the `message_id` that `GET /v1/send/{id}` returns and compare it with `In-Reply-To` in the reply's raw message. Resend keeps the Message-ID that FayMail writes, so it is known once the message is submitted. Amazon SES replaces it. There `message_id` stays null until the first delivery event arrives, and [callbacks](#delivery-callbacks) must be set up.
+
+Each recipient in that response has a `delivery` state and, after a bounce, refusal or complaint, a `reason` such as `{"type":"permanent","detail":"smtp; 550 5.1.1 unknown user"}`. `detail` is the provider's wording.
 
 FayMail deletes its copy of the files once the outcome is final. Providers have their own size limits and refuse some file types, such as programs. Such a message ends as `failed`.
 
@@ -254,6 +262,12 @@ FayMail sends this body with `FayMail-Timestamp` and `FayMail-Signature` headers
 
 ```json
 {"event_id":"…","type":"mail.received","mailbox_id":"…","email_id":"42"}
+```
+
+Add `"send_events":true` to the settings to hear about sent mail too. FayMail then calls the same URL when a send becomes accepted, failed or unknown, and when the provider reports on delivery. Fetch `GET /v1/send/{id}` for the details. The option is off by default and stays as it is when you leave it out.
+
+```json
+{"event_id":"…","type":"send.status","mailbox_id":"…","send_id":"…"}
 ```
 
 Verify the exact bytes before parsing them. This Python example rejects events older than five minutes.

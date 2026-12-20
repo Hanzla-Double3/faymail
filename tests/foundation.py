@@ -97,6 +97,9 @@ def verify():
         send = {"mailbox_id": m, "scope": "mail:send"}
         call(b, "POST", "admin/keys", send, 404)
         call(a, "POST", "admin/keys", dict(send, push_register=True), 400)
+        call(a, "POST", "admin/keys", dict(read, from_name="Reader"), 400)
+        for bad in ["", " ", "a\r\nBcc: x@y.test", "a\u202eb", "x" * 101]:
+            call(a, "POST", "admin/keys", dict(send, from_name=bad), 400)
         r = call(a, "POST", "admin/keys", read)
         s = call(a, "POST", "admin/keys", send)
         assert r["token"] not in json.dumps(call(a, "GET", "admin"))

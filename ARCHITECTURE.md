@@ -1,6 +1,6 @@
 # FayMail architecture and delivery plan
 
-**Phases 1–6 complete locally · Live checks open**
+**Phases 1–7 complete locally · Live checks open**
 
 [Phase history and test evidence](PHASES.md) · [Setup and API examples](SETUP.md) · [Agent guide](agent.md)
 
@@ -148,9 +148,9 @@ The [setup guide](SETUP.md) lists the administration and key routes. Invalid key
 
 Each mailbox selects one mode. **Off** supports polling. **Push** fans out to up to 20 registered browsers using Web Push with VAPID. **Webhook** sends a signed HTTPS POST to one configured endpoint. Defer native APNs and FCM integrations beyond launch.
 
-**Payload.** An event is `{"event_id":"…","type":"mail.received","mailbox_id":"…","email_id":"42"}`. It never contains addresses, subjects or body content. It is only a wake-up signal. Clients fetch mail through the authenticated API, so a client that misses every event still catches up.
+**Payload.** An event is `{"event_id":"…","type":"mail.received","mailbox_id":"…","email_id":"42"}`. It never contains addresses, subjects or body content. A webhook can also opt in to `{"event_id":"…","type":"send.status","mailbox_id":"…","send_id":"…"}`. It is only a wake-up signal. Clients fetch mail through the authenticated API, so a client that misses every event still catches up.
 
-**Delivery.** A trigger on `mail_events` creates one job per destination in the transaction that makes the message ready. Workers hold two-minute leases, handle at most four jobs per tenant at once and recheck the destination before every attempt. Timeouts, connection failures, 408, 429 and 5xx responses are retried with backoff for up to 24 hours. Other refusals exhaust the job. A push service's 404 or 410 deletes the subscription. Changing or removing a destination cancels its pending jobs. Receivers deduplicate by `event_id` and return 2xx after accepting an event.
+**Delivery.** A trigger on `mail_events` creates one job per destination in the transaction that makes the message ready. Triggers on `sends` and `send_events` do the same for webhooks with `send_events` on. Workers hold two-minute leases, handle at most four jobs per tenant at once and recheck the destination before every attempt. Timeouts, connection failures, 408, 429 and 5xx responses are retried with backoff for up to 24 hours. Other refusals exhaust the job. A push service's 404 or 410 deletes the subscription. Changing or removing a destination cancels its pending jobs. Receivers deduplicate by `event_id` and return 2xx after accepting an event.
 
 **Signatures.** Each webhook has its own secret, encrypted at rest and shown once. `FayMail-Signature` is an HMAC-SHA256 over the timestamp, a dot and the exact body. The [setup guide](SETUP.md#7-notifications) shows how to verify it.
 
@@ -169,9 +169,11 @@ Content-Type: application/json
 {"to":["buyer@example.net"],"subject":"Receipt","text":"Thanks for your order."}
 ```
 
-**Submission.** The API returns `202 {"id":"…","status":"queued"}` after the job is committed. The From address is always the key's mailbox. The API checks recipients, header injection, content size, suppressions and the daily recipient limit in the transaction that creates the job. The request body is read before that transaction opens.
+**Submission.** The API returns `202 {"id":"…","status":"queued","message_id":null}` after the job is committed. The From address is always the key's mailbox. The API checks recipients, header injection, content size, suppressions and the daily recipient limit in the transaction that creates the job. The request body is read before that transaction opens.
 
-**Cc and Reply-To.** Cc recipients are stored after the To recipients and count towards the same limits, suppressions and delivery reports. A send key can set any Reply-To address. From never changes.
+**Cc and Reply-To.** Cc recipients are stored after the To recipients and count towards the same limits, suppressions and delivery reports. A send key can set any Reply-To address. The From address never changes. Its display name belongs to the send key and is copied into the job, so it is not part of the idempotency check.
+
+**Threads.** `in_reply_to` and `references` become the matching headers. FayMail accepts any printable Message-ID without spaces or angle brackets inside, because real mail often breaks the RFC 5322 grammar. `message_id` reports the header that recipients see. Resend keeps ours. SES writes its own as `<id@email.amazonses.com>` in us-east-1 and `<id@REGION.amazonses.com>` elsewhere, so FayMail builds it from the first event. AWS does not document those domains, so check them with a live account.
 
 **Attachments.** Files arrive as base64 in the request and wait in PostgreSQL, in their own column of the job. The job and its files are therefore committed, backed up and restored together. Status queries never read the files. A trigger deletes them with the message content once the outcome is final. An unknown job keeps them, so a manual retry sends the whole message. One tenant can have 250 MiB of files waiting and four large uploads open. The worker encodes every file as base64, so its bytes arrive unchanged.
 
@@ -196,7 +198,7 @@ A mailbox and idempotency key identify one job. Repeating the same request retur
 
 The worker commits `data_at` just before it transmits the message. If a worker dies before that point, the job returns to the queue. After it, the job becomes unknown. Maddy reports its own network failures as 450 or 554, so the worker recognizes those messages and does not treat them as provider rejections. A matching provider event resolves an unknown job. Otherwise a tenant admin checks the provider and chooses retry, accepted or failed. SMTP cannot guarantee exactly-once delivery.
 
-**Callbacks.** Resend webhooks require a valid HMAC signature less than five minutes old. SES events require an SNS version 2 signature, the tenant's exact topic ARN and a certificate from that region's SNS host. Events are stored once and can only match sends owned by the tenant in the URL. FayMail correlates them using its Message-ID for Resend and a message tag or original Message-ID for SES, because Maddy does not return provider IDs. Permanent bounces and complaints suppress the recipient for that tenant.
+**Callbacks.** Resend webhooks require a valid HMAC signature less than five minutes old. SES events require an SNS version 2 signature, the tenant's exact topic ARN and a certificate from that region's SNS host. Events are stored once and can only match sends owned by the tenant in the URL. FayMail correlates them using its Message-ID for Resend and a message tag or original Message-ID for SES, because Maddy does not return provider IDs. Permanent bounces and complaints suppress the recipient for that tenant. The reason is stored per recipient, shortened to 500 characters without control characters.
 
 Configure provider DKIM, SPF, DMARC and return-path DNS for each domain.
 

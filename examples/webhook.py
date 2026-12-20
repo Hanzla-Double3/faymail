@@ -31,7 +31,9 @@ class Receiver(BaseHTTPRequestHandler):
             # The same event can arrive more than once.
             if event["event_id"] not in seen:
                 seen.add(event["event_id"])
-                print(f"New mail {event['email_id']} in mailbox {event['mailbox_id']}", flush=True)
+                # send.status only arrives with "send_events": true in the mailbox's settings.
+                what = f"New mail {event['email_id']}" if event["type"] == "mail.received" else f"Update on send {event['send_id']}"
+                print(f"{what} in mailbox {event['mailbox_id']}", flush=True)
         self.send_response(204 if ok else 401)
         self.end_headers()
 

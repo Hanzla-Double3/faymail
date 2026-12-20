@@ -50,7 +50,8 @@ struct Job {
     kind: String,
     event_id: Uuid,
     mailbox_id: Uuid,
-    email_id: i64,
+    email_id: Option<i64>,
+    send_id: Option<Uuid>,
     attempts: i32,
     destination: Uuid,
     url: Option<String>,
@@ -72,13 +73,14 @@ impl Worker {
     async fn load(&self, tenant: Uuid, id: Uuid, lease: Uuid) -> Result<Job, sqlx::Error> {
         let mut tx = begin(&self.pool, tenant).await?;
         let job = sqlx::query_as(
-            "SELECT j.kind,j.event_id,j.mailbox_id,j.email_id,j.attempts,j.destination,
+            "SELECT j.kind,j.event_id,j.mailbox_id,j.email_id,j.send_id,j.attempts,j.destination,
             coalesce(w.url,s.endpoint) AS url,w.encrypted_secret,s.p256dh,s.auth
             FROM notification_jobs j
             LEFT JOIN mailboxes m ON m.tenant_id=j.tenant_id AND m.mailbox_id=j.mailbox_id
                 AND m.active AND m.notify_mode=j.kind
             LEFT JOIN webhook_endpoints w ON j.kind='webhook' AND w.tenant_id=m.tenant_id
                 AND w.mailbox_id=m.mailbox_id AND w.version=j.destination
+                AND (j.send_id IS NULL OR w.send_events)
             LEFT JOIN (push_subscriptions s JOIN api_keys k ON k.tenant_id=s.tenant_id AND k.key_id=s.key_id
                     AND k.revoked_at IS NULL AND (k.expires_at IS NULL OR k.expires_at>clock_timestamp()))
                 ON j.kind='push' AND s.tenant_id=m.tenant_id AND s.mailbox_id=m.mailbox_id
@@ -102,8 +104,12 @@ impl Worker {
         let Some(url) = self.guard.parse(url) else {
             return Ok(Exhausted("destination_not_allowed", None));
         };
-        let body = json!({"event_id":job.event_id,"type":"mail.received",
-            "mailbox_id":job.mailbox_id,"email_id":job.email_id.to_string()})
+        let body = match (job.send_id, job.email_id) {
+            (Some(send), _) => json!({"event_id":job.event_id,"type":"send.status",
+                "mailbox_id":job.mailbox_id,"send_id":send}),
+            (None, email) => json!({"event_id":job.event_id,"type":"mail.received",
+                "mailbox_id":job.mailbox_id,"email_id":email.map(|n| n.to_string())}),
+        }
         .to_string();
         let request = if let Some(sealed) = &job.encrypted_secret {
             let secret = secrets::open(&self.master, &context(tenant, job.mailbox_id), sealed)?;

@@ -177,11 +177,15 @@ pub(super) struct Key {
     #[serde(default)]
     push_register: bool,
     expires_in_seconds: Option<i32>,
+    from_name: Option<String>,
 }
 pub(super) async fn issue(Admin(mut g): Admin, Json(req): Json<Key>) -> Reply {
     if !matches!(req.scope.as_str(), "mail:read" | "mail:send")
         || req.expires_in_seconds.is_some_and(|n| n < 1)
         || (req.push_register && req.scope != "mail:read")
+        || req.from_name.as_deref().is_some_and(|name| {
+            req.scope != "mail:send" || name.chars().count() > 100 || !super::send::plain(name)
+        })
     {
         return Err(INVALID);
     }
@@ -190,7 +194,7 @@ pub(super) async fn issue(Admin(mut g): Admin, Json(req): Json<Key>) -> Reply {
         .bind(g.tenant)
         .fetch_one(&mut *g.tx)
         .await?;
-    let key = db::issue(
+    let mut key = db::issue(
         &mut g.tx,
         g.tenant,
         Some(req.mailbox_id),
@@ -199,6 +203,15 @@ pub(super) async fn issue(Admin(mut g): Admin, Json(req): Json<Key>) -> Reply {
         req.expires_in_seconds,
     )
     .await?;
+    if let Some(name) = req.from_name.as_deref().map(str::trim) {
+        sqlx::query("UPDATE api_keys SET from_name=$3 WHERE tenant_id=$1 AND key_id=$2::uuid")
+            .bind(g.tenant)
+            .bind(key["key_id"].as_str())
+            .bind(name)
+            .execute(&mut *g.tx)
+            .await?;
+        key["from_name"] = name.into();
+    }
     g.change("key.issued", key["key_id"].as_str().unwrap().into(), key)
         .await
 }
