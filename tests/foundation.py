@@ -43,7 +43,8 @@ def call(key, method, path, body=None, status=200):
 
 def owner_sql(query):
     [url] = [line.split("=", 1)[1] for line in Path(".env").read_text().splitlines() if line.startswith("MIGRATION_DATABASE_URL=")]
-    sp.run(["docker", "run", "--rm", "--network", "host", "postgres:16-alpine", "psql", "-q", "-v", "ON_ERROR_STOP=1", "-c", query, url], check=True)
+    return sp.run(["docker", "run", "--rm", "--network", "host", "postgres:16-alpine", "psql", "-qAt", "-v", "ON_ERROR_STOP=1", "-c", query, url],
+                  check=True, capture_output=True, text=True).stdout.strip()
 
 
 def newer_database():
@@ -147,6 +148,23 @@ def verify():
         cli("routes-db")
         assert Path(".local/routes/recipients").read_text() == "bob@two.test\n"
         print("PASS grant isolation, expiry, independent revocation and route export")
+
+        call(b, "POST", "admin/mailboxes", {"address": "codes@two.test", "receives": False, "quota_bytes": 10}, 400)
+        codes = call(b, "POST", "admin/mailboxes", {"address": "codes@two.test", "receives": False})["mailbox_id"]
+        listed = {x["address"]: x["receives"] for x in call(b, "GET", "admin")["mailboxes"]}
+        assert listed == {"bob@two.test": True, "codes@two.test": False}, listed
+        for scope in ("mail:read", "mail:imap"):
+            call(b, "POST", "admin/keys", {"mailbox_id": codes, "scope": scope}, 409)
+        call(b, "PUT", "admin/mailboxes/" + codes, {"active": True, "quota_bytes": 1000}, 409)
+        call(b, "PUT", "admin/mailboxes/" + codes, {"active": True})
+        sender = call(b, "POST", "admin/keys", {"mailbox_id": codes, "scope": "mail:send"})
+        call(sender["token"], "POST", f"mailboxes/{codes}/access", {"scope": "mail:send"})
+        cli("routes-db")
+        assert Path(".local/routes/recipients").read_text() == "bob@two.test\n"
+        assert Path(".local/routes/resend").read_text() == "bob@two.test\ncodes@two.test\n"
+        assert owner_sql("SELECT count(*) FROM fay_route('codes@two.test')") == "0"
+        assert owner_sql("SELECT count(*) FROM fay_route('bob@two.test')") == "1"
+        print("PASS send-only addresses send, take only send keys and receive nothing")
     finally:
         api.terminate()
         api.wait()

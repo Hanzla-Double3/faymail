@@ -56,6 +56,8 @@ function tenant(t, call, base, reload) {
       hint: `Leave empty for no limit. ${t.sent_this_month.toLocaleString()} sent this month (UTC).` }),
     field({ label: "Mailboxes", name: "mailboxes", type: "number", min: "0", step: "1", value: t.max_mailboxes == null ? "" : String(t.max_mailboxes), hint: "Leave empty for no limit." }),
     field({ label: "Domains", name: "domains", type: "number", min: "0", step: "1", value: t.max_domains == null ? "" : String(t.max_domains), hint: "Leave empty for no limit." }),
+    field({ label: "Send-only addresses", name: "send_only", type: "number", min: "0", step: "1", value: t.max_send_only == null ? "" : String(t.max_send_only),
+      hint: `Leave empty for no limit. ${t.send_only} in use.` }),
   ];
   const plan = field({ label: "Plan", name: "plan", value: t.plan ?? "",
     options: [...(t.plan ? [] : [["", "Self-managed (no plan)"]]), ["trial", "Trial"], ["free", "Free"], ["custom", "Custom"]],
@@ -67,13 +69,13 @@ function tenant(t, call, base, reload) {
       h("span", {}, `${t.mailboxes} ${t.mailboxes === 1 ? "mailbox" : "mailboxes"}, ${t.domains} ${t.domains === 1 ? "domain" : "domains"}`)),
     section("Plan and limits", t.plan ? null : "This tenant was created by an operator and manages its own storage and sending limits. Giving it a plan hands them to you.",
       form({ action: "Save", fields: [plan, trialEnd, ...limits],
-        save: async ({ plan: next, trial_ends_at, mb, daily, monthly, mailboxes, domains }) => {
+        save: async ({ plan: next, trial_ends_at, mb, daily, monthly, mailboxes, domains, send_only }) => {
           const changes = {};
           if (next && next !== t.plan) changes.plan = next;
           // A new trial or free plan brings its own allowance.
           if (!["trial", "free"].includes(changes.plan)) Object.assign(changes, {
             quota_bytes: Math.round(Number(mb) * MB), daily_recipients: Number(daily), monthly_recipients: count(monthly),
-            max_mailboxes: count(mailboxes), max_domains: count(domains) });
+            max_mailboxes: count(mailboxes), max_domains: count(domains), max_send_only: count(send_only) });
           if ((changes.plan ?? t.plan) === "trial" && !changes.plan && trial_ends_at) changes.trial_ends_at = new Date(trial_ends_at).toISOString();
           await save(changes, "Tenant saved");
         } })),
@@ -176,9 +178,12 @@ async function settings(key, _, { reload, info }) {
         ...allowance("trial", s)]),
       group("Free", "Where accounts go when their trial ends.", [
         toggle("free_enabled", "Offer a free allowance", "When off, accounts are suspended at the end of their trial.", s.free_enabled),
-        ...allowance("free", s)]))],
+        ...allowance("free", s)]),
+      h("div", { class: "md:col-span-2 md:max-w-sm" }, field({ label: "Send-only addresses per account", name: "send_only_addresses", type: "number", min: "0", step: "1",
+        required: true, value: String(s.send_only_addresses),
+        hint: "For codes and notifications. They do not count toward mailboxes. Applies to trial and free accounts and to accounts moved onto those plans." })))],
     save: async (v) => {
-      const body = { trial_days: Number(v.trial_days), free_enabled: v.free_enabled === "on" };
+      const body = { trial_days: Number(v.trial_days), free_enabled: v.free_enabled === "on", send_only_addresses: Number(v.send_only_addresses) };
       if (hosted) body.signups_open = v.signups_open === "on";
       for (const p of ["trial", "free"]) Object.assign(body, {
         [p + "_quota_bytes"]: Math.round(Number(v[p + "_mb"]) * MB), [p + "_daily_recipients"]: Number(v[p + "_daily_recipients"]),

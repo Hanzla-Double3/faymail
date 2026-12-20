@@ -67,7 +67,8 @@ async function overview(key, _, { reload }) {
       usage("Storage", d.tenant.used_bytes, d.tenant.quota_bytes, bytes),
       usage("Recipients today (UTC)", spent, d.tenant.daily_recipients),
       d.tenant.monthly_recipients != null && usage("Recipients this month (UTC)", monthSpent, d.tenant.monthly_recipients),
-      d.tenant.max_mailboxes != null && usage("Mailboxes", d.mailboxes.length, d.tenant.max_mailboxes),
+      d.tenant.max_mailboxes != null && usage("Mailboxes", d.mailboxes.filter((m) => m.receives).length, d.tenant.max_mailboxes),
+      d.tenant.max_send_only != null && usage("Send-only addresses", d.mailboxes.filter((m) => !m.receives).length, d.tenant.max_send_only),
       d.tenant.max_domains != null && usage("Domains", d.domains.length, d.tenant.max_domains)),
     !d.tenant.plan && h("details", { class: "max-w-md" }, h("summary", { class: "text-accent" }, "Change storage limit"),
       h("div", { class: "pt-4" }, form({ action: "Save limit",
@@ -113,18 +114,29 @@ async function mailboxes(key, [id], { reload, signIn }) {
   if (box) return mailbox(key, box, d, { base, call, change, signIn });
   const verified = d.domains.filter((x) => x.verified_at);
   const held = new Map(d.recovery.map((r) => [r.mailbox_id, r.messages]));
+  const storage = field({ label: "Storage limit in MB (optional)", name: "mb", type: "number", min: "0.01", step: "any", hint: "Leave empty to share the tenant limit." });
+  const kind = (value, title, text) => h("label", { class: "flex items-start gap-3" },
+    h("input", { type: "radio", name: "kind", value, checked: value === "full", class: "mt-1 shrink-0", onchange: () => { storage.hidden = value === "send"; } }),
+    h("span", {}, h("span", { class: "block font-medium" }, title), h("span", { class: "text-muted" }, text)));
+  const kindChoice = () => h("fieldset", { class: "space-y-3" }, h("legend", { class: "mb-1.5 font-medium" }, "Type"),
+    kind("full", "Mailbox", "Receives and sends mail. People and mail apps can use it."),
+    kind("send", "Send only", "For codes, reports and notifications from your apps. Mail sent to it is refused and it uses no storage."));
   return { node: page("Mailboxes",
     section("All mailboxes", null, table(["Address", "Status", "Storage", "Notifications"], d.mailboxes.map((m) => [
       h("a", { class: "font-medium", href: `${base}mailboxes/${m.mailbox_id}` }, m.address),
-      h("div", { class: "flex gap-1.5" }, m.active ? badge("Active", "good") : badge("Disabled"), held.has(m.mailbox_id) && badge(`${held.get(m.mailbox_id)} held`, "warn")),
-      bytes(m.used_bytes) + (m.quota_bytes ? " of " + bytes(m.quota_bytes) : ""), modes[m.notify_mode]]),
+      h("div", { class: "flex gap-1.5" }, m.active ? badge("Active", "good") : badge("Disabled"), !m.receives && badge("Send only"),
+        held.has(m.mailbox_id) && badge(`${held.get(m.mailbox_id)} held`, "warn")),
+      m.receives ? bytes(m.used_bytes) + (m.quota_bytes ? " of " + bytes(m.quota_bytes) : "") : "None",
+      m.receives ? modes[m.notify_mode] : "None"]),
     "No mailboxes yet.")),
     section("Create a mailbox", null, verified.length
       ? form({ action: "Create mailbox",
         fields: [field({ label: "Address", name: "address", required: true, placeholder: "hello@" + verified[0].domain, autocomplete: "off", spellcheck: "false",
           hint: "Verified domains: " + verified.map((x) => x.domain).join(", ") + ". New addresses start receiving mail when the server next updates its recipient list, usually within two minutes." }),
-        field({ label: "Storage limit in MB (optional)", name: "mb", type: "number", min: "0.01", step: "any", hint: "Leave empty to share the tenant limit." })],
-        save: ({ address, mb }) => change("Mailbox created", "POST", "/mailboxes", { address: address.trim(), quota_bytes: toBytes(mb) }) })
+        kindChoice(),
+        storage],
+        save: ({ address, mb, kind }) => change("Mailbox created", "POST", "/mailboxes", kind === "send"
+          ? { address: address.trim(), receives: false } : { address: address.trim(), quota_bytes: toBytes(mb) }) })
       : h("p", { class: "text-muted" }, "First ", h("a", { href: base + "domains" }, "add and verify a domain"), "."))) };
 }
 
@@ -150,6 +162,20 @@ function mailbox(key, box, d, { base, call, change, signIn }) {
       text: "Store this in your receiver now. It is not shown again. Any earlier secret has stopped working." }) : "");
   };
 
+  const keys = section("Keys", box.receives ? "Each key opens this mailbox only. Reading and sending use separate keys." : "Send keys for this address. It has no mail to read.",
+    keyTable(d.keys.filter((k) => k.mailbox_id === box.mailbox_id && live(k)), null, { change }), h("h3", { class: "pt-2" }, "Create a key"), issueForm([box], call, signIn));
+  const toggle = box.active
+    ? section("Disable this " + (box.receives ? "mailbox" : "address"), box.receives ? "Its keys stop working. New mail is held until you enable it again." : "Its keys stop working until you enable it again.",
+      button(box.receives ? "Disable mailbox" : "Disable address", async () => {
+        if (await confirm({ title: `Disable ${box.address}?`, text: "Its keys stop working at once and queued messages will not be sent. You can enable it again later.", action: "Disable", danger: true }))
+          await change("Disabled", ...settings(false, box.quota_bytes));
+      }, "btn-danger"))
+    : section("This " + (box.receives ? "mailbox" : "address") + " is disabled", box.receives ? "Its keys do not work, and new mail is held." : "Its keys do not work.",
+      button("Enable", () => change("Enabled", ...settings(true, box.quota_bytes)), "btn-primary"));
+  if (!box.receives) return { node: page(box.address, h("p", { class: "-mt-5 mb-7" }, h("a", { href: base + "mailboxes" }, "All mailboxes")),
+    h("p", { class: "notice mb-8 max-w-2xl" }, "Send only. Use it for sign-in codes, reports and notifications from your apps. Mail sent to this address is refused, so set a Reply-To if people should be able to answer."),
+    keys, toggle) };
+
   return { node: page(box.address, h("p", { class: "-mt-5 mb-7" }, h("a", { href: base + "mailboxes" }, "All mailboxes")),
     held && h("div", { class: "notice notice-warn mb-8 flex flex-wrap items-center gap-3" },
       h("p", { class: "flex-1" }, `${held.messages} held (${bytes(held.bytes)}). They arrived while the mailbox was disabled or over its limit.`),
@@ -167,21 +193,13 @@ function mailbox(key, box, d, { base, call, change, signIn }) {
           await saveNotify({ mode: "webhook", url: hook.url, rotate_secret: true });
       }),
       save: ({ mode, url }) => saveNotify(mode === "webhook" ? { mode, url: url.trim() } : { mode }) }), shown),
-    section("Keys", "Each key opens this mailbox only. Reading and sending use separate keys.",
-      keyTable(d.keys.filter((k) => k.mailbox_id === box.mailbox_id && live(k)), null, { change }), h("h3", { class: "pt-2" }, "Create a key"), issueForm([box], call, signIn)),
+    keys,
     d.access?.imap && imapSection(box, d, { call, change, settings }),
     section("Storage", null, form({ action: "Save limit",
       fields: [field({ label: "Storage limit in MB", name: "mb", type: "number", min: "0.01", step: "any", value: toMb(box.quota_bytes),
         hint: `Using ${bytes(box.used_bytes)}. Leave empty to share the tenant limit.` })],
       save: ({ mb }) => change("Storage limit saved", ...settings(box.active, toBytes(mb, box.quota_bytes))) })),
-    box.active
-      ? section("Disable this mailbox", "Its keys stop working. New mail is held until you enable it again.", button("Disable mailbox", async () => {
-        if (await confirm({ title: `Disable ${box.address}?`, text: "Its keys stop working at once and queued messages will not be sent. You can enable it again later.", action: "Disable mailbox", danger: true }))
-          await change("Mailbox disabled", ...settings(false, box.quota_bytes));
-      }, "btn-danger"))
-      : section("This mailbox is disabled", "Its keys do not work, and new mail is held.",
-        button("Enable mailbox", () => change("Mailbox enabled", ...settings(true, box.quota_bytes)), "btn-primary")),
-  ) };
+    toggle) };
 }
 
 /** Mail apps sign in with the address and a password made for mail apps only. */
@@ -236,10 +254,18 @@ function keyTable(keys, d, { change }) {
 
 function issueForm(boxes, call, signIn) {
   const shown = h("div", {});
+  const all = [["read", "Read mail"], ["push", "Read mail and register for push"], ["send", "Send mail"]];
+  const access = field({ label: "Access", name: "access", options: boxes[0].receives ? all : [["send", "Send mail"]] });
+  // A send-only address takes send keys only.
+  const pick = (id) => {
+    const box = boxes.find((m) => m.mailbox_id === id);
+    access.querySelector("select").replaceChildren(...(box.receives ? all : [["send", "Send mail"]]).map(([v, t]) => h("option", { value: v }, t)));
+  };
   const node = form({ action: "Create key",
     fields: [
-      boxes.length > 1 && field({ label: "Mailbox", name: "mailbox", options: boxes.map((m) => [m.mailbox_id, m.address]) }),
-      field({ label: "Access", name: "access", options: [["read", "Read mail"], ["push", "Read mail and register for push"], ["send", "Send mail"]] }),
+      boxes.length > 1 && field({ label: "Mailbox", name: "mailbox", options: boxes.map((m) => [m.mailbox_id, m.address + (m.receives ? "" : " (send only)")]),
+        onchange: (e) => pick(e.target.value) }),
+      access,
       field({ label: "Expires", name: "expires", options: [["", "Never"], ["86400", "In 1 day"], ["2592000", "In 30 days"], ["31536000", "In 1 year"]] }),
     ].filter(Boolean),
     save: async ({ mailbox = boxes[0].mailbox_id, access, expires }) => {

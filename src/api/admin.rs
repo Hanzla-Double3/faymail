@@ -59,7 +59,8 @@ async fn self_managed(g: &mut Grant) -> Result<(), Error> {
 /// Locks the tenant and checks a plan limit before adding a mailbox or domain.
 async fn within_plan(g: &mut Grant, what: &str) -> Result<(), Error> {
     let (used, limit): (i64, Option<i32>) = sqlx::query_as(match what {
-        "mailboxes" => "SELECT (SELECT count(*) FROM mailboxes m WHERE m.tenant_id=t.tenant_id),max_mailboxes FROM tenants t WHERE tenant_id=$1 FOR UPDATE",
+        "mailboxes" => "SELECT (SELECT count(*) FROM mailboxes m WHERE m.tenant_id=t.tenant_id AND m.receives),max_mailboxes FROM tenants t WHERE tenant_id=$1 FOR UPDATE",
+        "send_only" => "SELECT (SELECT count(*) FROM mailboxes m WHERE m.tenant_id=t.tenant_id AND NOT m.receives),max_send_only FROM tenants t WHERE tenant_id=$1 FOR UPDATE",
         _ => "SELECT (SELECT count(*) FROM domains d WHERE d.tenant_id=t.tenant_id),max_domains FROM tenants t WHERE tenant_id=$1 FOR UPDATE",
     })
     .bind(g.tenant)
@@ -162,22 +163,36 @@ pub(super) async fn verify(Admin(mut g): Admin, Path(name): Path<String>) -> Rep
 pub(super) struct Mailbox {
     address: String,
     quota_bytes: Option<i64>,
+    /// False makes a send-only address: no inbox, no storage, no mail apps.
+    #[serde(default = "yes")]
+    receives: bool,
+}
+fn yes() -> bool {
+    true
 }
 pub(super) async fn mailbox(Admin(mut g): Admin, Json(req): Json<Mailbox>) -> Reply {
     let address = req.address.to_ascii_lowercase();
-    if !crate::valid_address(&address) {
+    if !crate::valid_address(&address) || (!req.receives && req.quota_bytes.is_some()) {
         return Err(INVALID);
     }
     let domain = address.split_once('@').unwrap().1;
-    within_plan(&mut g, "mailboxes").await?;
-    let id:Uuid=sqlx::query_scalar("INSERT INTO mailboxes(tenant_id,address,domain,quota_bytes)
-        SELECT tenant_id,$2,domain,$4 FROM domains WHERE tenant_id=$1 AND domain=$3 AND verified_at IS NOT NULL RETURNING mailbox_id")
-        .bind(g.tenant).bind(&address).bind(domain).bind(req.quota_bytes).fetch_optional(&mut *g.tx).await?
+    within_plan(
+        &mut g,
+        if req.receives {
+            "mailboxes"
+        } else {
+            "send_only"
+        },
+    )
+    .await?;
+    let id:Uuid=sqlx::query_scalar("INSERT INTO mailboxes(tenant_id,address,domain,quota_bytes,receives)
+        SELECT tenant_id,$2,domain,$4,$5 FROM domains WHERE tenant_id=$1 AND domain=$3 AND verified_at IS NOT NULL RETURNING mailbox_id")
+        .bind(g.tenant).bind(&address).bind(domain).bind(req.quota_bytes).bind(req.receives).fetch_optional(&mut *g.tx).await?
         .ok_or(Error(StatusCode::CONFLICT,"domain_not_verified"))?;
     g.change(
         "mailbox.created",
         id.to_string(),
-        json!({"mailbox_id":id,"address":address}),
+        json!({"mailbox_id":id,"address":address,"receives":req.receives}),
     )
     .await
 }
@@ -199,9 +214,9 @@ pub(super) async fn update(
     if req.imap == Some(true) && app.site.imap.is_none() {
         return Err(IMAP_OFF);
     }
-    let imap: bool = sqlx::query_scalar(
+    let (imap, receives): (bool, bool) = sqlx::query_as(
         "UPDATE mailboxes SET active=$1,quota_bytes=$2,imap=coalesce($5,imap)
-        WHERE tenant_id=$3 AND mailbox_id=$4 RETURNING imap",
+        WHERE tenant_id=$3 AND mailbox_id=$4 RETURNING imap,receives",
     )
     .bind(req.active)
     .bind(req.quota_bytes)
@@ -210,6 +225,10 @@ pub(super) async fn update(
     .bind(req.imap)
     .fetch_one(&mut *g.tx)
     .await?;
+    // The transaction rolls back with the error.
+    if !receives && (imap || req.quota_bytes.is_some()) {
+        return Err(SEND_ONLY);
+    }
     g.change(
         "mailbox.updated",
         id.to_string(),
@@ -219,6 +238,7 @@ pub(super) async fn update(
 }
 
 const IMAP_OFF: Error = Error(StatusCode::CONFLICT, "imap_not_enabled");
+const SEND_ONLY: Error = Error(StatusCode::CONFLICT, "send_only_mailbox");
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -250,11 +270,16 @@ pub(super) async fn issue(
     {
         return Err(INVALID);
     }
-    sqlx::query("SELECT 1 FROM mailboxes WHERE mailbox_id=$1 AND tenant_id=$2 AND active")
-        .bind(req.mailbox_id)
-        .bind(g.tenant)
-        .fetch_one(&mut *g.tx)
-        .await?;
+    let receives: bool = sqlx::query_scalar(
+        "SELECT receives FROM mailboxes WHERE mailbox_id=$1 AND tenant_id=$2 AND active",
+    )
+    .bind(req.mailbox_id)
+    .bind(g.tenant)
+    .fetch_one(&mut *g.tx)
+    .await?;
+    if !receives && req.scope != "mail:send" {
+        return Err(SEND_ONLY);
+    }
     let mut key = db::issue(
         &mut g.tx,
         g.tenant,

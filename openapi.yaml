@@ -327,7 +327,8 @@ paths:
               required: [address]
               properties:
                 address: {type: string, format: email}
-                quota_bytes: {type: [integer, "null"], minimum: 1}
+                quota_bytes: {type: [integer, "null"], minimum: 1, description: "Not allowed for a send-only address."}
+                receives: {type: boolean, default: true, description: "false creates a send-only address for codes, reports and notifications. It has no inbox and no storage, mail sent to it is refused, and it accepts only mail:send keys."}
       responses: *read
   /v1/admin/mailboxes/{id}:
     parameters: *uuid
@@ -345,7 +346,7 @@ paths:
               properties:
                 active: {type: boolean}
                 quota_bytes: {type: [integer, "null"], minimum: 1, description: Null removes the mailbox limit.}
-                imap: {type: boolean, description: "Allow IMAP for this mailbox. Omitted keeps the current value. 409 imap_not_enabled when the server offers no IMAP."}
+                imap: {type: boolean, description: "Allow IMAP for this mailbox. Omitted keeps the current value. 409 imap_not_enabled when the server offers no IMAP; 409 send_only_mailbox, also for a storage limit, on a send-only address."}
       responses: *read
   /v1/admin/mailboxes/{id}/recover:
     parameters: *uuid
@@ -407,7 +408,7 @@ paths:
               required: [mailbox_id, scope]
               properties:
                 mailbox_id: {type: string, format: uuid}
-                scope: {enum: ["mail:read", "mail:send", "mail:imap"], description: "mail:imap is a mail-app password for this mailbox, for IMAP and, with can_send, SMTP submission. It opens no HTTP route or browser session. 409 imap_not_enabled when the server offers no IMAP."}
+                scope: {enum: ["mail:read", "mail:send", "mail:imap"], description: "mail:imap is a mail-app password for this mailbox, for IMAP and, with can_send, SMTP submission. It opens no HTTP route or browser session. 409 imap_not_enabled when the server offers no IMAP. A send-only address takes only mail:send (409 send_only_mailbox)."}
                 push_register: {type: boolean, default: false, description: Only for mail:read.}
                 can_send: {type: boolean, default: true, description: "Only for mail:imap. Lets mail apps send with this password over SMTP submission. Passwords made before FayMail offered this cannot send."}
                 expires_in_seconds: {type: [integer, "null"], minimum: 1}
@@ -624,6 +625,7 @@ paths:
                 free_domains: {type: integer, minimum: 0}
                 trial_monthly_recipients: {type: [integer, "null"], minimum: 0, description: Null means no monthly limit.}
                 free_monthly_recipients: {type: [integer, "null"], minimum: 0, description: Null means no monthly limit.}
+                send_only_addresses: {type: integer, minimum: 0, description: "Cap on send-only addresses for trial and free accounts. They do not count toward mailboxes."}
                 plans:
                   type: array
                   maxItems: 4
@@ -682,6 +684,7 @@ paths:
                 quota_bytes: {type: integer, minimum: 1}
                 daily_recipients: {type: integer, minimum: 0}
                 monthly_recipients: {type: [integer, "null"], minimum: 0, description: "Recipients per calendar month, UTC. Null removes the limit."}
+                max_send_only: {type: [integer, "null"], minimum: 0, description: "Send-only addresses. Null removes the limit."}
                 max_mailboxes: {type: [integer, "null"], minimum: 0, description: Null removes the limit.}
                 max_domains: {type: [integer, "null"], minimum: 0, description: Null removes the limit.}
                 suspended: {type: boolean}

@@ -12,13 +12,14 @@
 ## What you get
 
 - **Receive** — Sync new mail with a cursor that never skips a message. Read text and sanitized HTML, or download the original and its attachments.
+- **Send-only addresses** — Addresses such as codes@ or reports@ for sign-in codes, reports and notifications. They send like any mailbox but have no inbox, use no storage, and mail sent to them is refused.
 - **Send** — Queue a message with CC, Reply-To and up to 10 MB of attachments, using an idempotency key. FayMail retries safe failures, and never resends a message whose outcome is unknown.
 - **Delivery status** — Signed Resend and SES events update each recipient. Bounces and complaints block further mail to that address.
 - **Notifications** — Signed webhooks or browser push announce new mail without revealing its content.
 - **Tenant isolation** — PostgreSQL row-level security, separate read and send keys, storage limits and daily sending limits.
 - **Storage** — Raw mail stays on local disk or in a private S3-compatible bucket.
 - **Mail apps, if you want them** — Turn on IMAP and SMTP submission next to the API, and connect Outlook, Apple Mail, Thunderbird or a phone to chosen mailboxes with their own mail-app passwords. Mail sent from an app follows the same limits, suppressions and delivery tracking as the API.
-- **Hosted mode** — Set `FAY_MODE=saas` for a product page, sign-up by email, trials, a free allowance and an operator console.
+- **Hosted mode** — Set `FAY_MODE=saas` for a product page with your own plan cards and footer links, sign-up by email, trials, a free allowance, monthly sending limits and an operator console.
 - **Operations** — One script installs, upgrades, backs up and restores a server.
 
 IMAP has only the inbox: no folders and no saving sent copies yet. There is no spam filter, virus scanner or billing. Outgoing mail cannot have custom headers. BCC is available from mail apps only.
