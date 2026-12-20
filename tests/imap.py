@@ -211,7 +211,11 @@ def exercise():
         assert "AUTHENTICATIONFAILED" in refused(user, password)
     assert session_status(key) == 403
     call(key, "POST", "mail/sync", {"last_email_id": "0"}, 403)
+    failures = [l for l in Path("imap.log").read_text().splitlines() if l.startswith("Failed sign-in:")]
+    assert failures[-1] == "Failed sign-in: service=imap ip=127.0.0.1 failures=5", failures
+    assert ALICE not in Path("imap.log").read_text()
     print("PASS IMAP keys are separate, bound to one mailbox and need the switch")
+    print("PASS failed sign-ins are logged with the client address and no login name")
 
     a = client(ALICE.upper(), key)
     assert b"IDLE" in a.capability()[1][0]
@@ -323,7 +327,8 @@ def checks():
                    FAY_IMAP_TLS_CERT="cert.pem", FAY_IMAP_TLS_KEY="key.pem", FAY_IMAP_HOST="localhost",
                    FAY_SMTP_ADDR="127.0.0.1:" + os.environ["SMTP_TLS_PORT"],
                    FAY_SUBMISSION_ADDR="127.0.0.1:" + os.environ["SMTP_STARTTLS_PORT"])
-    procs = [sp.Popen([BIN, "receive"]), sp.Popen([BIN, "api"]), sp.Popen([BIN, "imap"]),
+    log = open("imap.log", "w")
+    procs = [sp.Popen([BIN, "receive"]), sp.Popen([BIN, "api"]), sp.Popen([BIN, "imap"], stderr=log),
              sp.Popen([BIN, "imap"], env=tls_env)]
     try:
         wait_for(lambda: Path(".local/sockets/inbox.sock").exists())

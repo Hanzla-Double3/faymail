@@ -200,6 +200,7 @@ Keys or suppressions changed after the backup return to their old state. **Revok
 - Each client address gets 600 HTTP requests per minute, set by `FAY_RATE_LIMIT`. An IPv6 /64 counts as one client. Add no other proxy or CDN in front of Caddy, since all its visitors would share one limit.
 - Maddy limits connections and messages, accepts only active mailboxes and never relays. It refuses senders whose domain cannot receive mail, and mail that a domain's DMARC policy says to reject.
 - Suspicious mail that is not refused is delivered normally. FayMail has no spam filter, virus scanner or junk folder. The `Authentication-Results` header in the raw message holds the SPF, DKIM and DMARC results.
+- The mail-app service blocks an address for 15 minutes after ten failed sign-ins. It logs each failure as `Failed sign-in: service=imap ip=203.0.113.7 failures=3` (or `service=smtp`), without the login name, so a tool such as fail2ban can ban for longer with a filter like `^Failed sign-in: service=\S+ ip=<HOST> `. Read the log with `docker logs` on the `imap` container.
 - Tenants have storage limits, a daily recipient limit and a limit on attachments waiting to be sent. Waiting attachments use database space, up to 250 MiB per tenant.
 
 Anyone who can use Docker on this server, or read `.env`, controls all mail on it.

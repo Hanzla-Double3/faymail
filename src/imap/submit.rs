@@ -210,7 +210,7 @@ impl State {
             }
             Err(LoginError::Refused(why)) => Ok(format!("535 5.7.8 {why}")),
             Err(LoginError::Invalid) => {
-                self.shared.failed(self.ip);
+                self.shared.failed(self.ip, "smtp");
                 tokio::time::sleep(Duration::from_secs(1)).await;
                 Ok("535 5.7.8 Wrong address or password".into())
             }

@@ -436,7 +436,7 @@ where
                 ok(&format!("[CAPABILITY {CAPS}] Logged in"))
             }
             Err(reason) => {
-                self.shared.failed(self.ip);
+                self.shared.failed(self.ip, "imap");
                 tokio::time::sleep(Duration::from_secs(1)).await;
                 no(reason)
             }
@@ -489,7 +489,7 @@ where
                 self.login(user, password).await
             }
             _ => {
-                self.shared.failed(self.ip);
+                self.shared.failed(self.ip, "imap");
                 no("[AUTHENTICATIONFAILED] Invalid credentials")
             }
         }
