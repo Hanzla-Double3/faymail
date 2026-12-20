@@ -1,5 +1,6 @@
-# Pushing a tag such as v0.1.0 tests that commit, publishes its image and
-# creates the GitHub release. See agent.md for the steps before tagging.
+# Pushing a tag such as v0.1.0 checks that CI passed for that commit on main,
+# publishes its image and creates the GitHub release. See agent.md for the
+# steps before tagging.
 name: Release
 on:
   push: {tags: ["v*"]}
@@ -17,12 +18,30 @@ jobs:
           test "$GITHUB_REF_NAME" = "v$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
           git merge-base --is-ancestor "$GITHUB_SHA" origin/main
 
-  test:
+  # Main runs the full CI on every merge. The release reuses that result for
+  # the same commit, waiting for it if it is still running.
+  tested:
     needs: version
-    uses: ./.github/workflows/ci.yml
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions: {actions: read}
+    env: {GH_TOKEN: "${{ github.token }}"}
+    steps:
+      - name: CI passed on main for this commit
+        run: |
+          while :; do
+            result=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$GITHUB_SHA&branch=main&event=push" \
+              --jq '[.workflow_runs[] | select(.status == "completed")] | sort_by(.run_attempt) | last | .conclusion // ""')
+            pending=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$GITHUB_SHA&branch=main&event=push" \
+              --jq '[.workflow_runs[] | select(.status != "completed")] | length')
+            if [ "$result" = success ]; then exit 0; fi
+            if [ "$pending" = 0 ] && [ -n "$result" ]; then echo "CI on main ended with $result"; exit 1; fi
+            if [ "$pending" = 0 ] && [ -z "$result" ]; then echo "No CI run on main for $GITHUB_SHA"; exit 1; fi
+            sleep 30
+          done
 
   image:
-    needs: test
+    needs: tested
     strategy:
       matrix:
         include:
@@ -35,16 +54,27 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: {persist-credentials: false}
-      - name: Build and push
+      - name: Name the image and sign in
         run: |
-          image=ghcr.io/${GITHUB_REPOSITORY,,}:${GITHUB_REF_NAME#v}-$ARCH
-          docker build -t "$image" \
-            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
-            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
-            --label "org.opencontainers.image.version=${GITHUB_REF_NAME#v}" \
-            --label "org.opencontainers.image.licenses=MIT" .
+          echo "VERSION=${GITHUB_REF_NAME#v}" >>"$GITHUB_ENV"
+          echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY,,}:${GITHUB_REF_NAME#v}-$ARCH" >>"$GITHUB_ENV"
           echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-          docker push "$image"
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      # Layers cached by CI and earlier releases. FayMail itself is always rebuilt.
+      - name: Build and push
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          push: true
+          provenance: false
+          tags: ${{ env.IMAGE }}
+          cache-from: type=gha,scope=image-${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=image-${{ matrix.arch }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ env.VERSION }}
+            org.opencontainers.image.licenses=MIT
 
   publish:
     needs: image
