@@ -1,6 +1,6 @@
 # FayMail architecture and delivery plan
 
-**Phases 1–8 complete locally · Live checks open**
+**Phases 1–9 complete locally · Live checks open**
 
 [Phase history and test evidence](PHASES.md) · [Setup and API examples](SETUP.md) · [Agent guide](agent.md)
 
@@ -26,6 +26,7 @@ Client → loopback HTTP → faymail api → scoped mailbox queries and download
 
 Browser → loopback HTTP → faymail api → dashboard pages and cookie sessions
 Mail client → TLS on 993 → faymail imap → the same mailbox rows and stored messages
+Mail client → TLS on 465 or STARTTLS on 587 → faymail imap → the same send jobs as the API
 PostgreSQL notification jobs → faymail notify-worker → webhook endpoints and browser push services
 ```
 
@@ -73,6 +74,8 @@ The pages come from the same binary. Their Content Security Policy allows only s
 **IMAP.** `FAY_ACCESS=api,imap` starts the IMAP service. The API stays on in every mode, because the dashboard, sending and administration use it. IMAP is off for each mailbox until an admin turns it on, and it needs its own `mail:imap` key. A read key never works as an IMAP password and an IMAP key never works over HTTP. Turning IMAP off for a mailbox ends its open connections within a minute.
 
 The IMAP server is part of FayMail rather than Maddy, so it reads the same rows under the same row-level security and the same storage. UIDs are the API's message IDs, so they only increase. There is one INBOX. Flags are stored per message and shared by every session of that mailbox. A database notification wakes IDLE sessions. EXPUNGE locks the tenant, marks the message as being removed and returns its bytes to both quotas in one transaction, then deletes the stored object. A redelivery of the same message within 48 hours is still recognized as a retry. Ten failed logins from one address in 15 minutes block that address for the rest of the window. Outside loopback the server only accepts TLS.
+
+**Sending from mail apps.** The same service accepts SMTP submission on 465 and 587. AUTH is offered only after TLS, except on loopback. A mail-app password sends only if it was made with `can_send`. The From header must be the mailbox address. Every To and Cc address must be in the envelope, and the rest of the envelope becomes Bcc, which never appears in the sent headers. The message is parsed into the same content the API stores and goes through the same `enqueue`, so daily limits, suppressions and delivery tracking apply. The app's Message-ID is the idempotency key. A trigger queues a notice in the same transaction that records a failure or bounce of such a send, and the service then stores a "Not delivered" message in the sender's inbox.
 
 **Hosted mode.** `FAY_MODE=saas` serves a product page at `/` and the dashboard at `/app`. A visitor asks for a sign-up link by email. The link creates a tenant on a 14-day trial with an admin key. Owners sign in later with an emailed link, which issues a 12-hour admin key. Links last an hour and work once. Each address gets three links an hour and each client address ten requests. The answer never shows whether an address has an account. System emails go through an ordinary FayMail send key named by `FAY_SYSTEM_SEND_KEY`.
 
@@ -257,6 +260,7 @@ The receiver holds over-quota copies and deliveries to disabled addresses separa
 | 6 · Complete locally · Open-source release | Deployment guide, CI, backups, abuse controls and license | Fresh installations pass both database paths. Restore drill and tenant isolation tests pass |
 | 7 · Complete locally · Richer sending | Cc, Reply-To and attachments in the API and dashboard | Files arrive byte for byte, replays are detected, files are removed with the content and an admin's retry is complete |
 | 8 · Complete locally · IMAP and hosted mode | IMAP alongside the API, a product page, sign-up and sign-in by email, plans, trials and an operator console | Keys stay separate, flags and expunges are shared, quotas return, suspended tenants stop and expired trials move on. Real mail clients are still to be tested |
+| 9 · Complete locally · Sending from mail apps | SMTP submission on 465 and 587 with the mail-app password, Bcc, inline images and failure notices | Read-only passwords and other senders are refused, resends are queued once, Bcc stays hidden and failures come back to the inbox. Real mail clients are still to be tested |
 
 ## 9. Owner decisions
 

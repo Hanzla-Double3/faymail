@@ -407,8 +407,9 @@ paths:
               required: [mailbox_id, scope]
               properties:
                 mailbox_id: {type: string, format: uuid}
-                scope: {enum: ["mail:read", "mail:send", "mail:imap"], description: "mail:imap is an IMAP password for this mailbox. It opens no HTTP route or browser session. 409 imap_not_enabled when the server offers no IMAP."}
+                scope: {enum: ["mail:read", "mail:send", "mail:imap"], description: "mail:imap is a mail-app password for this mailbox, for IMAP and, with can_send, SMTP submission. It opens no HTTP route or browser session. 409 imap_not_enabled when the server offers no IMAP."}
                 push_register: {type: boolean, default: false, description: Only for mail:read.}
+                can_send: {type: boolean, default: true, description: "Only for mail:imap. Lets mail apps send with this password over SMTP submission. Passwords made before FayMail offered this cannot send."}
                 expires_in_seconds: {type: [integer, "null"], minimum: 1}
                 from_name: {type: [string, "null"], minLength: 1, maxLength: 100, description: Only for mail:send. The display name in From for everything this key sends.}
       responses: *read
@@ -767,7 +768,7 @@ components:
             type: object
             properties:
               address: {type: string}
-              type: {enum: [to, cc]}
+              type: {enum: [to, cc, bcc]}
               delivery: {enum: [sent, delivered, delayed, bounced, complained, failed, null]}
               updated_at: {type: [string, "null"], format: date-time}
               reason:

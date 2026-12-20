@@ -2,8 +2,10 @@
 //! messages as the API: the cursor ID is the UID, and the stored bytes are
 //! served unchanged. A login is the mailbox address and a `mail:imap` key.
 mod mime;
+mod notices;
 mod proto;
 mod session;
+mod submit;
 
 use anyhow::{Context, Result, bail, ensure};
 use std::{
@@ -62,6 +64,51 @@ pub fn public() -> Result<Option<(String, u16, bool)>> {
         None => set("FAY_IMAP_TLS_CERT").is_some(),
     };
     Ok(Some((host, port, tls)))
+}
+
+/// Where mail apps submit mail: port 465 with TLS from the start, then 587
+/// with STARTTLS. `off` turns either one off.
+fn submission_addresses() -> Result<[(Option<SocketAddr>, submit::Mode); 2]> {
+    let read = |name: &str, default: &str| -> Result<Option<SocketAddr>> {
+        let value = env::var(name).ok().filter(|v| !v.is_empty());
+        match value.as_deref().unwrap_or(default) {
+            "off" => Ok(None),
+            v => Ok(Some(
+                v.parse()
+                    .with_context(|| format!("{name} is not an address"))?,
+            )),
+        }
+    };
+    Ok([
+        (
+            read("FAY_SMTP_ADDR", "127.0.0.1:1465")?,
+            submit::Mode::Implicit,
+        ),
+        (
+            read("FAY_SUBMISSION_ADDR", "127.0.0.1:1587")?,
+            submit::Mode::StartTls,
+        ),
+    ])
+}
+
+/// Public ports for sending from mail apps: TLS from the start, then STARTTLS.
+pub fn submission_ports() -> Result<(Option<u16>, Option<u16>)> {
+    let public = |name: &str, listen: Option<SocketAddr>| -> Result<Option<u16>> {
+        let Some(listen) = listen else {
+            return Ok(None);
+        };
+        match env::var(name).ok().filter(|v| !v.is_empty()) {
+            Some(p) => Ok(Some(
+                p.parse().with_context(|| format!("{name} is not a port"))?,
+            )),
+            None => Ok(Some(listen.port())),
+        }
+    };
+    let [(tls, _), (starttls, _)] = submission_addresses()?;
+    Ok((
+        public("FAY_SMTP_PUBLIC_PORT", tls)?,
+        public("FAY_SUBMISSION_PUBLIC_PORT", starttls)?,
+    ))
 }
 
 fn listen_address() -> Result<SocketAddr> {
@@ -251,6 +298,15 @@ pub async fn run() -> Result<()> {
         acceptor.is_some() || address.ip().is_loopback(),
         "IMAP outside loopback requires FAY_IMAP_TLS_CERT and FAY_IMAP_TLS_KEY"
     );
+    let submission = submission_addresses()?;
+    for (address, _) in &submission {
+        if let Some(address) = address {
+            ensure!(
+                acceptor.is_some() || address.ip().is_loopback(),
+                "Sending from mail apps outside loopback requires FAY_IMAP_TLS_CERT and FAY_IMAP_TLS_KEY"
+            );
+        }
+    }
     let max_connections = env::var("FAY_IMAP_MAX_CONNECTIONS")
         .unwrap_or_else(|_| "1000".into())
         .parse()?;
@@ -264,6 +320,37 @@ pub async fn run() -> Result<()> {
         max_connections,
     });
     tokio::spawn(listen(pool, changes));
+    let host: Arc<str> = env::var("FAY_IMAP_HOST")
+        .ok()
+        .or_else(|| env::var("FAY_HOSTNAME").ok())
+        .filter(|h| !h.is_empty() && h.bytes().all(|b| b.is_ascii_graphic()))
+        .unwrap_or_else(|| "localhost".into())
+        .into();
+    if submission.iter().any(|(a, _)| a.is_some()) {
+        tokio::spawn(notices::run(shared.clone(), host.clone()));
+    }
+    for (address, mode) in submission {
+        let Some(address) = address else { continue };
+        let listener = TcpListener::bind(address)
+            .await
+            .with_context(|| format!("cannot listen on {address}"))?;
+        println!(
+            "FayMail mail-app sending on {}{}",
+            listener.local_addr()?,
+            match (mode, acceptor.is_some()) {
+                (_, false) => " without TLS",
+                (submit::Mode::Implicit, true) => " with TLS",
+                (submit::Mode::StartTls, true) => " with STARTTLS",
+            }
+        );
+        tokio::spawn(submit::listen(
+            listener,
+            shared.clone(),
+            host.clone(),
+            acceptor.clone(),
+            mode,
+        ));
+    }
     let listener = TcpListener::bind(address).await?;
     println!(
         "FayMail IMAP listening on {}{}",

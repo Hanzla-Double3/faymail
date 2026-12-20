@@ -17,11 +17,11 @@
 - **Notifications** — Signed webhooks or browser push announce new mail without revealing its content.
 - **Tenant isolation** — PostgreSQL row-level security, separate read and send keys, storage limits and daily sending limits.
 - **Storage** — Raw mail stays on local disk or in a private S3-compatible bucket.
-- **IMAP, if you want it** — Turn on IMAP next to the API and connect Thunderbird or Apple Mail to chosen mailboxes with their own IMAP keys.
+- **Mail apps, if you want them** — Turn on IMAP and SMTP submission next to the API, and connect Outlook, Apple Mail, Thunderbird or a phone to chosen mailboxes with their own mail-app passwords. Mail sent from an app follows the same limits, suppressions and delivery tracking as the API.
 - **Hosted mode** — Set `FAY_MODE=saas` for a product page, sign-up by email, trials, a free allowance and an operator console.
 - **Operations** — One script installs, upgrades, backs up and restores a server.
 
-IMAP has only the inbox: no folders and no saving sent copies. There is no spam filter, virus scanner or billing. Outgoing mail cannot have BCC or custom headers.
+IMAP has only the inbox: no folders and no saving sent copies yet. There is no spam filter, virus scanner or billing. Outgoing mail cannot have custom headers. BCC is available from mail apps only.
 
 ## Dashboard
 

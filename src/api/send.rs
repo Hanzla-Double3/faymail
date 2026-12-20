@@ -15,12 +15,12 @@ use std::{
 };
 
 const MAX_CONTENT: usize = 1024 * 1024;
-const MAX_RECIPIENTS: usize = 50;
-const MAX_FILES: usize = 20;
-const MAX_REFERENCES: usize = 50;
+pub(super) const MAX_RECIPIENTS: usize = 50;
+pub(super) const MAX_FILES: usize = 20;
+pub(super) const MAX_REFERENCES: usize = 50;
 /// All files together. Base64 makes this about 13.7 MiB, which stays below the
 /// 14 MiB that FayMail itself accepts for incoming mail.
-const MAX_ATTACHED: usize = 10 * 1024 * 1024;
+pub(super) const MAX_ATTACHED: usize = 10 * 1024 * 1024;
 /// A body without files fits in this, even with every character escaped.
 const SMALL_REQUEST: usize = 3 * 1024 * 1024;
 const MAX_REQUEST: usize = SMALL_REQUEST + 14 * 1024 * 1024;
@@ -31,38 +31,50 @@ const MAX_WAITING: i64 = 250 * 1024 * 1024;
 const TOO_LARGE: Error = Error(StatusCode::PAYLOAD_TOO_LARGE, "content_too_large");
 const SUPPRESSED: Error = Error(StatusCode::UNPROCESSABLE_ENTITY, "recipient_suppressed");
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Default)]
 #[serde(deny_unknown_fields)]
-struct Message<'a> {
+pub(super) struct Message<'a> {
     #[serde(deserialize_with = "bounded::<_, _, MAX_RECIPIENTS>")]
-    to: Vec<String>,
+    pub to: Vec<String>,
     #[serde(default, deserialize_with = "bounded::<_, _, MAX_RECIPIENTS>")]
-    cc: Vec<String>,
-    reply_to: Option<String>,
-    in_reply_to: Option<String>,
+    pub cc: Vec<String>,
+    pub reply_to: Option<String>,
+    pub in_reply_to: Option<String>,
     #[serde(default, deserialize_with = "bounded::<_, _, MAX_REFERENCES>")]
-    references: Vec<String>,
-    subject: String,
-    text: Option<String>,
-    html: Option<String>,
+    pub references: Vec<String>,
+    pub subject: String,
+    pub text: Option<String>,
+    pub html: Option<String>,
     #[serde(borrow, default, deserialize_with = "bounded::<_, _, MAX_FILES>")]
-    attachments: Vec<File<'a>>,
+    pub attachments: Vec<File<'a>>,
+    /// From mail apps only. The API has no blind copies.
+    #[serde(skip)]
+    pub bcc: Vec<String>,
+    /// From mail apps only: the sender's display name and Message-ID.
+    #[serde(skip)]
+    pub from_name: Option<String>,
+    #[serde(skip)]
+    pub message_id: Option<String>,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct File<'a> {
-    name: String,
-    content_type: Option<String>,
+pub(super) struct File<'a> {
+    pub name: String,
+    pub content_type: Option<String>,
     /// Base64. Borrowed from the request, since it can be large.
     #[serde(borrow)]
-    content: Cow<'a, str>,
+    pub content: Cow<'a, str>,
+    /// From mail apps only: an image the HTML shows inline.
+    #[serde(skip)]
+    pub content_id: Option<String>,
 }
 
-struct Validated {
-    recipients: Vec<String>,
-    cc: usize,
-    content: Content,
+pub(super) struct Validated {
+    pub recipients: Vec<String>,
+    pub cc: usize,
+    pub bcc: Vec<String>,
+    pub content: Content,
     files: Vec<Vec<u8>>,
 }
 
@@ -129,7 +141,7 @@ pub(super) fn plain(text: &str) -> bool {
 }
 
 /// A plain display name without a path.
-fn file_name(name: &str) -> bool {
+pub(super) fn file_name(name: &str) -> bool {
     plain(name) && name.len() <= 255 && !name.contains(['/', '\\'])
 }
 
@@ -150,7 +162,7 @@ pub(super) fn message_id(value: &str) -> Option<&str> {
 
 /// `type/subtype` without parameters. Containers need their own structure, so
 /// they cannot describe a file.
-fn media_type(value: &str) -> bool {
+pub(super) fn media_type(value: &str) -> bool {
     let token = |s: &str| {
         (1..=127).contains(&s.len())
             && s.bytes()
@@ -182,13 +194,14 @@ impl File<'_> {
             content_type: kind,
             size_bytes: data.len(),
             sha256: hex::encode(Sha256::digest(&data)),
+            content_id: self.content_id,
         };
         Ok((about, data))
     }
 }
 
 /// RFC 5321 dot-atom only. The local part keeps its case.
-fn recipient(value: &str) -> Option<String> {
+pub(super) fn recipient(value: &str) -> Option<String> {
     let (local, domain) = value.rsplit_once('@')?;
     let domain = domain.to_ascii_lowercase();
     let valid = value.len() <= 254
@@ -204,14 +217,22 @@ fn recipient(value: &str) -> Option<String> {
 }
 
 impl Message<'_> {
-    fn validate(self) -> Result<Validated, Error> {
-        if self.to.is_empty() || self.to.len() + self.cc.len() > MAX_RECIPIENTS {
+    /// Mail apps may send without a subject or body, or to blind copies only.
+    pub(super) fn validate(self, app: bool) -> Result<Validated, Error> {
+        let count = self.to.len() + self.cc.len() + self.bcc.len();
+        if (self.to.is_empty() && !app) || count == 0 || count > MAX_RECIPIENTS {
             return Err(INVALID);
         }
         let recipients: Vec<String> = self
             .to
             .iter()
             .chain(&self.cc)
+            .map(|addr| recipient(addr))
+            .collect::<Option<_>>()
+            .ok_or(INVALID)?;
+        let bcc: Vec<String> = self
+            .bcc
+            .iter()
             .map(|addr| recipient(addr))
             .collect::<Option<_>>()
             .ok_or(INVALID)?;
@@ -235,14 +256,18 @@ impl Message<'_> {
         {
             references.push(parent.clone());
         }
-        let distinct: BTreeSet<_> = recipients.iter().map(|a| a.to_ascii_lowercase()).collect();
+        let distinct: BTreeSet<_> = recipients
+            .iter()
+            .chain(&bcc)
+            .map(|a| a.to_ascii_lowercase())
+            .collect();
         let bodies = [self.text.as_deref(), self.html.as_deref()];
         let size: usize = bodies.iter().flatten().map(|s| s.len()).sum();
-        if distinct.len() != recipients.len()
-            || self.subject.trim().is_empty()
+        if distinct.len() != recipients.len() + bcc.len()
+            || (self.subject.trim().is_empty() && !app)
             || self.subject.len() > 998
             || self.subject.chars().any(char::is_control)
-            || size == 0
+            || (size == 0 && !app)
             || bodies.iter().flatten().any(|s| s.contains('\0'))
         {
             return Err(INVALID);
@@ -276,12 +301,14 @@ impl Message<'_> {
             reply_to,
             in_reply_to,
             references,
-            from_name: None,
+            from_name: self.from_name,
             attachments,
+            message_id: self.message_id,
         };
         Ok(Validated {
             recipients,
             cc: self.cc.len(),
+            bcc,
             content,
             files,
         })
@@ -296,7 +323,7 @@ impl Grant {
     }
 }
 
-type Accepted = Result<(StatusCode, Json<Value>), Error>;
+pub(super) type Accepted = Result<(StatusCode, Json<Value>), Error>;
 
 pub(super) async fn submit(State(app): State<App>, request: Request) -> Accepted {
     let (mut parts, body) = request.into_parts();
@@ -330,9 +357,10 @@ pub(super) async fn submit(State(app): State<App>, request: Request) -> Accepted
     let Validated {
         recipients,
         cc,
+        bcc,
         content,
         files,
-    } = message.validate()?;
+    } = message.validate(false)?;
     drop(bytes);
     // Struct serialization fixes field order, so formatting does not matter.
     // Files are covered by their checksums. A request without Cc keeps the
@@ -348,10 +376,11 @@ pub(super) async fn submit(State(app): State<App>, request: Request) -> Accepted
     let validated = Validated {
         recipients,
         cc,
+        bcc,
         content,
         files,
     };
-    enqueue(g, key, digest, validated).await
+    enqueue(g, key, digest, validated, "api").await
 }
 
 /// Queues mail from FayMail itself, such as sign-up links, through the send
@@ -369,14 +398,14 @@ pub(super) async fn system(
     let body = serde_json::to_vec(&json!({"to":[to],"subject":subject,"text":text}))
         .map_err(|_| INVALID)?;
     let message: Message = serde_json::from_slice(&body).map_err(|_| INVALID)?;
-    let validated = message.validate()?;
+    let validated = message.validate(false)?;
     let canonical =
         serde_json::to_vec(&(&validated.recipients, &validated.content)).map_err(|_| INVALID)?;
     let digest = Sha256::digest(&canonical).to_vec();
     let g = Grant::open(&app.pool, "fm_", token, None)
         .await
         .map_err(|_| UNAVAILABLE)?;
-    match enqueue(g, key, digest, validated).await {
+    match enqueue(g, key, digest, validated, "api").await {
         Ok(_) => Ok(()),
         Err(Error(StatusCode::UNPROCESSABLE_ENTITY, e)) => {
             Err(Error(StatusCode::UNPROCESSABLE_ENTITY, e))
@@ -388,10 +417,17 @@ pub(super) async fn system(
     }
 }
 
-async fn enqueue(mut g: Grant, key: String, digest: Vec<u8>, validated: Validated) -> Accepted {
+pub(super) async fn enqueue(
+    mut g: Grant,
+    key: String,
+    digest: Vec<u8>,
+    validated: Validated,
+    origin: &str,
+) -> Accepted {
     let Validated {
         recipients,
         cc,
+        bcc,
         mut content,
         files,
     } = validated;
@@ -425,7 +461,7 @@ async fn enqueue(mut g: Grant, key: String, digest: Vec<u8>, validated: Validate
     let (relay, blocked, limit, waiting, from_name): (bool, bool, i32, i64, Option<String>) = sqlx::query_as(
         "SELECT EXISTS(SELECT 1 FROM relay_settings WHERE tenant_id=$1),
         EXISTS(SELECT 1 FROM suppressions WHERE tenant_id=$1
-            AND address IN (SELECT lower(r) FROM unnest($2::text[]) r)),
+            AND address IN (SELECT lower(r) FROM unnest($2::text[]||$4::text[]) r)),
         daily_recipients,
         (SELECT coalesce(sum(attachment_bytes),0)::bigint FROM sends WHERE tenant_id=$1 AND attachment_bytes>0),
         (SELECT from_name FROM api_keys WHERE tenant_id=$1 AND key_id=$3)
@@ -434,16 +470,19 @@ async fn enqueue(mut g: Grant, key: String, digest: Vec<u8>, validated: Validate
     .bind(g.tenant)
     .bind(&recipients)
     .bind(g.key)
+    .bind(&bcc)
     .fetch_one(&mut *g.tx)
     .await?;
-    content.from_name = from_name;
+    // A name set on the send key wins over one a mail app supplies.
+    content.from_name = from_name.or(content.from_name);
     if !relay {
         return Err(Error(StatusCode::CONFLICT, "relay_not_configured"));
     }
     if blocked {
         return Err(SUPPRESSED);
     }
-    if spent as usize + recipients.len() > limit as usize {
+    let count = recipients.len() + bcc.len();
+    if spent as usize + count > limit as usize {
         return Err(Error(
             StatusCode::TOO_MANY_REQUESTS,
             "daily_recipient_limit",
@@ -459,12 +498,12 @@ async fn enqueue(mut g: Grant, key: String, digest: Vec<u8>, validated: Validate
         "UPDATE tenants SET sent_on=(clock_timestamp() AT TIME ZONE 'UTC')::date,sent_recipients=$2 WHERE tenant_id=$1",
     )
     .bind(g.tenant)
-    .bind(spent + recipients.len() as i32)
+    .bind(spent + count as i32)
     .execute(&mut *g.tx)
     .await?;
     let id: Uuid = sqlx::query_scalar(
-        "INSERT INTO sends(tenant_id,mailbox_id,key_id,idempotency_key,request_digest,recipients,content,cc,attachments,attachment_bytes)
-        VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING send_id",
+        "INSERT INTO sends(tenant_id,mailbox_id,key_id,idempotency_key,request_digest,recipients,content,cc,attachments,attachment_bytes,bcc,origin)
+        VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING send_id",
     )
     .bind(g.tenant)
     .bind(mailbox)
@@ -476,6 +515,8 @@ async fn enqueue(mut g: Grant, key: String, digest: Vec<u8>, validated: Validate
     .bind(cc as i32)
     .bind((!files.is_empty()).then_some(files))
     .bind(attached as i64)
+    .bind(&bcc)
+    .bind(origin)
     .fetch_one(&mut *g.tx)
     .await?;
     let result = g
@@ -494,8 +535,9 @@ pub(super) async fn status(mut g: Grant, Path(id): Path<Uuid>) -> Reply {
         'attachments',CASE WHEN content IS NOT NULL THEN (SELECT coalesce(jsonb_agg(a.about-'sha256' ORDER BY a.n),'[]')
             FROM jsonb_array_elements(content->'attachments') WITH ORDINALITY a(about,n)) END,
         'recipients',(SELECT jsonb_agg(jsonb_build_object('address',r.address,
-            'type',CASE WHEN r.n>cardinality(s.recipients)-s.cc THEN 'cc' ELSE 'to' END,'delivery',e.kind,'updated_at',e.occurred_at,'reason',e.reason) ORDER BY r.n)
-            FROM unnest(s.recipients) WITH ORDINALITY r(address,n)
+            'type',CASE WHEN r.n>cardinality(s.recipients) THEN 'bcc' WHEN r.n>cardinality(s.recipients)-s.cc THEN 'cc' ELSE 'to' END,
+            'delivery',e.kind,'updated_at',e.occurred_at,'reason',e.reason) ORDER BY r.n)
+            FROM unnest(s.recipients||s.bcc) WITH ORDINALITY r(address,n)
             LEFT JOIN LATERAL (SELECT kind,occurred_at,reason FROM send_events v WHERE v.tenant_id=s.tenant_id
                 AND v.send_id=s.send_id AND v.recipient=r.address ORDER BY occurred_at DESC LIMIT 1) e ON true))
         FROM sends s WHERE tenant_id=$1 AND mailbox_id=$2 AND send_id=$3",
@@ -518,7 +560,7 @@ pub(super) struct Page {
 pub(super) async fn list(mut g: Grant, Query(page): Query<Page>) -> Reply {
     let mailbox = g.outbox()?;
     let mut rows: Vec<Value> = sqlx::query_scalar(
-        "SELECT jsonb_build_object('id',send_id,'status',status,'message_id',message_id,'error',error,'recipients',recipients,
+        "SELECT jsonb_build_object('id',send_id,'status',status,'message_id',message_id,'error',error,'recipients',recipients||bcc,
         'subject',content->'subject','created_at',created_at,'updated_at',updated_at)
         FROM sends WHERE tenant_id=$1 AND mailbox_id=$2
         AND ($3::uuid IS NULL OR (created_at,send_id)<(SELECT created_at,send_id FROM sends

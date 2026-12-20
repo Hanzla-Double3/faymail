@@ -73,11 +73,7 @@ fn token_digest(token: &str) -> Result<Vec<u8>, Error> {
 
 /// Public facts for the product page and the sign-in screen.
 pub(super) async fn info(State(app): State<App>) -> Reply {
-    let imap = app
-        .site
-        .imap
-        .as_ref()
-        .map(|(host, port, tls)| json!({"host":host,"port":port,"tls":tls}));
+    let imap = app.site.mail_apps();
     if !app.site.saas {
         return Ok(Json(
             json!({"mode":"self-hosted","name":app.site.name,"imap":imap}),

@@ -102,7 +102,6 @@ impl Receiver {
     }
 
     async fn ingest(&self, recipient: &str, sender: &str, raw: &[u8]) -> Result<&'static str> {
-        const OK: &str = "250 2.0.0 stored";
         let Some((tenant, mailbox)) =
             sqlx::query_as::<_, (Uuid, Uuid)>("SELECT * FROM fay_route($1)")
                 .bind(recipient)
@@ -111,6 +110,33 @@ impl Receiver {
         else {
             return Ok("451 4.1.1 no verified recipient mapping");
         };
+        keep(
+            &self.pool,
+            &self.store,
+            self.recovery_bytes,
+            tenant,
+            mailbox,
+            sender,
+            raw,
+        )
+        .await
+    }
+}
+
+/// Store a message in one mailbox, or hold it when the mailbox cannot take it.
+/// Returns the LMTP reply. Storing the same message again within 48 hours does
+/// nothing.
+pub async fn keep(
+    pool: &PgPool,
+    store: &Store,
+    recovery_bytes: i64,
+    tenant: Uuid,
+    mailbox: Uuid,
+    sender: &str,
+    raw: &[u8],
+) -> Result<&'static str> {
+    const OK: &str = "250 2.0.0 stored";
+    {
         let obj = Object {
             tenant,
             mailbox,
@@ -118,18 +144,18 @@ impl Receiver {
         };
         let size = raw.len() as i64;
         let hash = Sha256::digest(raw).to_vec();
-        let mut tx = begin(&self.pool, tenant).await?;
+        let mut tx = begin(pool, tenant).await?;
         if duplicate(&mut tx, &obj, sender, &hash).await? {
             return Ok(OK);
         }
         sqlx::query("INSERT INTO mail(tenant_id,mailbox_id,object_id,backend,size_bytes,checksum,envelope_from,metadata)
             VALUES($1,$2,$3,$4,$5,$6,$7,$8)")
-            .bind(tenant).bind(mailbox).bind(obj.id).bind(self.store.name()).bind(size)
+            .bind(tenant).bind(mailbox).bind(obj.id).bind(store.name()).bind(size)
             .bind(&hash).bind(sender).bind(metadata(raw)).execute(&mut *tx).await?;
         tx.commit().await?;
 
-        self.store.put(&obj, raw.to_vec()).await?;
-        let mut tx = begin(&self.pool, tenant).await?;
+        store.put(&obj, raw.to_vec()).await?;
+        let mut tx = begin(pool, tenant).await?;
         sqlx::query("SELECT 1 FROM tenants WHERE tenant_id=$1 FOR UPDATE")
             .bind(tenant)
             .fetch_one(&mut *tx)
@@ -143,7 +169,7 @@ impl Receiver {
         } else {
             let held:i64=sqlx::query_scalar("SELECT coalesce(sum(size_bytes),0)::bigint FROM mail WHERE tenant_id=$1 AND state='held'")
                 .bind(tenant).fetch_one(&mut *tx).await?;
-            if size > self.recovery_bytes - held {
+            if size > recovery_bytes - held {
                 eprintln!("Recovery full for tenant {tenant}");
                 ("discard", "452 4.2.2 recovery full")
             } else {
@@ -155,8 +181,8 @@ impl Receiver {
             .bind(tenant).bind(mailbox).bind(obj.id).bind(state).fetch_one(&mut *tx).await?;
         tx.commit().await?;
         // Never delete on an ambiguous commit. The cleanup command resolves stale attempts.
-        if state == "discard" && self.store.delete(&obj).await.is_ok() {
-            let mut tx = begin(&self.pool, tenant).await?;
+        if state == "discard" && store.delete(&obj).await.is_ok() {
+            let mut tx = begin(pool, tenant).await?;
             forget(&mut tx, &obj).await?;
             tx.commit().await?;
         }

@@ -341,7 +341,7 @@ async fn record(app: &App, tenant: Uuid, provider: &str, event: Event) -> Reply 
     if let Some(id) = owned {
         let added = sqlx::query(
             "INSERT INTO send_events(tenant_id,provider,event_id,recipient,send_id,kind,occurred_at,reason)
-            SELECT $1,$2,$3,r,$4,$5,$6::text::timestamptz,x.reason::jsonb FROM sends s,unnest(s.recipients) r
+            SELECT $1,$2,$3,r,$4,$5,$6::text::timestamptz,x.reason::jsonb FROM sends s,unnest(s.recipients||s.bcc) r
             JOIN unnest($7::text[],$8::text[]) x(address,reason) ON x.address=lower(r)
             WHERE s.tenant_id=$1 AND s.send_id=$4 ON CONFLICT DO NOTHING",
         )

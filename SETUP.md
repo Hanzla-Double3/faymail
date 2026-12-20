@@ -307,9 +307,9 @@ npm ci
 npm run build
 ```
 
-### IMAP
+### Mail apps: IMAP and sending
 
-Set `FAY_ACCESS=api,imap` for the API and run `faymail imap` with the same database and storage settings. Without a certificate it listens on `127.0.0.1:1143`. Set `FAY_IMAP_ADDR`, `FAY_IMAP_TLS_CERT` and `FAY_IMAP_TLS_KEY` to listen elsewhere, which requires TLS.
+Set `FAY_ACCESS=api,imap` for the API and run `faymail imap` with the same database and storage settings. Without a certificate it listens for IMAP on `127.0.0.1:1143`, and for sending on `127.0.0.1:1465` (TLS from the start) and `127.0.0.1:1587` (STARTTLS). Set `FAY_IMAP_ADDR`, `FAY_SMTP_ADDR`, `FAY_SUBMISSION_ADDR`, `FAY_IMAP_TLS_CERT` and `FAY_IMAP_TLS_KEY` to listen elsewhere, which requires TLS. Set `FAY_SMTP_ADDR` or `FAY_SUBMISSION_ADDR` to `off` to close a sending port. The API reads the same variables to show the ports, and `FAY_SMTP_PUBLIC_PORT` and `FAY_SUBMISSION_PUBLIC_PORT` override what it shows.
 
 ```sh
 curl -sS -X PUT "$API/v1/admin/mailboxes/$MAILBOX_ID" -H "Authorization: Bearer $ADMIN_KEY" \
@@ -318,7 +318,9 @@ curl -sS "$API/v1/admin/keys" -H "Authorization: Bearer $ADMIN_KEY" \
   -H 'Content-Type: application/json' -d "{\"mailbox_id\":\"$MAILBOX_ID\",\"scope\":\"mail:imap\"}"
 ```
 
-Log in with the mailbox address as the username and the returned token as the password. The mailbox page in the dashboard shows the server details.
+Log in with the mailbox address as the username and the returned token as the password, for both incoming and outgoing mail. Add `"can_send":false` for a password that can only read. Passwords made before sending existed stay read-only. The mailbox page in the dashboard shows the server details.
+
+Sending needs a relay, as the API does. The From header must be the mailbox address, every To and Cc address must be in the envelope, and envelope recipients missing from the headers become Bcc. The app's Message-ID is kept and makes a resend after a lost reply harmless. When a message fails or bounces, a short "Not delivered" notice arrives in the sender's inbox.
 
 ### Hosted mode
 

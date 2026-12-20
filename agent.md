@@ -31,7 +31,7 @@ FayMail is a multi-tenant Rust mail API built on stock Maddy. **Phases 1–8 are
 
 ## Working rules
 
-- Keep the API as the primary mail access. IMAP is optional, per mailbox, and uses its own `mail:imap` key, which must never open an HTTP route or session. Preserve separate mailbox read, send and IMAP keys. Derive tenant, mailbox and From address from authenticated grants.
+- Keep the API as the primary mail access. IMAP and SMTP submission are optional, per mailbox, and use their own `mail:imap` key, which must never open an HTTP route or session. Only a key with `can_send` may submit. Mail from apps goes through the same `enqueue` as the API, with origin `smtp`. Preserve separate mailbox read, send and IMAP keys. Derive tenant, mailbox and From address from authenticated grants.
 - Keep platform tables out of the runtime role's grants. Reach them only through the `fay_platform_*` and sign-up functions. Plan tenants must not change their own limits.
 - IMAP deletes go through the `removing` state: return quota in the tenant transaction, delete the object after commit, then mark it `removed`. Never reuse a UID.
 - Use the restricted runtime role and transaction-local tenant context. Keep the owner URL for operator commands. Add new numbered migrations for schema changes and update grants and row-security checks in `src/db.rs`.

@@ -48,6 +48,10 @@ pub struct Content {
     pub from_name: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<Attachment>,
+    /// The Message-ID a mail app chose, without angle brackets. The app keeps
+    /// a copy under it, so replies must find the same ID.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message_id: Option<String>,
 }
 
 /// Describes one file. Its bytes are in the `attachments` column.
@@ -58,6 +62,9 @@ pub struct Attachment {
     pub content_type: String,
     pub size_bytes: usize,
     pub sha256: String,
+    /// Set for an image the HTML shows inline, such as a signature logo.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_id: Option<String>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -183,6 +190,7 @@ struct Job {
     address: String,
     recipients: Vec<String>,
     cc: i32,
+    bcc: Vec<String>,
     content: sqlx::types::Json<Content>,
     attachments: Option<Vec<Vec<u8>>>,
     created: i64,
@@ -205,8 +213,11 @@ fn encode(data: &[u8]) -> Vec<u8> {
     out.into_bytes()
 }
 
-/// Our own Message-ID, without angle brackets.
+/// The Message-ID without angle brackets: the mail app's, or our own.
 fn message_id(id: Uuid, job: &Job) -> String {
+    if let Some(chosen) = &job.content.0.message_id {
+        return chosen.clone();
+    }
     let domain = job.address.split_once('@').map_or("", |p| p.1);
     format!("{id}@{domain}")
 }
@@ -259,10 +270,40 @@ fn mime(id: Uuid, job: &Job) -> Result<Vec<u8>> {
         msg = msg.html_body(html.as_str());
     }
     for (file, data) in content.attachments.iter().zip(files) {
-        let part = MimePart::new(file.content_type.as_str(), encode(data))
-            .attachment(file.name.as_str())
-            .transfer_encoding("base64");
+        let part =
+            MimePart::new(file.content_type.as_str(), encode(data)).transfer_encoding("base64");
+        let part = match &file.content_id {
+            Some(cid) => part.inline().cid(cid.as_str()),
+            None => part.attachment(file.name.as_str()),
+        };
         msg.attachments.get_or_insert_default().push(part);
+    }
+    // Images the HTML shows go beside it in multipart/related, so mail
+    // clients show them in place and not as files.
+    let inline = content.attachments.iter().any(|f| f.content_id.is_some());
+    if inline && msg.html_body.is_some() {
+        let html = msg.html_body.take().into_iter();
+        let shown: Vec<MimePart> = msg.text_body.take().into_iter().chain(html).collect();
+        let shown = match shown.len() {
+            1 => shown.into_iter().next().unwrap(),
+            _ => MimePart::new("multipart/alternative", shown),
+        };
+        let (mut related, files): (Vec<_>, Vec<_>) = content
+            .attachments
+            .iter()
+            .zip(msg.attachments.take().unwrap_or_default())
+            .partition(|(about, _)| about.content_id.is_some());
+        let mut parts = vec![shown];
+        parts.extend(related.drain(..).map(|(_, part)| part));
+        let related = MimePart::new("multipart/related", parts);
+        msg.body = Some(match files.is_empty() {
+            true => related,
+            false => {
+                let mut parts = vec![related];
+                parts.extend(files.into_iter().map(|(_, part)| part));
+                MimePart::new("multipart/mixed", parts)
+            }
+        });
     }
     Ok(msg.write_to_vec()?)
 }
@@ -276,10 +317,10 @@ impl Worker {
     async fn submit(&self, tenant: Uuid, id: Uuid, lease: Uuid) -> Result<(Outcome, i32)> {
         let mut tx = begin(&self.pool, tenant).await?;
         let mut job: Job = sqlx::query_as(
-            "SELECT m.address,s.recipients,s.cc,s.content,s.attachments,extract(epoch FROM s.created_at)::bigint AS created,s.attempts,
+            "SELECT m.address,s.recipients,s.cc,s.bcc,s.content,s.attachments,extract(epoch FROM s.created_at)::bigint AS created,s.attempts,
             m.active AND d.verified_at IS NOT NULL AS allowed,
             EXISTS(SELECT 1 FROM suppressions x WHERE x.tenant_id=s.tenant_id
-                AND x.address IN (SELECT lower(r) FROM unnest(s.recipients) r)) AS suppressed,
+                AND x.address IN (SELECT lower(r) FROM unnest(s.recipients||s.bcc) r)) AS suppressed,
             r.provider,r.version,r.configuration_set
             FROM sends s JOIN mailboxes m USING(tenant_id,mailbox_id) JOIN domains d USING(tenant_id,domain)
             LEFT JOIN relay_settings r USING(tenant_id)
@@ -310,7 +351,15 @@ impl Worker {
             return done(Retry("relay_not_deployed", None));
         };
         let mut smtp = Smtp(BufReader::new(stream));
-        match timeout(SETUP, smtp.prepare(&job.address, &job.recipients)).await {
+        match timeout(
+            SETUP,
+            smtp.prepare(
+                &job.address,
+                &[job.recipients.as_slice(), &job.bcc].concat(),
+            ),
+        )
+        .await
+        {
             Ok(Ok(None)) => (),
             Ok(Ok(Some(outcome))) => return done(outcome),
             _ => return done(Retry("relay_unavailable", None)),
@@ -502,8 +551,10 @@ mod tests {
                     content_type: kind.into(),
                     size_bytes: 0,
                     sha256: String::new(),
+                    content_id: None,
                 })
                 .into(),
+            message_id: None,
         };
         let files = vec![b"a,b\n.\nc\r\n".repeat(90), (0..=255).collect()];
         let job = Job {
@@ -512,6 +563,7 @@ mod tests {
                 .map(Into::into)
                 .into(),
             cc: 1,
+            bcc: vec![],
             attachments: Some(files.clone()),
             content: sqlx::types::Json(content.clone()),
             created: 1_700_000_000,
@@ -558,6 +610,58 @@ mod tests {
             assert_eq!(&*part.decoded(), &data[..]);
         }
         assert_eq!(stuff(b".a\r\nb"), b"..a\r\nb\r\n.\r\n");
+    }
+
+    /// Mail from a mail app: blind copies stay out of the headers, the app's
+    /// Message-ID is kept and a logo stays inline.
+    #[test]
+    fn mail_app_message() {
+        let content = Content {
+            subject: "Logo".into(),
+            text: Some("Hi".into()),
+            html: Some("<p>Hi</p><img src=\"cid:logo@one\">".into()),
+            reply_to: None,
+            in_reply_to: None,
+            references: vec![],
+            from_name: Some("Alice".into()),
+            attachments: vec![Attachment {
+                name: "logo.png".into(),
+                content_type: "image/png".into(),
+                size_bytes: 4,
+                sha256: String::new(),
+                content_id: Some("logo@one".into()),
+            }],
+            message_id: Some("app.1@one.test".into()),
+        };
+        let job = Job {
+            address: "alice@one.test".into(),
+            recipients: vec!["a@b.test".into()],
+            cc: 0,
+            bcc: vec!["hidden@c.test".into()],
+            attachments: Some(vec![b"\x89PNG".to_vec()]),
+            content: sqlx::types::Json(content),
+            created: 1_700_000_000,
+            attempts: 1,
+            allowed: true,
+            suppressed: false,
+            provider: Some("ses".into()),
+            version: None,
+            configuration_set: None,
+        };
+        let raw = mime(Uuid::new_v4(), &job).unwrap();
+        assert!(!String::from_utf8_lossy(&raw).contains("hidden@c.test"));
+        let text = String::from_utf8_lossy(&raw);
+        assert!(text.contains("multipart/related") && text.contains("multipart/alternative"));
+        let parsed = crate::inbox::parse(&raw).unwrap();
+        assert_eq!(parsed.message_id().unwrap(), "app.1@one.test");
+        let logo = parsed.parts().find(|p| p.content_id().is_some()).unwrap();
+        assert_eq!(logo.content_id(), Some("logo@one"));
+        assert_eq!(&*logo.decoded(), b"\x89PNG");
+        assert!(
+            parsed
+                .html_body()
+                .any(|p| p.text().unwrap().contains("cid:logo@one"))
+        );
     }
 
     /// Jobs queued and idempotency keys stored by 0.1 must keep working.
