@@ -100,6 +100,10 @@ class Pages:
         wide = page.evaluate("[document.documentElement, document.querySelector('main')].some(n => n && n.scrollWidth > n.clientWidth)")
         if wide:
             self.problems.append(f"{name} scrolls sideways at {size[0]}px")
+        # Absent values must not reach the page as text.
+        stray = page.evaluate(r"(document.querySelector('main') ?? document.body).innerText.match(/\bnull|\bundefined\b|\[object Object\]/)?.[0]")
+        if stray:
+            self.problems.append(f"{name} shows {stray!r}")
         if self.shots:
             page.screenshot(path=f"{self.shots}/{name}-{size[0]}.png")
 
@@ -204,6 +208,16 @@ def browse(page, view, a, box, reader, sender, base):
     assert sql("SELECT encode(attachments[1],'escape')||'|'||(content->'attachments'->1->>'content_type') FROM sends") == \
         "line\n|application/octet-stream"
     view.show("sent-files")
+    # A plain message has no Reply-To or files. Nothing absent shows as text.
+    page.get_by_role("link", name="Compose", exact=True).click()
+    page.get_by_label("To", exact=True).fill("plain@outside.test")
+    page.get_by_label("Subject").fill("Plain")
+    page.get_by_label("Message", exact=True).fill("Just text.")
+    page.get_by_role("button", name="Send", exact=True).click()
+    expect(page.get_by_role("heading", level=1)).to_have_text("Sent message")
+    view.show("sent-plain")
+    # Later steps expect the one message from above.
+    sql("DELETE FROM sends WHERE recipients=ARRAY['plain@outside.test']")
     print("PASS inert mail, attachments, live refresh, reply and one message after a lost response")
 
 
