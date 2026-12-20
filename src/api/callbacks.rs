@@ -128,7 +128,10 @@ struct Event {
     send: Option<Uuid>,
     kind: &'static str,
     at: String,
-    recipients: Vec<String>,
+    /// Addresses, each with why it bounced, complained or was refused.
+    recipients: Vec<(String, Option<Value>)>,
+    /// The Message-ID that recipients see, without angle brackets.
+    message_id: Option<String>,
     /// Reason to stop mailing these recipients.
     suppress: Option<&'static str>,
 }
@@ -141,6 +144,36 @@ fn text(value: &Value) -> String {
 fn message_id(value: &Value) -> Option<Uuid> {
     let id = value.as_str()?.trim().trim_start_matches('<');
     id.split_once('@')?.0.parse().ok()
+}
+
+/// Provider wording is only shown to people, so keep it short and printable.
+fn reason(kind: &str, details: &[&Value]) -> Option<Value> {
+    let kind = match kind.to_ascii_lowercase().as_str() {
+        "permanent" => "permanent",
+        "transient" | "temporary" => "transient",
+        "" | "undetermined" => "undetermined",
+        "complained" => "complaint",
+        "failed" => "rejected",
+        // A complaint type from the feedback report, such as abuse or fraud.
+        other => return clean(other).map(|t| json!({"type":t,"detail":first(details)})),
+    };
+    Some(json!({"type":kind,"detail":first(details)}))
+}
+
+fn clean(text: &str) -> Option<String> {
+    let flat: String = text
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .take(500)
+        .collect();
+    let flat = flat.trim();
+    (!flat.is_empty()).then(|| flat.to_owned())
+}
+
+fn first(details: &[&Value]) -> Option<String> {
+    details
+        .iter()
+        .find_map(|v| clean(v.get(0).unwrap_or(v).as_str()?))
 }
 
 fn resend_event(id: String, body: &[u8]) -> Option<Event> {
@@ -158,18 +191,36 @@ fn resend_event(id: String, body: &[u8]) -> Option<Event> {
         "email.failed" | "email.suppressed" => ("failed", None),
         _ => return None,
     };
-    let recipients = data["to"].as_array()?.iter().map(text).collect();
+    let why = match kind {
+        "bounced" => {
+            let b = &data["bounce"];
+            let details = [&b["diagnosticCode"], &b["message"], &b["subType"]];
+            reason(&text(&b["type"]), &details)
+        }
+        "complained" => reason(kind, &[]),
+        "failed" => reason(
+            kind,
+            &[&data["failed"]["reason"], &data["suppressed"]["message"]],
+        ),
+        _ => None,
+    };
+    let recipients = data["to"].as_array()?;
+    let recipients = recipients.iter().map(|r| (text(r), why.clone())).collect();
     Some(Event {
         id,
         send: message_id(&data["message_id"]),
         kind,
         at: text(&value["created_at"]),
         recipients,
+        message_id: data["message_id"]
+            .as_str()
+            .and_then(super::send::message_id)
+            .map(Into::into),
         suppress,
     })
 }
 
-fn ses_event(id: String, message: &str) -> Option<Event> {
+fn ses_event(id: String, message: &str, region: &str) -> Option<Event> {
     let value: Value = serde_json::from_str(message).ok()?;
     let mail = &value["mail"];
     // Event publishing uses eventType. Identity notifications use notificationType.
@@ -204,8 +255,38 @@ fn ses_event(id: String, message: &str) -> Option<Event> {
     let recipients = list
         .as_array()?
         .iter()
-        .map(|r| text(r.get("emailAddress").unwrap_or(r)))
+        .map(|r| {
+            let why = match kind {
+                "bounced" => reason(
+                    &text(&detail["bounceType"]),
+                    &[&r["diagnosticCode"], &detail["bounceSubType"]],
+                ),
+                "complained" => reason(
+                    detail["complaintFeedbackType"].as_str().unwrap_or(kind),
+                    &[&detail["complaintSubType"]],
+                ),
+                "failed" => reason(
+                    kind,
+                    &[
+                        &value["reject"]["reason"],
+                        &value["failure"]["errorMessage"],
+                    ],
+                ),
+                _ => None,
+            };
+            (text(r.get("emailAddress").unwrap_or(r)), why)
+        })
         .collect();
+    // SES discards our Message-ID and builds one from its own identifier.
+    let host = match region {
+        "us-east-1" => "email",
+        other => other,
+    };
+    let assigned = mail["messageId"]
+        .as_str()
+        .filter(|s| s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
+        .map(|s| format!("{s}@{host}.amazonses.com"))
+        .and_then(|s| super::send::message_id(&s).map(Into::into));
     let header = || {
         let headers = mail["headers"].as_array()?;
         let found = headers.iter().find(|h| {
@@ -224,6 +305,7 @@ fn ses_event(id: String, message: &str) -> Option<Event> {
         kind,
         at: text(detail.get("timestamp").unwrap_or(&mail["timestamp"])),
         recipients,
+        message_id: assigned,
         suppress,
     })
 }
@@ -234,15 +316,16 @@ async fn record(app: &App, tenant: Uuid, provider: &str, event: Event) -> Reply 
     if event.recipients.len() > 100 || event.id.is_empty() {
         return Err(INVALID);
     }
-    let addresses: Vec<String> = event
+    let (addresses, reasons): (Vec<String>, Vec<Option<String>>) = event
         .recipients
         .iter()
-        .map(|r| {
+        .map(|(r, why)| {
             let bare = r.rsplit_once('<').map_or(r.as_str(), |p| p.1);
-            bare.trim_end_matches('>').trim().to_lowercase()
+            let bare = bare.trim_end_matches('>').trim().to_lowercase();
+            (bare, why.as_ref().map(Value::to_string))
         })
-        .filter(|r| r.contains('@') && r.len() <= 320 && !r.contains('\0'))
-        .collect();
+        .filter(|(r, _)| r.contains('@') && r.len() <= 320 && !r.contains('\0'))
+        .unzip();
     if let Some(reason) = event.suppress {
         sqlx::query("INSERT INTO suppressions(tenant_id,address,reason) SELECT $1,a,$3 FROM unnest($2::text[]) a ON CONFLICT DO NOTHING")
             .bind(tenant).bind(&addresses).bind(reason).execute(&mut *tx).await?;
@@ -257,9 +340,10 @@ async fn record(app: &App, tenant: Uuid, provider: &str, event: Event) -> Reply 
     .await?;
     if let Some(id) = owned {
         let added = sqlx::query(
-            "INSERT INTO send_events(tenant_id,provider,event_id,recipient,send_id,kind,occurred_at)
-            SELECT $1,$2,$3,r,$4,$5,$6::text::timestamptz FROM sends s,unnest(s.recipients) r
-            WHERE s.tenant_id=$1 AND s.send_id=$4 AND lower(r)=ANY($7) ON CONFLICT DO NOTHING",
+            "INSERT INTO send_events(tenant_id,provider,event_id,recipient,send_id,kind,occurred_at,reason)
+            SELECT $1,$2,$3,r,$4,$5,$6::text::timestamptz,x.reason::jsonb FROM sends s,unnest(s.recipients) r
+            JOIN unnest($7::text[],$8::text[]) x(address,reason) ON x.address=lower(r)
+            WHERE s.tenant_id=$1 AND s.send_id=$4 ON CONFLICT DO NOTHING",
         )
         .bind(tenant)
         .bind(provider)
@@ -268,6 +352,7 @@ async fn record(app: &App, tenant: Uuid, provider: &str, event: Event) -> Reply 
         .bind(event.kind)
         .bind(&event.at)
         .bind(&addresses)
+        .bind(&reasons)
         .execute(&mut *tx)
         .await
         .map_err(|e| match e.as_database_error().and_then(|e| e.code()) {
@@ -276,6 +361,9 @@ async fn record(app: &App, tenant: Uuid, provider: &str, event: Event) -> Reply 
         })?
         .rows_affected();
         if added > 0 {
+            sqlx::query("UPDATE sends SET message_id=coalesce($3,message_id) WHERE tenant_id=$1 AND send_id=$2")
+                .bind(tenant).bind(id).bind(event.message_id.map(|m| format!("<{m}>")))
+                .execute(&mut *tx).await?;
             // Any event proves the provider took the message.
             sqlx::query("UPDATE sends SET status='accepted',error=NULL,content=NULL,updated_at=clock_timestamp()
                 WHERE tenant_id=$1 AND send_id=$2 AND status='unknown'")
@@ -386,7 +474,7 @@ pub(super) async fn ses(State(app): State<App>, Path(tenant): Path<Uuid>, body: 
         }
         "Notification" => {
             let message = value["Message"].as_str().unwrap_or_default();
-            if let Some(event) = ses_event(text(&value["MessageId"]), message) {
+            if let Some(event) = ses_event(text(&value["MessageId"]), message, region) {
                 return record(&app, tenant, "ses", event).await;
             }
         }
@@ -420,6 +508,26 @@ mod tests {
         assert!(check_resend(&key, &headers, body, 1731705121 + 301).is_none());
         assert!(check_resend(&key, &headers, b"{}", 1731705121).is_none());
         assert!(check_resend(b"other", &headers, body, 1731705121).is_none());
+    }
+
+    #[test]
+    fn ses_events_name_the_final_message_id_and_reason() {
+        let id = Uuid::new_v4();
+        let body = json!({"eventType":"Bounce",
+            "mail":{"messageId":"0100-abc","tags":{"faymail":[id]}},
+            "bounce":{"bounceType":"Permanent","bounceSubType":"General","timestamp":"t","bouncedRecipients":[
+                {"emailAddress":"a@x.test","diagnosticCode":"smtp; 550 5.1.1\r\n unknown\u{0}"},
+                {"emailAddress":"b@x.test"}]}})
+        .to_string();
+        let event = |region| ses_event("e".into(), &body, region).unwrap();
+        let expected = |host: &str| Some(format!("0100-abc@{host}.amazonses.com"));
+        assert_eq!(event("us-east-1").message_id, expected("email"));
+        assert_eq!(event("eu-west-1").message_id, expected("eu-west-1"));
+        assert_eq!(event("eu-west-1").send, Some(id));
+        let why = |detail| Some(json!({"type":"permanent","detail":detail}));
+        let found = event("eu-west-1").recipients;
+        assert_eq!(found[0].1, why("smtp; 550 5.1.1   unknown"));
+        assert_eq!(found[1].1, why("General"));
     }
 
     #[test]

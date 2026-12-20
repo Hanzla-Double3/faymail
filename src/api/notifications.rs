@@ -16,6 +16,8 @@ pub(super) enum Settings {
         url: String,
         #[serde(default)]
         rotate_secret: bool,
+        /// Announce changes to sends too. Omitted keeps the current choice.
+        send_events: Option<bool>,
     },
 }
 
@@ -31,6 +33,7 @@ pub(super) async fn configure(
         .bind(id)
         .fetch_one(&mut *g.tx)
         .await?;
+    let mut send_events = false;
     let (mode, mut secret) = (
         match req {
             Settings::Off {} => "off",
@@ -41,7 +44,11 @@ pub(super) async fn configure(
     );
     match req {
         Settings::Push {} if app.vapid.is_none() => return Err(UNCONFIGURED),
-        Settings::Webhook { url, rotate_secret } => {
+        Settings::Webhook {
+            url,
+            rotate_secret,
+            send_events: wanted,
+        } => {
             let url = app
                 .guard
                 .parse(&url)
@@ -73,6 +80,15 @@ pub(super) async fn configure(
                 .await?;
                 secret = Some(value);
             }
+            send_events = sqlx::query_scalar(
+                "UPDATE webhook_endpoints SET send_events=coalesce($3,send_events)
+                WHERE tenant_id=$1 AND mailbox_id=$2 RETURNING send_events",
+            )
+            .bind(g.tenant)
+            .bind(id)
+            .bind(wanted)
+            .fetch_one(&mut *g.tx)
+            .await?;
         }
         _ => (),
     }
@@ -92,14 +108,16 @@ pub(super) async fn configure(
     sqlx::query(
         "UPDATE notification_jobs j SET status='cancelled',error='destination_revoked',updated_at=clock_timestamp()
         WHERE tenant_id=$1 AND mailbox_id=$2 AND status='queued' AND (kind<>$3 OR (kind='webhook' AND NOT EXISTS(
-            SELECT 1 FROM webhook_endpoints w WHERE w.tenant_id=j.tenant_id AND w.version=j.destination)))",
+            SELECT 1 FROM webhook_endpoints w WHERE w.tenant_id=j.tenant_id AND w.version=j.destination
+                AND (j.send_id IS NULL OR w.send_events))))",
     )
     .bind(g.tenant)
     .bind(id)
     .bind(mode)
     .execute(&mut *g.tx)
     .await?;
-    let value = json!({"mailbox_id":id,"mode":mode,"signing_secret":secret});
+    let value =
+        json!({"mailbox_id":id,"mode":mode,"send_events":send_events,"signing_secret":secret});
     g.change(
         &format!("mailbox.notifications.{mode}"),
         id.to_string(),
@@ -238,7 +256,7 @@ pub(super) struct History {
 
 pub(super) async fn history(Admin(mut g): Admin, Query(q): Query<History>) -> Reply {
     let mut rows: Vec<Value> = sqlx::query_scalar(
-        "SELECT jsonb_build_object('id',job_id,'mailbox_id',mailbox_id,'email_id',email_id::text,
+        "SELECT jsonb_build_object('id',job_id,'mailbox_id',mailbox_id,'email_id',email_id::text,'send_id',send_id,
         'event_id',event_id,'kind',kind,'status',status,'error',error,'http_status',http_status,
         'attempts',attempts,'created_at',created_at,'updated_at',updated_at,
         'next_attempt_at',CASE WHEN status='queued' THEN next_attempt_at END)

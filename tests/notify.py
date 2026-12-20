@@ -311,6 +311,57 @@ def exercise(worker, hooks):
     older = call(sender, "GET", "send?before=" + page["sends"][0]["id"])["sends"]
     assert older == page["sends"][1:]
     print("PASS newest-first mail and send history")
+    send_changes(a, b, box, sender, hooks, configure, jobs)
+
+
+def send_changes(a, b, box, sender, hooks, configure, jobs):
+    """Runs without a send worker, so each change is made here as the worker or a callback would."""
+    def make(key, status="queued"):
+        sql(f"INSERT INTO sends(tenant_id,mailbox_id,key_id,idempotency_key,request_digest,recipients,content) SELECT "
+            f"tenant_id,mailbox_id,key_id,'{key}',sha256('x'),ARRAY['x@y.test','z@y.test'],'{{\"subject\":\"secret\"}}' "
+            f"FROM api_keys WHERE mailbox_id='{box}' AND scope='mail:send'")
+        job = sql(f"SELECT send_id FROM sends WHERE idempotency_key='{key}'")
+        if status != "queued":
+            change(job, status)
+        return job
+
+    def change(job, status):
+        sql(f"UPDATE sends SET status='{status}',content=CASE WHEN '{status}' IN ('accepted','failed') THEN NULL "
+            f"ELSE content END WHERE send_id='{job}'")
+
+    def about(job, key=a):
+        return [j for j in jobs(key=key) if j["send_id"] == job]
+    reply = configure(mode="webhook", url=hooks.url + "/s")
+    assert reply["send_events"] is False
+    assert about(make("silent", "accepted")) == []
+    assert configure(mode="webhook", url=hooks.url + "/s", send_events=True)["send_events"] is True
+    assert configure(mode="webhook", url=hooks.url + "/s")["send_events"] is True
+    job = make("loud")
+    assert about(job) == []
+    change(job, "unknown")
+    wait_for(lambda: len(hooks.at("/s")) == 1)
+    [request] = hooks.at("/s")
+    event = json.loads(request["body"])
+    assert signed(request, reply["signing_secret"])
+    assert event == {"event_id": about(job)[0]["event_id"], "type": "send.status", "mailbox_id": box, "send_id": job}
+    sql("INSERT INTO send_events(tenant_id,provider,event_id,recipient,send_id,kind,occurred_at) "
+        f"SELECT tenant_id,'ses','e1',r,send_id,'delivered',now() FROM sends,unnest(recipients) r WHERE send_id='{job}'")
+    wait_for(lambda: len(hooks.at("/s")) == 2)
+    assert len(about(job)) == 2 and about(job, b) == [] and about(job)[0]["email_id"] is None
+    # An admin's retry is not an outcome. Switching the option off stops what is waiting.
+    change(job, "queued")
+    assert len(about(job)) == 2
+    hooks.faults["/s"] = [500] * 100
+    change(job, "failed")
+    wait_for(lambda: about(job)[0]["error"] == "destination_unavailable")
+    configure(mode="webhook", url=hooks.url + "/s", send_events=False)
+    wait_for(lambda: about(job)[0]["status"] == "cancelled")
+    assert about(make("silent-again", "failed")) == []
+    # Retention removes the notifications together with the send.
+    sql(f"UPDATE sends SET updated_at=now()-interval '91 days' WHERE send_id='{job}'")
+    cli("cleanup")
+    assert about(job) == []
+    print("PASS opt-in send webhooks with identifiers only, cancellation and retention")
 
 
 def checks():

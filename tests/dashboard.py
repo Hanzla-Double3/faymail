@@ -242,8 +242,10 @@ def push(page, view, a, box, base):
         "data": json.dumps({"type": "mail.received", "mailbox_id": box, "email_id": "4"})})
     expect(page.locator(".row").first).to_contain_text("Pushed here")
     # The worker tells open pages first and shows the notice afterwards.
-    shown = wait_for(lambda: page.evaluate("""async () => (await (await navigator.serviceWorker.ready).getNotifications())
-        .map((n) => [n.title, n.body, n.data.email_id])"""))
+    notices = """async () => (await (await navigator.serviceWorker.ready).getNotifications())
+        .map((n) => [n.title, n.body, n.data.email_id])"""
+    wait_for(lambda: page.evaluate(notices))
+    shown = page.evaluate(notices)
     assert shown == [["New mail", "Open FayMail to read it.", "4"]], shown
     page.get_by_role("button", name="Stop notifying").click()
     expect(page.get_by_role("button", name="Notify this device")).to_be_visible()

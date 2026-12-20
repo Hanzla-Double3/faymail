@@ -290,6 +290,43 @@ def attachments(admin, alice, bob):
     print("PASS largest message through the relay and the limit on parallel uploads")
 
 
+def threading_headers(admin, mailbox, alice):
+    """Returns a send from a named key, for the delivery event checks."""
+    for bad in [{"in_reply_to": ""}, {"in_reply_to": "<a@b>\r\nBcc: x@y.test"}, {"in_reply_to": "<a@b> <c@d>"},
+                {"references": ["<a@b", "c@d"]}, {"references": ["a@b"] * 51}, {"from_name": "Boss"}]:
+        submit(alice, "bad", 400, "invalid_request", **bad)
+    name = 'Zoë "Help" <x@y.test>, Support'
+    key = call(admin, "POST", "admin/keys", {"mailbox_id": mailbox, "scope": "mail:send", "from_name": name})
+    assert key["from_name"] == name
+    assert {k["key_id"]: k["from_name"] for k in call(admin, "GET", "admin")["keys"]}[key["key_id"]] == name
+
+    def headers(key, idem, **fields):
+        job = submit(key, idem, **fields)
+        state = settled(key, job, "accepted")
+        [copy] = received(job)
+        msg = email.message_from_string(copy["raw"], policy=email.policy.default)
+        assert state["message_id"] == msg["Message-ID"].strip() == f"<{job}@one.test>", state
+        [sender] = msg["From"].addresses
+        assert sender.addr_spec == ALICE and copy["from"].startswith(f"MAIL FROM:<{ALICE}>"), copy["from"]
+        return job, sender.display_name, (msg["In-Reply-To"] or "").split(), (msg["References"] or "").split()
+    first, parent = "<CAF+first=1@mail.outside.test>", "<second$x@outside.test>"
+    # The API reports Message-IDs of received mail without brackets.
+    job, shown, reply, references = headers(key["token"], "thread", in_reply_to=parent.strip("<>"), references=[first])
+    assert (shown, reply, references) == (name, [parent], [first, parent])
+    assert headers(alice, "thread-2", in_reply_to=parent)[1:] == ("", [parent], [parent])
+    many = [f"<{n}.{'x' * 60}@outside.test>" for n in range(50)]
+    assert headers(alice, "thread-3", references=many)[1:] == ("", [], many)
+    # The name belongs to the key, so another key can repeat the same request.
+    body = json.dumps({"to": [USER], "subject": "Hello", "text": "Body\n.dot\n", "in_reply_to": parent,
+                       "references": [first]}).encode()
+    again = request("send", body, {"Authorization": "Bearer " + alice, "Content-Type": "application/json",
+                                   "Idempotency-Key": "thread"}, 202)
+    assert again == {"id": job, "status": "accepted", "message_id": f"<{job}@one.test>"}, again
+    submit(alice, "thread", 409, "idempotency_key_reused", in_reply_to=first)
+    print("PASS reply threading, Message-ID and a display name per key")
+    return job
+
+
 def exercise(worker, sns_paths):
     a, mailbox, reader, alice = provision("one.test", ALICE)
     b, _, _, bob = provision("two.test", BOB)
@@ -316,7 +353,7 @@ def exercise(worker, sns_paths):
     config = Path(".local/relay/maddy.conf")
     assert config.stat().st_mode & 0o777 == 0o600
     result = settled(alice, early, "accepted")
-    assert result["recipients"] == [{"address": USER, "type": "to", "delivery": None, "updated_at": None}], result
+    assert result["recipients"] == [{"address": USER, "type": "to", "delivery": None, "updated_at": None, "reason": None}], result
     [copy] = received(early)
     assert copy["login"] == ["resend", "key-one"] and copy["host"] == "smtp.resend.com", copy
     other = submit(bob, "early", subject="Grüße", html="<b>Olá</b>", to=["One@c.test", "two@c.test"])
@@ -343,6 +380,7 @@ def exercise(worker, sns_paths):
     print("PASS idempotent replay, payload conflict, concurrent duplicates and status isolation")
 
     attachments(a, alice, bob)
+    threading_headers(a, mailbox, alice)
 
     fault("defer")
     job = submit(alice, "defer")
@@ -422,11 +460,14 @@ def exercise(worker, sns_paths):
     assert resend_event(one, secrets[0], "delivered", seen)["matched"]
     result = call(alice, "GET", "send/" + seen)
     assert result["status"] == "accepted" and result["recipients"][0]["delivery"] == "delivered", result
-    bounce = {"event_id": "msg_fixed", "bounce": {"type": "Permanent"}}
+    bounce = {"event_id": "msg_fixed", "bounce": {"type": "Permanent", "subType": "General",
+              "message": "No such mailbox", "diagnosticCode": ["smtp; 550 5.1.1 unknown\r\nuser"]}}
     resend_event(one, secrets[0], "bounced", early, **bounce)
     resend_event(one, secrets[0], "bounced", early, **bounce)
     assert sql("SELECT count(*) FROM send_events WHERE event_id='msg_fixed'") == "1"
-    assert call(alice, "GET", "send/" + early)["recipients"][0]["delivery"] == "bounced"
+    bounced = call(alice, "GET", "send/" + early)["recipients"][0]
+    assert (bounced["delivery"], bounced["reason"]) == (
+        "bounced", {"type": "permanent", "detail": "smtp; 550 5.1.1 unknown  user"}), bounced
     submit(alice, "blocked", 422, "recipient_suppressed", to=[USER.upper()])
     settled(bob, submit(bob, "not-blocked"), "accepted")
     call(b, "DELETE", "admin/suppressions/" + USER, status=404)
@@ -436,7 +477,8 @@ def exercise(worker, sns_paths):
     print("PASS Resend signatures, tenant-safe correlation, replay and suppression")
 
     # Switch tenant one to SES while tenant two has a submission in flight.
-    relay_settings = {"provider": "ses", "region": "us-west-2", "username": "AKIASYNTHETIC", "password": "ses/pass+1="}
+    relay_settings = {"provider": "ses", "region": "us-west-2", "username": "AKIASYNTHETIC", "password": "ses/pass+1=",
+                      "configuration_set": "faymail-events"}
     call(a, "PUT", "admin/relay", relay_settings)
     moved = submit(alice, "moved")
     waiting(alice, moved, "relay_not_deployed")
@@ -450,6 +492,8 @@ def exercise(worker, sns_paths):
     [copy] = received(moved)
     assert (copy["host"], copy["login"]) == (SES, ["AKIASYNTHETIC", "ses/pass+1="]), copy
     assert f"X-SES-MESSAGE-TAGS: faymail={moved}" in copy["raw"]
+    assert "X-SES-CONFIGURATION-SET: faymail-events\r\n" in copy["raw"]
+    assert "CONFIGURATION-SET" not in received(flight)[0]["raw"]
     settled(bob, submit(bob, "after-restart"), "accepted")
     wait_for(lambda: len(list(Path(".local/relay/sockets").glob("*.sock"))) == 2)
     assert "key-one" not in config.read_text()
@@ -469,18 +513,22 @@ def exercise(worker, sns_paths):
     sns_event(one, "confirm", SubscribeURL="https://evil.test/", status=401, **subscribe)
     assert sns_event(one, "confirm", SubscribeURL=url, **subscribe)["confirmed"]
     assert sns_paths[-1] == "/?Action=ConfirmSubscription&Token=t", sns_paths
-    mail = {"timestamp": now(), "destination": [USER], "tags": {"faymail": [moved]}}
+    assert call(alice, "GET", "send/" + moved)["message_id"] is None
+    mail = {"timestamp": now(), "messageId": "0101-final-000000", "destination": [USER], "tags": {"faymail": [moved]}}
     delivery = {"eventType": "Delivery", "mail": mail, "delivery": {"timestamp": now(), "recipients": [USER]}}
     sns_event(one, delivery, tamper=True, status=401)
     sns_event(one, delivery, topic=TOPIC + "-other", status=401)
     sns_event(two, delivery, status=404)
     assert sns_event(one, delivery)["matched"]
-    assert call(alice, "GET", "send/" + moved)["recipients"][0]["delivery"] == "delivered"
+    state = call(alice, "GET", "send/" + moved)
+    assert state["recipients"][0]["delivery"] == "delivered"
+    assert state["message_id"] == "<0101-final-000000@us-west-2.amazonses.com>", state
     headers = [{"name": "Message-ID", "value": f"<{crashed}@one.test>"}]
     complaint = {"notificationType": "Complaint", "mail": {"timestamp": now(), "headers": headers},
-                 "complaint": {"timestamp": now(), "complainedRecipients": [{"emailAddress": USER}]}}
+                 "complaint": {"complaintFeedbackType": "abuse", "timestamp": now(), "complainedRecipients": [{"emailAddress": USER}]}}
     assert sns_event(one, complaint)["matched"]
-    assert call(alice, "GET", "send/" + crashed)["status"] == "accepted"
+    state = call(alice, "GET", "send/" + crashed)
+    assert state["status"] == "accepted" and state["recipients"][0]["reason"] == {"type": "abuse", "detail": None}, state
     assert call(a, "GET", "admin")["suppressions"][0]["reason"] == "complained"
     print("PASS SNS signatures, pinned topic, subscription confirmation and SES events")
 

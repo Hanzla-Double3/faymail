@@ -38,6 +38,14 @@ pub struct Content {
     // had before these fields existed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reply_to: Option<String>,
+    /// Message-IDs without angle brackets.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub in_reply_to: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub references: Vec<String>,
+    /// Copied from the send key. It is not part of the request digest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_name: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<Attachment>,
 }
@@ -183,6 +191,7 @@ struct Job {
     suppressed: bool,
     provider: Option<String>,
     version: Option<Uuid>,
+    configuration_set: Option<String>,
 }
 
 /// Base64 in 76-character lines. The library would send text files as text and
@@ -196,9 +205,14 @@ fn encode(data: &[u8]) -> Vec<u8> {
     out.into_bytes()
 }
 
+/// Our own Message-ID, without angle brackets.
+fn message_id(id: Uuid, job: &Job) -> String {
+    let domain = job.address.split_once('@').map_or("", |p| p.1);
+    format!("{id}@{domain}")
+}
+
 fn mime(id: Uuid, job: &Job) -> Result<Vec<u8>> {
     let content = &job.content.0;
-    let domain = job.address.split_once('@').map_or("", |p| p.1);
     let files = job.attachments.as_deref().unwrap_or_default();
     ensure!(
         files.len() == content.attachments.len(),
@@ -208,11 +222,20 @@ fn mime(id: Uuid, job: &Job) -> Result<Vec<u8>> {
     let (to, cc) = job.recipients.split_at(first_cc);
     let list = |addresses: &[String]| addresses.to_vec();
     let mut msg = MessageBuilder::new()
-        .message_id(format!("{id}@{domain}"))
+        .message_id(message_id(id, job))
         .date(job.created)
-        .from(job.address.as_str())
         .to(list(to))
         .subject(content.subject.as_str());
+    msg = match &content.from_name {
+        Some(name) => msg.from((name.as_str(), job.address.as_str())),
+        None => msg.from(job.address.as_str()),
+    };
+    if let Some(parent) = &content.in_reply_to {
+        msg = msg.in_reply_to(parent.as_str());
+    }
+    if !content.references.is_empty() {
+        msg = msg.references(content.references.clone());
+    }
     if !cc.is_empty() {
         msg = msg.cc(list(cc));
     }
@@ -225,6 +248,10 @@ fn mime(id: Uuid, job: &Job) -> Result<Vec<u8>> {
         Some("resend") => msg.header("Resend-Idempotency-Key", raw(id.to_string())),
         _ => msg.header("X-SES-MESSAGE-TAGS", raw(format!("faymail={id}"))),
     };
+    // Restricted to letters, digits, hyphens and underscores when it was saved.
+    if let Some(set) = &job.configuration_set {
+        msg = msg.header("X-SES-CONFIGURATION-SET", raw(set.clone()));
+    }
     if let Some(text) = &content.text {
         msg = msg.text_body(text.as_str());
     }
@@ -253,7 +280,7 @@ impl Worker {
             m.active AND d.verified_at IS NOT NULL AS allowed,
             EXISTS(SELECT 1 FROM suppressions x WHERE x.tenant_id=s.tenant_id
                 AND x.address IN (SELECT lower(r) FROM unnest(s.recipients) r)) AS suppressed,
-            r.provider,r.version
+            r.provider,r.version,r.configuration_set
             FROM sends s JOIN mailboxes m USING(tenant_id,mailbox_id) JOIN domains d USING(tenant_id,domain)
             LEFT JOIN relay_settings r USING(tenant_id)
             WHERE s.tenant_id=$1 AND s.send_id=$2 AND s.lease_id=$3",
@@ -288,11 +315,14 @@ impl Worker {
             Ok(Ok(Some(outcome))) => return done(outcome),
             _ => return done(Retry("relay_unavailable", None)),
         }
+        // Resend keeps our header. SES writes its own, which its events report.
+        let own = (job.provider.as_deref() == Some("resend"))
+            .then(|| format!("<{}>", message_id(id, &job)));
         // Commit the point of no return. A worker that lost its lease, or whose
         // relay settings changed, stops here with nothing sent.
         let mut tx = begin(&self.pool, tenant).await?;
         let current = sqlx::query(
-            "UPDATE sends s SET data_at=clock_timestamp(),lease_expires_at=clock_timestamp()+interval '10 minutes'
+            "UPDATE sends s SET data_at=clock_timestamp(),lease_expires_at=clock_timestamp()+interval '10 minutes',message_id=$5
             WHERE tenant_id=$1 AND send_id=$2 AND lease_id=$3
             AND EXISTS(SELECT 1 FROM relay_settings r WHERE r.tenant_id=s.tenant_id AND r.version=$4)",
         )
@@ -300,6 +330,7 @@ impl Worker {
         .bind(id)
         .bind(lease)
         .bind(version)
+        .bind(own)
         .execute(&mut *tx)
         .await?
         .rows_affected();
@@ -462,6 +493,9 @@ mod tests {
             text: Some(format!(".dot\nsecond\n{}", "x".repeat(5000))),
             html: Some("<p>Olá</p>".into()),
             reply_to: Some("help@one.test".into()),
+            in_reply_to: Some("p9@c.test".into()),
+            references: (0..10).map(|n| format!("p{n}@c.test")).collect(),
+            from_name: Some("Zoë \"Z\" <x@y.test>, Support".into()),
             attachments: [("Jahresabschluß \"1\".csv", "text/csv"), ("a.bin", "x/y")]
                 .map(|(name, kind)| Attachment {
                     name: name.into(),
@@ -486,6 +520,7 @@ mod tests {
             suppressed: false,
             provider: Some("resend".into()),
             version: None,
+            configuration_set: None,
         };
         let id = Uuid::new_v4();
         let raw = mime(id, &job).unwrap();
@@ -495,6 +530,16 @@ mod tests {
         let parsed = crate::inbox::parse(&raw).unwrap();
         assert_eq!(parsed.subject().unwrap().trim(), content.subject.trim());
         assert_eq!(parsed.message_id().unwrap(), format!("{id}@one.test"));
+        let from = parsed.from().unwrap().first().unwrap();
+        assert_eq!(parsed.from().unwrap().iter().count(), 1);
+        assert_eq!(from.address(), Some("alice@one.test"));
+        assert_eq!(from.name(), content.from_name.as_deref());
+        let ids = |list: Option<mail_parser::TextList>| {
+            let list = list.unwrap();
+            list.iter().map(|s| s.to_string()).collect::<Vec<_>>()
+        };
+        assert_eq!(ids(parsed.in_reply_to()), ["p9@c.test"]);
+        assert_eq!(ids(parsed.references()), content.references);
         let text = parsed.text_bodies().next().unwrap().replace("\r\n", "\n");
         assert_eq!(text.trim_end(), content.text.unwrap());
         assert_eq!(parsed.to().unwrap().iter().count(), 2);
