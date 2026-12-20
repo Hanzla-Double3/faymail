@@ -78,6 +78,9 @@ pub async fn run() -> Result<()> {
         if let Err(e) = db::export().await {
             eprintln!("Recipient export failed: {e}");
         }
+        if let Err(e) = end_trials().await {
+            eprintln!("Trial check failed: {e}");
+        }
         if Instant::now() >= due {
             match cleanup().await {
                 Ok(()) => due = Instant::now() + DAY,
@@ -89,6 +92,47 @@ pub async fn run() -> Result<()> {
         }
         sleep(Duration::from_secs(60)).await;
     }
+}
+
+/// Moves accounts whose trial ended to the free allowance, or suspends them
+/// when the platform offers none. Also drops expired platform sessions and links.
+pub async fn end_trials() -> Result<()> {
+    let pool = db::operator().await?;
+    let mut tx = pool.begin().await?;
+    let ended: Vec<(Uuid, String)> = sqlx::query_as(
+        "WITH s AS (SELECT * FROM platform_settings)
+        UPDATE tenants t SET
+            plan=CASE WHEN s.free_enabled THEN 'free' ELSE t.plan END,
+            trial_ends_at=CASE WHEN s.free_enabled THEN NULL ELSE t.trial_ends_at END,
+            quota_bytes=CASE WHEN s.free_enabled THEN s.free_quota_bytes ELSE t.quota_bytes END,
+            daily_recipients=CASE WHEN s.free_enabled THEN s.free_daily_recipients ELSE t.daily_recipients END,
+            max_mailboxes=CASE WHEN s.free_enabled THEN s.free_mailboxes ELSE t.max_mailboxes END,
+            max_domains=CASE WHEN s.free_enabled THEN s.free_domains ELSE t.max_domains END,
+            suspended_at=CASE WHEN s.free_enabled THEN t.suspended_at ELSE coalesce(t.suspended_at,now()) END
+        FROM s WHERE t.plan='trial' AND t.trial_ends_at<now()
+            AND (s.free_enabled OR t.suspended_at IS NULL)
+        RETURNING t.tenant_id,CASE WHEN s.free_enabled THEN 'free' ELSE 'suspended' END",
+    )
+    .fetch_all(&mut *tx)
+    .await?;
+    for (tenant, outcome) in &ended {
+        sqlx::query("INSERT INTO audit_events(tenant_id,action,subject) VALUES($1,'platform.trial_ended',$2)")
+            .bind(tenant)
+            .bind(outcome)
+            .execute(&mut *tx)
+            .await?;
+    }
+    sqlx::query("DELETE FROM platform_sessions WHERE expires_at<now()")
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("DELETE FROM email_tokens WHERE created_at<now()-interval '1 day'")
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    for (tenant, outcome) in ended {
+        println!("Trial ended for {tenant}: {outcome}");
+    }
+    Ok(())
 }
 
 async fn check_secrets(pool: &PgPool) -> Result<usize> {

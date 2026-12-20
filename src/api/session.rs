@@ -31,7 +31,7 @@ pub(super) fn selected(headers: &HeaderMap) -> Option<(Uuid, &str)> {
     cookies(headers).find(|(id, _)| *id == key)
 }
 
-fn cookie(key: Uuid, value: &str, age: u32) -> (header::HeaderName, HeaderValue) {
+pub(super) fn cookie(key: Uuid, value: &str, age: u32) -> (header::HeaderName, HeaderValue) {
     // Browsers accept Secure cookies from loopback HTTP during development.
     let text = format!(
         "fay_{}={value}; Path=/v1; Max-Age={age}; HttpOnly; Secure; SameSite=Strict",
@@ -41,7 +41,7 @@ fn cookie(key: Uuid, value: &str, age: u32) -> (header::HeaderName, HeaderValue)
 }
 
 impl Grant {
-    async fn describe(&mut self) -> Result<Value, sqlx::Error> {
+    pub(super) async fn describe(&mut self) -> Result<Value, sqlx::Error> {
         let (name, address): (String, Option<String>) = sqlx::query_as(
             "SELECT t.name,m.address FROM tenants t LEFT JOIN mailboxes m
             ON m.tenant_id=t.tenant_id AND m.mailbox_id=$2 WHERE t.tenant_id=$1",
@@ -62,6 +62,17 @@ pub(super) async fn create(headers: HeaderMap, mut g: Grant) -> Result<impl Into
     if !headers.contains_key(header::AUTHORIZATION) {
         return Err(UNAUTHORIZED);
     }
+    // IMAP keys are passwords for mail clients and open nothing in a browser.
+    if g.scope == "mail:imap" {
+        return Err(DENIED);
+    }
+    let cookie = start(&mut g).await?;
+    let value = g.describe().await?;
+    Ok(([cookie], g.finish(value).await?))
+}
+
+/// Records a session for the grant's key and returns its cookie.
+pub(super) async fn start(g: &mut Grant) -> Result<(header::HeaderName, HeaderValue), Error> {
     let token = format!(
         "fs_{}_{}",
         g.tenant,
@@ -77,8 +88,7 @@ pub(super) async fn create(headers: HeaderMap, mut g: Grant) -> Result<impl Into
         .bind(g.key)
         .execute(&mut *g.tx)
         .await?;
-    let (value, key) = (g.describe().await?, g.key);
-    Ok(([cookie(key, &token, 12 * 3600)], g.finish(value).await?))
+    Ok(cookie(g.key, &token, 12 * 3600))
 }
 
 /// Every key this browser is signed in with. Cookies for ended sessions are dropped.
@@ -92,6 +102,14 @@ pub(super) async fn list(
     }
     let (mut found, mut ended) = (Vec::new(), Vec::new());
     for (key, token) in cookies(&headers) {
+        if token.starts_with(platform::SESSION_PREFIX) {
+            match platform::check(&app.pool, Some(key), token).await {
+                Ok(_) => found.push(platform::describe(key)),
+                Err(Error(StatusCode::UNAUTHORIZED, _)) => ended.push(cookie(key, "", 0)),
+                Err(e) => return Err(e),
+            }
+            continue;
+        }
         match Grant::from_session(&app.pool, key, token).await {
             Ok(mut g) => {
                 found.push(g.describe().await?);
@@ -110,7 +128,9 @@ pub(super) async fn end(
 ) -> Result<impl IntoResponse, Error> {
     // Works for ended sessions too, so the browser can always drop the cookie.
     let (key, token) = selected(&headers).ok_or(UNAUTHORIZED)?;
-    if let Ok(mut g) = Grant::from_session(&app.pool, key, token).await {
+    if token.starts_with(platform::SESSION_PREFIX) {
+        platform::end(&app.pool, token).await?;
+    } else if let Ok(mut g) = Grant::from_session(&app.pool, key, token).await {
         sqlx::query("DELETE FROM sessions WHERE tenant_id=$1 AND digest=$2")
             .bind(g.tenant)
             .bind(Sha256::digest(token.as_bytes()).to_vec())

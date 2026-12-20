@@ -1,10 +1,10 @@
 # FayMail architecture and delivery plan
 
-**Phases 1–7 complete locally · Live checks open**
+**Phases 1–8 complete locally · Live checks open**
 
 [Phase history and test evidence](PHASES.md) · [Setup and API examples](SETUP.md) · [Agent guide](agent.md)
 
-FayMail is a self-hosted, multi-tenant mail API. Maddy handles SMTP. Clients retrieve mail over HTTP using mailbox-scoped keys. There are no IMAP, JMAP or POP endpoints.
+FayMail is a self-hosted, multi-tenant mail API. Maddy handles SMTP. Clients retrieve mail over HTTP using mailbox-scoped keys. An operator can also offer IMAP, and can run FayMail as a hosted service with sign-up. There are no JMAP or POP endpoints.
 
 ## 1. System boundary
 
@@ -25,6 +25,7 @@ Client → loopback HTTP → faymail api → scoped mailbox queries and download
                               └──────────────── signed delivery callbacks ────────────────────────────┘
 
 Browser → loopback HTTP → faymail api → dashboard pages and cookie sessions
+Mail client → TLS on 993 → faymail imap → the same mailbox rows and stored messages
 PostgreSQL notification jobs → faymail notify-worker → webhook endpoints and browser push services
 ```
 
@@ -58,12 +59,24 @@ An operator runs `tenant-create` to set a tenant name and byte limit and issue i
 | Tenant admin key | Domains, mailbox settings, quotas, held mail recovery, relay and callback settings, send limits, suppressions, unknown sends, scoped keys, notification settings and history, and audit history | None |
 | Mailbox read key | Sync, message detail, raw mail and attachments. Browser push registration with the optional `push_register` grant | None |
 | Mailbox send key | Send from the bound mailbox, with Cc, Reply-To and attachments, and inspect its submissions | None |
+| Mailbox IMAP key | The IMAP password for one mailbox, when the operator offers IMAP and the admin turned it on for that mailbox. It opens no HTTP route | None |
+| Platform key | The operator's console: sign-up, trial and free allowances, and each tenant's plan, limits and suspension. It cannot read mail or tenant settings | None |
 
 The API accepts bearer keys. It returns the secret once and retains a digest, prefix, scope, expiry, last use and revocation state. Requests use a restricted database role and transaction-local tenant context under PostgreSQL row-level security. Mail reads check the mailbox binding too. Tenants configure their own relay credentials. FayMail encrypts them using a separate master key and returns only configuration metadata. Live provider verification remains pending.
 
 **Dashboard sessions.** The browser sends a key once and gets an HttpOnly, Secure, SameSite=Strict cookie for it. The session lasts 12 hours, cannot extend itself and ends when the key is revoked or expires. PostgreSQL stores only its digest. A browser can hold several keys, so each request names one in the `X-FayMail-Key` header. Other sites cannot send that header, because the API never grants CORS access. A cookie without the header is rejected.
 
 The pages come from the same binary. Their Content Security Policy allows only scripts from this origin and requires Trusted Types. Message HTML is sanitized by the server and can contain formatting tags only.
+
+## 2a. Access modes and hosted mode
+
+**IMAP.** `FAY_ACCESS=api,imap` starts the IMAP service. The API stays on in every mode, because the dashboard, sending and administration use it. IMAP is off for each mailbox until an admin turns it on, and it needs its own `mail:imap` key. A read key never works as an IMAP password and an IMAP key never works over HTTP. Turning IMAP off for a mailbox ends its open connections within a minute.
+
+The IMAP server is part of FayMail rather than Maddy, so it reads the same rows under the same row-level security and the same storage. UIDs are the API's message IDs, so they only increase. There is one INBOX. Flags are stored per message and shared by every session of that mailbox. A database notification wakes IDLE sessions. EXPUNGE locks the tenant, marks the message as being removed and returns its bytes to both quotas in one transaction, then deletes the stored object. A redelivery of the same message within 48 hours is still recognized as a retry. Ten failed logins from one address in 15 minutes block that address for the rest of the window. Outside loopback the server only accepts TLS.
+
+**Hosted mode.** `FAY_MODE=saas` serves a product page at `/` and the dashboard at `/app`. A visitor asks for a sign-up link by email. The link creates a tenant on a 14-day trial with an admin key. Owners sign in later with an emailed link, which issues a 12-hour admin key. Links last an hour and work once. Each address gets three links an hour and each client address ten requests. The answer never shows whether an address has an account. System emails go through an ordinary FayMail send key named by `FAY_SYSTEM_SEND_KEY`.
+
+**Plans.** A tenant is self-managed, on a trial, on the free allowance or on a custom plan. Plan tenants cannot change their own storage or sending limits, and their mailbox and domain counts are capped. `maintain` ends expired trials. The operator's settings and tenant table live in tables the runtime role cannot read. The API reaches them only through `SECURITY DEFINER` functions that check the platform key or session.
 
 ## 3. Receiving and durable storage
 
@@ -140,9 +153,20 @@ The [setup guide](SETUP.md) lists the administration and key routes. Invalid key
 | GET /v1/push/key | Return the public VAPID key |
 | POST /v1/push/subscriptions | Register or refresh a browser's Web Push subscription |
 | DELETE /v1/push/subscriptions/{id} | Remove that subscription |
-| POST /v1/session | Exchange a bearer key for a cookie |
+| POST /v1/session | Exchange a bearer key for a cookie. IMAP keys are refused |
 | GET /v1/session | List the keys this browser is signed in with |
 | DELETE /v1/session | End the selected session |
+
+### Hosted mode and platform routes
+
+| Route | Purpose |
+|---|---|
+| GET /v1/info | Mode, product name, IMAP details and, in hosted mode, plans |
+| POST /v1/signup, /v1/signup/complete | Email a sign-up link, then use it to create the account |
+| POST /v1/signin/email, /v1/signin/email/complete | Email a sign-in link, then use it |
+| POST, DELETE /v1/platform/session | Start or end the operator's console session |
+| GET, PUT /v1/platform/settings | Sign-up switch, trial and free allowances |
+| GET /v1/platform/tenants, PUT /v1/platform/tenants/{id} | List tenants and change a plan, limits, trial end or suspension |
 
 ## 5. Notifications
 
@@ -232,12 +256,14 @@ The receiver holds over-quota copies and deliveries to disabled addresses separa
 | 5 · Complete locally · Notifications and UI | Push, webhook, mailbox settings, key management, inbox and delivery history | Offline clients catch up. Invalid signatures, unsafe URLs, expired subscriptions and replay are covered. Real browser push services are still to be tested |
 | 6 · Complete locally · Open-source release | Deployment guide, CI, backups, abuse controls and license | Fresh installations pass both database paths. Restore drill and tenant isolation tests pass |
 | 7 · Complete locally · Richer sending | Cc, Reply-To and attachments in the API and dashboard | Files arrive byte for byte, replays are detected, files are removed with the content and an admin's retry is complete |
-| 8 · Planned · IMAP and SaaS mode | IMAP access, and an optional mode with a product page, sign-up and operator settings for trials and free allowances | To be designed |
+| 8 · Complete locally · IMAP and hosted mode | IMAP alongside the API, a product page, sign-up and sign-in by email, plans, trials and an operator console | Keys stay separate, flags and expunges are shared, quotas return, suspended tenants stop and expired trials move on. Real mail clients are still to be tested |
 
 ## 9. Owner decisions
 
 - FayMail uses the MIT License.
 - Finished sends, with their idempotency keys, and finished notification jobs are deleted after 90 days. `FAY_RETENTION_DAYS` changes this. Unknown sends are never deleted.
-- Received mail stays until a future feature removes it.
+- Received mail stays until an IMAP client expunges it. The API has no delete route.
+- The API is always on. IMAP is optional for the installation and for each mailbox, with its own key.
+- Hosted mode has trials and a free allowance but no billing. Paid plans are custom plans set by the operator.
 
 Defaults are 1,000 recipients per tenant and day, 64 MiB of recovery space per tenant and 600 requests per client address and minute. The operator chooses each tenant's storage limit.

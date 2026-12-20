@@ -38,6 +38,10 @@ fn network(ip: IpAddr) -> IpAddr {
     }
 }
 
+/// Who sent a request, for handlers with limits of their own. None on this host.
+#[derive(Clone, Copy)]
+pub struct Client(pub Option<IpAddr>);
+
 fn client(forwarded: Option<&str>, peer: IpAddr) -> Option<IpAddr> {
     forwarded
         .and_then(|list| list.rsplit(',').next()?.trim().parse().ok())
@@ -78,7 +82,7 @@ impl Limit {
 pub async fn enforce(
     State(limit): State<Limit>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    request: Request,
+    mut request: Request,
     next: Next,
 ) -> Response {
     let forwarded = request.headers().get_all("x-forwarded-for");
@@ -95,6 +99,7 @@ pub async fn enforce(
         )
             .into_response();
     }
+    request.extensions_mut().insert(Client(ip));
     next.run(request).await
 }
 

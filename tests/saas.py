@@ -1,0 +1,213 @@
+"""Hosted mode: product page, sign-up, email sign-in, plans, trials and the
+platform console. System mail is queued and read back from the database."""
+import json
+import os
+from pathlib import Path
+import re
+import subprocess as sp
+import time
+import urllib.error
+import urllib.request
+
+from foundation import BIN, call, cli, prepare, run
+from transport import wait_for
+
+PUBLIC = "https://mail.example.test"
+
+
+def request(method, path, body=None, headers=None, status=200):
+    req = urllib.request.Request(
+        f"http://127.0.0.1:{os.environ['FAY_API_PORT']}{path}", method=method,
+        data=json.dumps(body).encode() if body is not None else None,
+        headers={"Content-Type": "application/json", **(headers or {})})
+    try:
+        res = urllib.request.urlopen(req, timeout=10)
+    except urllib.error.HTTPError as e:
+        res = e
+    raw = res.read()
+    assert res.status == status, (path, res.status, status, raw)
+    return res, raw
+
+
+def api(method, path, body=None, status=200, headers=None):
+    res, raw = request(method, "/v1/" + path, body, headers, status)
+    return (json.loads(raw) if raw.startswith(b"{") else raw), res
+
+
+def sql(statement):
+    return sp.check_output([
+        "docker", "exec", f"fayfoundation{os.getpid()}-db-1", "psql",
+        "-U", "fay_owner", "-d", "faymail", "-v", "ON_ERROR_STOP=1", "-Atc", statement
+    ], text=True).strip()
+
+
+def last_mail(to):
+    text = sql(f"SELECT content->>'text' FROM sends WHERE recipients=ARRAY['{to}'] ORDER BY created_at DESC LIMIT 1")
+    count = int(sql(f"SELECT count(*) FROM sends WHERE recipients=ARRAY['{to}']"))
+    return text, count
+
+
+def link(to, kind):
+    text, _ = last_mail(to)
+    found = re.search(PUBLIC + r"/app#/" + kind + r"/(fl_[0-9a-f]{64})", text)
+    assert found, text
+    return found.group(1)
+
+
+def start(**env):
+    proc = sp.Popen([BIN, "api"], env={**os.environ, **env})
+    wait_for(lambda: proc.poll() is None and up())
+    return proc
+
+
+def up():
+    try:
+        request("GET", "/healthz")
+        return True
+    except (urllib.error.URLError, ConnectionError):
+        return False
+
+
+def cookie_of(res):
+    value = res.headers["Set-Cookie"]
+    assert "HttpOnly" in value and "Path=/v1" in value, value
+    return value.split(";")[0]
+
+
+def exercise():
+    # Self-hosted first: provision the operator's own mailbox for system mail.
+    proc = start()
+    try:
+        assert api("GET", "info")[0]["mode"] == "self-hosted"
+        api("POST", "signup", {"email": "x@user.test"}, 404)
+        res, page = request("GET", "/")
+        assert b"/app.js" in page
+        ops = json.loads(cli("tenant-create", "Operator", "1000000"))["token"]
+        claim = call(ops, "POST", "admin/domains", {"domain": "one.test"})
+        Path("answer").write_text(json.dumps(claim["value"]) + "\n")
+        call(ops, "POST", "admin/domains/one.test/verify")
+        box = call(ops, "POST", "admin/mailboxes", {"address": "hello@one.test"})["mailbox_id"]
+        call(ops, "PUT", "admin/relay", {"provider": "resend", "password": "synthetic"})
+        system = call(ops, "POST", "admin/keys", {"mailbox_id": box, "scope": "mail:send"})["token"]
+        call(ops, "PUT", "admin/quota", {"quota_bytes": 2000000})
+    finally:
+        proc.terminate()
+        proc.wait()
+    print("PASS self-hosted mode has no sign-up and serves the dashboard at the root")
+
+    proc = start(FAY_MODE="saas", FAY_PUBLIC_URL=PUBLIC + "/", FAY_SYSTEM_SEND_KEY=system)
+    try:
+        _, page = request("GET", "/")
+        assert b"/landing.js" in page and b"/app.js" not in page
+        _, app = request("GET", "/app")
+        assert b"/app.js" in app
+        info = api("GET", "info")[0]
+        assert info["mode"] == "saas" and info["signups_open"] is False and info["trial_days"] == 14
+        api("POST", "signup", {"email": "new@user.test"}, 403)
+        # Operator-created tenants keep managing their own limits.
+        call(ops, "PUT", "admin/quota", {"quota_bytes": 3000000})
+
+        platform = json.loads(cli("platform-key"))
+        assert platform["scope"] == "platform"
+        bearer = {"Authorization": "Bearer " + platform["token"]}
+        api("GET", "platform/settings", status=401)
+        api("GET", "platform/settings", headers={"Authorization": "Bearer " + system}, status=401)
+        call(ops, "GET", "platform/tenants", status=401)
+        settings = api("PUT", "platform/settings", {"signups_open": True, "trial_days": 7}, headers=bearer)[0]
+        assert settings["signups_open"] is True and settings["trial_days"] == 7
+        api("PUT", "platform/settings", {"trial_days": 0, "free_enabled": False}, 400, bearer)
+        api("PUT", "platform/settings", {"owner": "x"}, 422, bearer)
+        assert api("GET", "info")[0]["trial"]["mailboxes"] == 5
+        print("PASS platform keys configure sign-up and other keys are refused")
+
+        api("POST", "signup", {"email": "not an address"}, 400)
+        api("POST", "signup", {"email": " New@User.test "}, 202)
+        token = link("new@user.test", "join")
+        api("POST", "signup/complete", {"token": token, "name": ""}, 400)
+        joined, res = api("POST", "signup/complete", {"token": token, "name": "New Co"})
+        session = cookie_of(res)
+        admin = joined["token"]
+        assert joined["scope"] == "admin" and admin.startswith("fm_")
+        api("POST", "signup/complete", {"token": token, "name": "Again"}, 410)
+        keys = api("GET", "session", headers={"Cookie": session, "X-FayMail-Key": joined["key_id"]})[0]["keys"]
+        assert [k["tenant"] for k in keys] == ["New Co"]
+        tenant = call(admin, "GET", "admin")["tenant"]
+        assert tenant["plan"] == "trial" and tenant["max_mailboxes"] == 5 and tenant["owner_email"] == "new@user.test"
+        call(admin, "PUT", "admin/quota", {"quota_bytes": 10**12}, 403)
+        call(admin, "PUT", "admin/sending", {"daily_recipients": 10**6}, 403)
+        print("PASS sign-up by email link creates a trial account once")
+
+        api("POST", "signup", {"email": "new@user.test"}, 202)
+        text, _ = last_mail("new@user.test")
+        assert "already has one" in text and "fl_" not in text
+        api("POST", "signin/email", {"email": "nobody@user.test"}, 202)
+        assert last_mail("nobody@user.test")[1] == 0
+        api("POST", "signin/email", {"email": "new@user.test"}, 202)
+        entered, res = api("POST", "signin/email/complete", {"token": link("new@user.test", "enter")})
+        assert entered["tenant"] == "New Co" and "token" not in entered
+        later = cookie_of(res)
+        api("GET", "admin", headers={"Cookie": later, "X-FayMail-Key": entered["key_id"]})
+        api("POST", "signin/email", {"email": "new@user.test"}, 429)
+        print("PASS email sign-in, existing-account notice, unknown addresses and link limits")
+
+        tenants = api("GET", "platform/tenants", headers=bearer)[0]["tenants"]
+        mine = next(t for t in tenants if t["tenant_id"] == joined["tenant_id"])
+        assert mine["plan"] == "trial" and mine["mailboxes"] == 0
+        assert next(t for t in tenants if t["name"] == "Operator")["plan"] is None
+        path = "platform/tenants/" + joined["tenant_id"]
+        api("PUT", path, {"max_domains": 1}, headers=bearer)
+        call(admin, "POST", "admin/domains", {"domain": "two.test"})
+        call(admin, "POST", "admin/domains", {"domain": "three.test"}, 403)
+        api("PUT", path, {"plan": "gold"}, 400, bearer)
+        api("PUT", path, {}, 400, bearer)
+        api("PUT", "platform/tenants/" + "0" * 8 + "-0000-4000-8000-" + "0" * 12, {"suspended": True}, 404, bearer)
+        api("PUT", path, {"suspended": True}, headers=bearer)
+        call(admin, "GET", "admin", status=403)
+        api("POST", "signin/email", {"email": "new@user.test"}, 429)
+        api("PUT", path, {"suspended": False}, headers=bearer)
+        call(admin, "GET", "admin")
+        print("PASS platform limits, suspension and tenant list")
+
+        api("PUT", path, {"trial_ends_at": "2020-01-01T00:00:00Z"}, headers=bearer)
+        api("PUT", path, {"trial_ends_at": "soon"}, 400, bearer)
+        worker = sp.Popen([BIN, "maintain"])
+        try:
+            wait_for(lambda: call(admin, "GET", "admin")["tenant"]["plan"] == "free", 30)
+        finally:
+            worker.terminate()
+            worker.wait()
+        tenant = call(admin, "GET", "admin")["tenant"]
+        assert tenant["quota_bytes"] == 104857600 and tenant["max_domains"] == 1
+        api("PUT", path, {"plan": "custom", "quota_bytes": 5 * 10**9, "max_mailboxes": None}, headers=bearer)
+        tenant = call(admin, "GET", "admin")["tenant"]
+        assert tenant["plan"] == "custom" and tenant["max_mailboxes"] is None and tenant["quota_bytes"] == 5 * 10**9
+        print("PASS trial expiry moves to the free allowance and custom plans")
+
+        opened, res = api("POST", "platform/session", headers=bearer)
+        console = cookie_of(res)
+        both = "; ".join([console, session])
+        with_console = {"Cookie": both, "X-FayMail-Key": platform["key_id"]}
+        scopes = sorted(k["scope"] for k in api("GET", "session", headers=with_console)[0]["keys"])
+        assert scopes == ["admin", "platform"], scopes
+        api("GET", "platform/tenants", headers=with_console)
+        api("GET", "platform/tenants", headers={"Cookie": both}, status=401)
+        api("GET", "admin", headers=with_console, status=401)
+        cli("platform-key", "revoke", platform["key_id"])
+        api("GET", "platform/settings", headers=bearer, status=401)
+        api("GET", "platform/tenants", headers=with_console, status=401)
+        _, res = api("GET", "session", headers=with_console)
+        assert "Max-Age=0" in res.headers["Set-Cookie"]
+        print("PASS platform console sessions and key revocation")
+    finally:
+        proc.terminate()
+        proc.wait()
+
+
+def checks():
+    cli("migrate")
+    exercise()
+
+
+if __name__ == "__main__":
+    prepare()
+    run(False, checks)

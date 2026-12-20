@@ -26,8 +26,14 @@ has() { grep -q "^$1" .env; }
 # FAY_EDGE=own leaves ports 25, 80 and 443 to the operator's own servers.
 own_edge() { has 'FAY_EDGE=own$'; }
 
+# IMAP runs only when .env offers it.
+offers_imap() { has 'FAY_ACCESS=.*imap'; }
+
 dc() {
-    if ! own_edge; then export COMPOSE_PROFILES=edge; fi
+    profiles=
+    if ! own_edge; then profiles=edge; fi
+    if offers_imap; then profiles=${profiles:+$profiles,}imap; fi
+    export COMPOSE_PROFILES="$profiles"
     set -- -f compose.prod.yaml "$@"
     if has FAY_OWNER_PASSWORD=.; then set -- -f compose.db.yaml "$@"; fi
     docker compose -p "${FAY_PROJECT:-faymail}" "$@"
@@ -48,6 +54,9 @@ match_server() {
 prepare() {
     [ -f .env ] || die "no .env. Run ./deploy init HOSTNAME or see docs/deployment.md"
     if has FAY_EDGE=. && ! own_edge; then die "FAY_EDGE must be own or empty"; fi
+    if own_edge && offers_imap && ! has FAY_IMAP_TLS_CERT=.; then
+        die "with FAY_EDGE=own, IMAP needs FAY_IMAP_TLS_CERT and FAY_IMAP_TLS_KEY. See docs/deployment.md"
+    fi
     mkdir -p .local/routes .local/queue .local/sockets .local/caddy .local/objects
 }
 database() {
@@ -78,6 +87,7 @@ up)
     faymail routes-db
     # Compose leaves the containers of a disabled profile running.
     if own_edge; then dc rm -fs caddy maddy; fi
+    if ! offers_imap; then dc rm -fs imap; fi
     dc up -d --remove-orphans
     dc up -d --wait --no-deps --no-recreate api
     if own_edge; then

@@ -5,7 +5,8 @@ import {
 
 const MB = 1048576;
 const live = (k) => !k.revoked_at && (!k.expires_at || new Date(k.expires_at) > new Date());
-const access = (k) => k.scope === "admin" ? "Admin" : k.scope === "mail:send" ? "Send" : k.push_register ? "Read and push" : "Read";
+const access = (k) => k.scope === "admin" ? "Admin" : k.scope === "mail:send" ? "Send" : k.scope === "mail:imap" ? "IMAP" : k.push_register ? "Read and push" : "Read";
+const PLANS = { trial: "Trial", free: "Free", custom: "Custom" };
 const modes = { off: "Off", push: "Push", webhook: "Webhook" };
 /** Keep the exact byte count unless someone edits the rounded number. */
 const toMb = (n) => n == null ? "" : String(+(n / MB).toFixed(2));
@@ -60,10 +61,13 @@ async function overview(key, _, { reload }) {
       ? h("ul", { class: "divide-y divide-line border-y border-line" }, issues.map(([to, text, next]) => h("li", { class: "py-3" },
         h("a", { class: "font-medium", href: base + to }, text), h("p", { class: "text-muted" }, next))))
       : h("p", { class: "text-muted" }, "Nothing right now. Failed notifications, unknown sends and held mail show up here.")),
+    d.tenant.plan && plan(d),
     section("Usage", null, h("div", { class: "max-w-md space-y-5" },
       usage("Storage", d.tenant.used_bytes, d.tenant.quota_bytes, bytes),
-      usage("Recipients today (UTC)", spent, d.tenant.daily_recipients)),
-    h("details", { class: "max-w-md" }, h("summary", { class: "text-accent" }, "Change storage limit"),
+      usage("Recipients today (UTC)", spent, d.tenant.daily_recipients),
+      d.tenant.max_mailboxes != null && usage("Mailboxes", d.mailboxes.length, d.tenant.max_mailboxes),
+      d.tenant.max_domains != null && usage("Domains", d.domains.length, d.tenant.max_domains)),
+    !d.tenant.plan && h("details", { class: "max-w-md" }, h("summary", { class: "text-accent" }, "Change storage limit"),
       h("div", { class: "pt-4" }, form({ action: "Save limit",
         fields: [field({ label: "Storage limit in MB", name: "mb", type: "number", min: "0.01", step: "any", required: true, value: toMb(d.tenant.quota_bytes) })],
         save: async ({ mb }) => {
@@ -72,6 +76,16 @@ async function overview(key, _, { reload }) {
           reload();
         } })))),
   ) };
+}
+
+/** Hosted accounts: what the plan is and when the trial ends. */
+function plan(d) {
+  const t = d.tenant;
+  const left = t.trial_ends_at && Math.max(0, Math.ceil((new Date(t.trial_ends_at) - new Date()) / 86400000));
+  return section("Plan", null, h("div", { class: "notice max-w-md space-y-1" },
+    h("div", { class: "flex items-center gap-2" }, h("h3", {}, PLANS[t.plan] ?? t.plan), t.suspended_at && badge("Suspended", "bad")),
+    t.plan === "trial" && h("p", {}, `${left === 1 ? "1 day" : left + " days"} left. The trial ends on `, when(t.trial_ends_at, true), "."),
+    h("p", { class: "text-muted" }, "The service sets this account's limits. Ask it for more room.")));
 }
 
 async function domains(key, _, { reload }) {
@@ -117,7 +131,7 @@ function mailbox(key, box, d, { base, call, change, signIn }) {
   const held = d.recovery.find((r) => r.mailbox_id === box.mailbox_id);
   const hook = d.webhooks.find((w) => w.mailbox_id === box.mailbox_id);
   const devices = d.subscriptions.filter((s) => s.mailbox_id === box.mailbox_id);
-  const settings = (active, quota) => ["PUT", path, { active, quota_bytes: quota }];
+  const settings = (active, quota, imap) => ["PUT", path, { active, quota_bytes: quota, ...(imap != null && { imap }) }];
 
   const url = field({ label: "Webhook URL", name: "url", type: "url", placeholder: "https://example.com/hooks/mail", value: hook?.url ?? "",
     hint: "A public https:// address. FayMail signs every event with a secret shown once. A new URL gets a new secret." });
@@ -153,6 +167,7 @@ function mailbox(key, box, d, { base, call, change, signIn }) {
       save: ({ mode, url }) => saveNotify(mode === "webhook" ? { mode, url: url.trim() } : { mode }) }), shown),
     section("Keys", "Each key opens this mailbox only. Reading and sending use separate keys.",
       keyTable(d.keys.filter((k) => k.mailbox_id === box.mailbox_id && live(k)), null, { change }), h("h3", { class: "pt-2" }, "Create a key"), issueForm([box], call, signIn)),
+    d.access?.imap && imapSection(box, d, { call, change, settings }),
     section("Storage", null, form({ action: "Save limit",
       fields: [field({ label: "Storage limit in MB", name: "mb", type: "number", min: "0.01", step: "any", value: toMb(box.quota_bytes),
         hint: `Using ${bytes(box.used_bytes)}. Leave empty to share the tenant limit.` })],
@@ -165,6 +180,33 @@ function mailbox(key, box, d, { base, call, change, signIn }) {
       : section("This mailbox is disabled", "Its keys do not work, and new mail is held.",
         button("Enable mailbox", () => change("Mailbox enabled", ...settings(true, box.quota_bytes)), "btn-primary")),
   ) };
+}
+
+/** Mail clients sign in with the address and a key made for IMAP only. */
+function imapSection(box, d, { call, change, settings }) {
+  const server = d.access.imap;
+  const shown = h("div", {});
+  const row = (label, value, copy) => h("div", { class: "flex flex-wrap items-center gap-x-3 gap-y-1 py-2" },
+    h("dt", { class: "w-28 text-muted" }, label), h("dd", { class: "code min-w-0 flex-1" }, value), copy && copyButton(value));
+  if (!box.imap) return section("IMAP", "Let mail clients such as Thunderbird or Apple Mail read this mailbox. Reading over the API keeps working.",
+    button("Turn on IMAP", () => change("IMAP turned on", ...settings(box.active, box.quota_bytes, true)), "btn-primary"));
+  return section("IMAP", "Mail clients see one INBOX. Deleting a message there removes it for every client and the API.",
+    h("dl", { class: "max-w-xl divide-y divide-line border-y border-line" },
+      row("Server", server.host, true), row("Port", String(server.port)),
+      row("Security", server.tls ? "SSL/TLS" : "None. Loopback only"), row("Username", box.address, true),
+      row("Password", "An IMAP key from below")),
+    h("p", { class: "hint max-w-xl" }, "In your client, set deleted messages to be removed at once. FayMail has no Trash, Sent or other folders, and does not store messages a client uploads."),
+    h("div", { class: "flex flex-wrap gap-2" },
+      button("Create IMAP key", async () => {
+        const key = await call("POST", "/keys", { mailbox_id: box.mailbox_id, scope: "mail:imap" });
+        shown.replaceChildren(secret({ title: "IMAP password", value: key.token,
+          text: "Enter it as the password in your mail client now. It is not shown again, and it works only for IMAP on this mailbox." }));
+      }, "btn-primary"),
+      button("Turn off IMAP", async () => {
+        if (await confirm({ title: "Turn off IMAP?", text: "Mail clients are disconnected within a minute. IMAP keys stay, and work again if you turn IMAP back on.", action: "Turn off IMAP", danger: true }))
+          await change("IMAP turned off", ...settings(box.active, box.quota_bytes, false));
+      }, "btn-danger")),
+    shown);
 }
 
 function keyTable(keys, d, { change }) {
@@ -242,7 +284,8 @@ async function sending(key, _, { reload }) {
           form({ action: "Save topic", fields: [field({ label: "SNS topic ARN", name: "arn", required: true, value: hooks.get("ses")?.topic_arn ?? "", placeholder: "arn:aws:sns:us-east-1:123456789012:faymail", spellcheck: "false",
             hint: "Set the topic's SignatureVersion to 2." })],
           save: ({ arn }) => change("Topic saved", "PUT", "/callbacks", { provider: "ses", topic_arn: arn.trim() }) })))),
-    section("Daily limit", null, form({ action: "Save limit", fields: [field({ label: "Recipients per day", name: "n", type: "number", min: "0", max: "2147483647", step: "1", required: true,
+    d.tenant.plan ? section("Daily limit", `${d.tenant.daily_recipients.toLocaleString()} recipients a day, set by your plan. It resets at midnight UTC.`)
+    : section("Daily limit", null, form({ action: "Save limit", fields: [field({ label: "Recipients per day", name: "n", type: "number", min: "0", max: "2147483647", step: "1", required: true,
       value: String(d.tenant.daily_recipients), hint: "Resets at midnight UTC. Zero stops new messages." })],
     save: ({ n }) => change("Daily limit saved", "PUT", "/sending", { daily_recipients: Number(n) }) })),
     section("Blocked recipients", "FayMail blocks an address after a permanent bounce or a spam complaint. The newest 100 are listed.",
@@ -290,12 +333,14 @@ const ACTIONS = {
   "mailbox.recovered": "Held mail released", "mailbox.notifications.off": "Notifications turned off", "mailbox.notifications.push": "Push notifications turned on",
   "mailbox.notifications.webhook": "Webhook saved", "notification.replayed": "Notification replayed", "relay.updated": "Sending provider changed",
   "send.resolved.accepted": "Unknown send marked accepted", "send.resolved.failed": "Unknown send marked failed", "send.resolved.retry": "Unknown send queued again",
+  "admin.email_sign_in": "Signed in by email link", "platform.updated": "Plan or limits changed by the service",
+  "platform.trial_ended": "Trial ended", "tenant.signed_up": "Account created",
   "suppression.added": "Address blocked", "suppression.removed": "Address unblocked", "tenant.quota": "Storage limit changed", "tenant.sending": "Daily limit changed",
 };
 async function activity(key, _, { reload }) {
   const { call } = context(key, reload), d = await call("GET", "");
   const prefix = new Map(d.keys.map((k) => [k.key_id, k.prefix]));
-  const subject = (a) => d.mailboxes.find((m) => m.mailbox_id === a.subject)?.address ?? (prefix.has(a.subject) ? prefix.get(a.subject) + "…" : a.action.startsWith("tenant.") ? "" : a.subject);
+  const subject = (a) => d.mailboxes.find((m) => m.mailbox_id === a.subject)?.address ?? (prefix.has(a.subject) ? prefix.get(a.subject) + "…" : a.action.startsWith("tenant.") || a.action.startsWith("platform.") ? "" : a.subject);
   return { node: page("Activity", h("p", { class: "-mt-5 mb-6 text-muted" }, "The last 50 changes to this tenant."),
     table(["Change", "Subject", "By key", "When"], d.audit.map((a) => [ACTIONS[a.action] ?? a.action, h("span", { class: "break-all" }, subject(a)),
       a.actor ? h("span", { class: "code" }, (prefix.get(a.actor) ?? "Unknown") + "…") : "Operator", when(a.occurred_at)]), "No changes yet.")) };

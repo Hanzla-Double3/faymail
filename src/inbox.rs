@@ -72,7 +72,7 @@ async fn duplicate(tx: &mut Tx, obj: &Object, sender: &str, hash: &[u8]) -> Resu
     Ok(sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM mail
         WHERE tenant_id=$1 AND mailbox_id=$2 AND checksum=$3 AND envelope_from=$4
-        AND state IN ('ready','held') AND received_at>clock_timestamp()-interval '48 hours')",
+        AND state IN ('ready','held','removing','removed') AND received_at>clock_timestamp()-interval '48 hours')",
     )
     .bind(obj.tenant)
     .bind(obj.mailbox)
@@ -208,7 +208,31 @@ pub async fn cleanup() -> Result<()> {
         tx.commit().await?;
         removed += 1;
     }
-    println!("Removed {removed} abandoned uploads");
+    // Mail removed over IMAP whose stored copy the IMAP process did not delete.
+    let leftover: Vec<(Uuid, Uuid, Uuid)> = sqlx::query_as(
+        "SELECT tenant_id,mailbox_id,object_id FROM mail WHERE backend=$1 AND state='removing'",
+    )
+    .bind(store.name())
+    .fetch_all(&pool)
+    .await?;
+    for (tenant, mailbox, id) in &leftover {
+        let obj = Object {
+            tenant: *tenant,
+            mailbox: *mailbox,
+            id: *id,
+        };
+        store.delete(&obj).await?;
+        sqlx::query("UPDATE mail SET state='removed' WHERE tenant_id=$1 AND mailbox_id=$2 AND object_id=$3 AND state='removing'")
+            .bind(tenant)
+            .bind(mailbox)
+            .bind(id)
+            .execute(&pool)
+            .await?;
+    }
+    println!(
+        "Removed {removed} abandoned uploads and {} deleted messages",
+        leftover.len()
+    );
     Ok(())
 }
 

@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta name="description" content="Mailboxes on your own domain that your code reads over a JSON API or IMAP, sending through your own Resend or Amazon SES account.">
+<title>FayMail · Mailboxes your code can read</title>
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/app.css">
+<script type="module" src="/landing.js"></script>
+</head>
+<body class="landing">
+<header class="mx-auto flex max-w-6xl items-center justify-between px-5 py-5 md:px-8">
+  <a href="/" class="flex items-center gap-2.5 text-ink no-underline hover:no-underline">
+    <img src="/icon.svg" alt="" class="size-7">
+    <span class="text-[15px] font-semibold tracking-tight" data-name>FayMail</span>
+  </a>
+  <nav class="flex items-center gap-1">
+    <a class="btn btn-quiet" href="#how">How it works</a>
+    <a class="btn btn-quiet max-sm:hidden" href="#plans">Plans</a>
+    <a class="btn" href="/app">Sign in</a>
+  </nav>
+</header>
+
+<main>
+  <section class="mx-auto grid max-w-6xl items-center gap-12 px-5 pt-10 pb-20 md:px-8 lg:grid-cols-[1.05fr_1fr] lg:pt-16">
+    <div>
+      <p class="eyebrow">Mail API for developers</p>
+      <h1 class="hero-title">Mailboxes your code can&nbsp;read.</h1>
+      <p class="mt-5 max-w-xl text-base leading-relaxed text-muted md:text-[17px]">
+        Receive mail on your own domain and read it over a JSON API<span data-imap-inline hidden> or IMAP</span>.
+        Send through your own Resend or Amazon SES account, with keys that keep reading and sending apart.
+      </p>
+      <form id="signup" class="mt-8 max-w-md" novalidate>
+        <label for="email" class="mb-1.5 block text-[13px] font-medium">Work email</label>
+        <div class="flex gap-2 max-sm:flex-col">
+          <input id="email" name="email" type="email" autocomplete="email" required class="input h-10" placeholder="you@company.com">
+          <button class="btn btn-primary h-10 px-4" type="submit" data-cta>Start free trial</button>
+        </div>
+        <p class="hint mt-2" data-note>We email you a link to finish. No password and no card.</p>
+        <p class="error mt-2" role="alert" data-error hidden></p>
+      </form>
+      <div id="sent" class="notice mt-8 max-w-md" role="status" tabindex="-1" hidden>
+        <p class="font-medium">Check your inbox</p>
+        <p class="mt-1 text-muted">If <span class="font-medium text-ink" data-sent-to></span> can sign up, a link is on its way. It works once, within an hour.</p>
+      </div>
+      <noscript><p class="hint mt-6">Sign-up needs JavaScript. <a href="/app">Sign in</a> works with a key.</p></noscript>
+    </div>
+
+    <figure class="code-card" aria-label="Reading new mail with the API">
+      <div class="flex items-center gap-1.5 border-b border-line px-4 py-3">
+        <span class="dot"></span><span class="dot"></span><span class="dot"></span>
+        <figcaption class="ml-2 font-mono text-xs text-muted">Read new mail</figcaption>
+      </div>
+<pre class="code-block"><span class="c-mute">$</span> curl -X POST https://<span data-host>mail.example.com</span>/v1/mail/sync \
+    -H <span class="c-str">"Authorization: Bearer $READ_KEY"</span> \
+    -d <span class="c-str">'{"last_email_id":"41"}'</span>
+
+{
+  <span class="c-key">"emails"</span>: [{
+    <span class="c-key">"id"</span>: <span class="c-str">"42"</span>,
+    <span class="c-key">"from"</span>: <span class="c-str">"orders@shop.example"</span>,
+    <span class="c-key">"subject"</span>: <span class="c-str">"Your receipt"</span>,
+    <span class="c-key">"attachments"</span>: [{ <span class="c-key">"filename"</span>: <span class="c-str">"receipt.pdf"</span> }]
+  }],
+  <span class="c-key">"last_email_id"</span>: <span class="c-str">"42"</span>
+}</pre>
+    </figure>
+  </section>
+
+  <section id="how" class="border-y border-line bg-side">
+    <div class="mx-auto max-w-6xl px-5 py-20 md:px-8">
+      <h2 class="section-title">Built around separate keys</h2>
+      <p class="mt-3 max-w-2xl text-muted">Every mailbox has its own credentials. Your admin key manages domains and keys but cannot open a single message.</p>
+      <ol class="mt-12 grid gap-x-10 gap-y-10 md:grid-cols-3">
+        <li class="step">
+          <span class="step-n">1</span>
+          <h3>Verify a domain</h3>
+          <p>Add one TXT record to prove the domain is yours, then point its MX at the service.</p>
+        </li>
+        <li class="step">
+          <span class="step-n">2</span>
+          <h3>Create mailboxes</h3>
+          <p>Each mailbox gets a read key, a send key<span data-imap-inline hidden> and, if you want one, an IMAP password</span>. Revoke any of them alone.</p>
+        </li>
+        <li class="step">
+          <span class="step-n">3</span>
+          <h3>Read and send</h3>
+          <p>Sync new mail by cursor, get a webhook or push notice when it arrives, and send with an idempotency key.</p>
+        </li>
+      </ol>
+    </div>
+  </section>
+
+  <section class="mx-auto max-w-6xl px-5 py-20 md:px-8">
+    <div class="grid gap-x-12 gap-y-12 md:grid-cols-2">
+      <div class="feature">
+        <h3>Your sending reputation</h3>
+        <p>Outgoing mail leaves through your own Resend or Amazon SES account. Delivery reports come back to the send that caused them.</p>
+      </div>
+      <div class="feature">
+        <h3>No duplicate sends</h3>
+        <p>Requests carry an idempotency key. When the outcome of a send is unclear, it is marked unknown, never retried behind your back.</p>
+      </div>
+      <div class="feature">
+        <h3>Notices without content</h3>
+        <p>Signed webhooks and browser push say that mail arrived. Addresses, subjects and bodies stay out of every notice.</p>
+      </div>
+      <div class="feature" data-imap-feature hidden>
+        <h3>IMAP when you need it</h3>
+        <p>Turn on IMAP for a mailbox and read it in any mail client, with a password that works for that mailbox only.</p>
+      </div>
+      <div class="feature" data-api-feature>
+        <h3>A dashboard for people too</h3>
+        <p>Read, search and send from the browser with the same keys. Sessions never expose the key to page scripts.</p>
+      </div>
+    </div>
+  </section>
+
+  <section id="plans" class="border-t border-line">
+    <div class="mx-auto max-w-6xl px-5 py-20 md:px-8">
+      <h2 class="section-title">Start without a card</h2>
+      <p class="mt-3 max-w-2xl text-muted" data-plans-intro>Sign up with your email address. Limits apply to your whole account.</p>
+      <div class="mt-10 grid gap-5 md:grid-cols-2" data-plans></div>
+      <p class="hint mt-6">Need more room? Higher limits are arranged per account after you sign up.</p>
+    </div>
+  </section>
+</main>
+
+<footer class="border-t border-line">
+  <div class="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3 px-5 py-8 text-[13px] text-muted md:px-8">
+    <span><span data-runs-on hidden><span data-name>FayMail</span> runs on </span><a href="https://github.com/Hanzla-Double3/faymail">FayMail</a>, open source under the MIT licence.</span>
+    <a href="/app">Sign in to the dashboard</a>
+  </div>
+</footer>
+<div id="toasts" role="status" aria-live="polite"></div>
+</body>
+</html>

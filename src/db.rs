@@ -29,6 +29,14 @@ pub async fn runtime() -> Result<PgPool> {
         safe,
         "DATABASE_URL must use a restricted role subject to row-level security"
     );
+    // Platform tables are reached only through functions.
+    let sealed: bool = sqlx::query_scalar("SELECT NOT bool_or(has_table_privilege(tbl,'SELECT,INSERT,UPDATE,DELETE'))
+        FROM unnest(ARRAY['platform_settings','email_tokens','platform_keys','platform_sessions']) tbl")
+        .fetch_one(&pool).await?;
+    ensure!(
+        sealed,
+        "DATABASE_URL must not have privileges on platform tables"
+    );
     Ok(pool)
 }
 
@@ -59,8 +67,11 @@ pub async fn migrate() -> Result<()> {
         GRANT SELECT,UPDATE(quota_bytes,used_bytes,daily_recipients,sent_on,sent_recipients) ON tenants TO {role};
         GRANT SELECT,INSERT,UPDATE ON domains,mailboxes,api_keys,relay_settings TO {role};
         GRANT SELECT,INSERT ON audit_events,mail_events TO {role};
-        GRANT SELECT,INSERT,DELETE,UPDATE(state,email_id) ON mail TO {role};
-        GRANT EXECUTE ON FUNCTION fay_route(text),fay_promote(uuid,uuid,uuid),fay_claim_send(),fay_claim_notification() TO {role};
+        GRANT SELECT,INSERT,DELETE,UPDATE(state,email_id,flags,modseq) ON mail TO {role};
+        GRANT EXECUTE ON FUNCTION fay_route(text),fay_promote(uuid,uuid,uuid),fay_claim_send(),fay_claim_notification(),
+            fay_platform_auth(uuid,bytea),fay_platform_session(uuid,bytea,boolean),fay_platform_settings(),
+            fay_platform_configure(jsonb),fay_platform_tenants(),fay_platform_update(uuid,jsonb),
+            fay_email_token(text,bytea,text),fay_sign_up(bytea,uuid,text),fay_sign_in(bytea) TO {role};
         GRANT SELECT,INSERT,UPDATE ON sends,callback_settings TO {role};
         GRANT SELECT,INSERT ON send_events TO {role};
         GRANT SELECT,INSERT,DELETE ON suppressions TO {role};
@@ -139,4 +150,32 @@ pub async fn export() -> Result<()> {
         table.insert(addr, relay.unwrap_or_default());
     }
     super::write_routes(table)
+}
+
+/// Issues a platform console key, or revokes one. Operator only.
+pub async fn platform_key(revoke: Option<Uuid>) -> Result<()> {
+    let pool = operator().await?;
+    if let Some(id) = revoke {
+        let done = sqlx::query(
+            "UPDATE platform_keys SET revoked_at=coalesce(revoked_at,now()) WHERE key_id=$1",
+        )
+        .bind(id)
+        .execute(&pool)
+        .await?
+        .rows_affected();
+        ensure!(done == 1, "no such platform key");
+        println!("Revoked platform key {id}");
+        return Ok(());
+    }
+    let secret = hex::encode(random::<[u8; 32]>());
+    let token = format!("fp_{secret}");
+    let id: Uuid = sqlx::query_scalar(
+        "INSERT INTO platform_keys(prefix,digest) VALUES($1,$2) RETURNING key_id",
+    )
+    .bind(&secret[..10])
+    .bind(Sha256::digest(token.as_bytes()).to_vec())
+    .fetch_one(&pool)
+    .await?;
+    println!("{}", json!({"key_id":id,"scope":"platform","token":token}));
+    Ok(())
 }

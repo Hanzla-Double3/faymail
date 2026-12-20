@@ -123,8 +123,24 @@
 
 **Operational limits** — Caddy and Maddy can only be replaced together. The other mail server must run with FayMail's user ID and decides which senders to refuse. Only Caddy and Maddy were tested.
 
-## Phase 8 · IMAP and SaaS mode · Planned
+## Phase 8 · IMAP and SaaS mode · Complete locally
 
-IMAP access, and an optional mode set in `.env` with a product page, sign-up by email and operator settings for trials and free allowances. The design is still open.
+- Added `FAY_ACCESS`. `api` is the default. `api,imap` adds IMAP alongside the API, and the API cannot be switched off. An admin then turns IMAP on per mailbox and issues a `mail:imap` key, which is the IMAP password and opens no HTTP route.
+- Added `faymail imap`, an IMAP4rev1 server inside FayMail that reads the same PostgreSQL rows and stored messages. It has one INBOX with shared flags, IDLE, SEARCH, UID commands and EXPUNGE. EXPUNGE deletes the message and returns its bytes to both quotas. In production it listens on port 993 with Caddy's certificate.
+- Added `FAY_MODE=saas` with a product page at `/`, sign-up by email link, sign-in by email link and a dashboard at `/app`. Self-hosted mode is the default and unchanged.
+- Added a platform operator. `faymail platform-key` issues a platform key for the dashboard's Platform pages. The operator opens or closes sign-up, sets the trial length and the trial and free allowances, and changes any tenant's plan, limits, trial end or suspension.
+- Tenants on a plan get limits for storage, daily recipients, mailboxes and domains. They cannot raise them themselves. `maintain` moves expired trials to the free allowance or suspends them when free accounts are off. Suspended tenants still receive mail but cannot use keys, sessions or IMAP.
+- Platform data stays out of reach of the runtime role. The API reaches it only through narrow database functions.
+
+**Evidence** — The [IMAP suite](tests/imap.py) runs with local storage and with S3-compatible storage. It covers key separation, FETCH, BODYSTRUCTURE, ENVELOPE, SEARCH, flags shared between sessions, IDLE wake-ups, EXPUNGE with quota return, redelivery after an expunge, TLS, the per-mailbox switch, refusals and the failure limit. The [SaaS suite](tests/saas.py) covers self-hosted behaviour, sign-up, existing-account notices, email sign-in, link limits, plan limits, suspension, trial expiry, custom plans and platform sessions with revocation. The [deployment suite](tests/deploy.py) runs IMAP on port 993 with Caddy's certificate as an unprivileged user.
+
+**Findings** — `no-new-privileges` stops a file capability from taking effect, so a service with it cannot bind a port below 1024 even with `NET_BIND_SERVICE`. Caddy already ran without that option. The IMAP service does too and uses a separate copy of the binary that carries the capability, so every other FayMail service keeps `no-new-privileges`. The deployment suite runs IMAP on the real port 993 to prove it. Caddy's ports 80 and 443 are still only tested as high ports.
+
+**Not yet verified live**
+
+- Real mail clients such as Thunderbird, Apple Mail and Outlook against a public server.
+- Sign-up and sign-in emails through a real provider.
+
+**Operational limits** — IMAP has only the INBOX. APPEND, COPY, MOVE, folders and custom keywords are refused, so clients cannot save sent copies or drafts on the server. Expunged mail is gone, but the API cursor never moves back. There is no billing. Paid plans are custom plans set by the operator.
 
 See the [architecture](ARCHITECTURE.md) for release gates and the [setup guide](SETUP.md#9-repeatable-checks) for verification commands.
