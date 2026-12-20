@@ -241,6 +241,15 @@ def own_edge():
         assert not [a for a in listening for name in ("smtp", "http", "https") if a.endswith(f":{site.ports[name]}")], listening
         print("PASS the bundled Caddy and Maddy are removed and stay off")
 
+        settings = Path(".env").read_text()
+        Path(".env").write_text(settings + "FAY_COMPOSE_OVERRIDE=limits.yaml\n")
+        assert "names a missing file" in deploy("up", ok=False)
+        Path("limits.yaml").write_text("services:\n  api: {mem_limit: 300m}\n  receive: {mem_limit: 200m}\n")
+        deploy("up")
+        limits = {s: json.loads(sp.check_output(["docker", "inspect", container(s)]))[0]["HostConfig"]["Memory"] for s in ("api", "receive", "maintain")}
+        assert limits == {"api": 300 << 20, "receive": 200 << 20, "maintain": 0}, limits
+        print("PASS the operator's Compose file applies on every ./deploy up")
+
         site.certs = "own"
         Path("own").mkdir()
         Path("own.Caddyfile").write_text("{\n\tadmin off\n\tlocal_certs\n\tskip_install_trust\n}\n"

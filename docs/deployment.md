@@ -43,6 +43,25 @@ FAY_PRODUCT_NAME=Example Mail
 
 Create a tenant for yourself, a mailbox such as `hello@example.org` and a send key for it, then add `FAY_SYSTEM_SEND_KEY=` with that key and run `./deploy up` again. Sign-up and sign-in emails come from that mailbox. Run `./deploy platform-key`, sign in with the key at `https://mail.example.org/app` and open sign-up on the Platform settings page. Sign-up stays closed until you do.
 
+### Change the Compose settings
+
+To change container settings such as memory limits, write your own Compose file and name it in `.env`. `./deploy` applies it after FayMail's files on every command, including upgrades.
+
+```yaml
+# limits.yaml
+services:
+  api: {mem_limit: 512m}
+  receive: {mem_limit: 256m}
+  send-worker: {mem_limit: 256m}
+```
+
+```sh
+echo FAY_COMPOSE_OVERRIDE=limits.yaml >> .env
+./deploy up
+```
+
+`./deploy compose config` shows the combined result. The sending relay is a separate Compose project. Set `FAY_RELAY_OVERRIDE=FILE` in the environment when running `./deploy relay` to change it. An override can also undo FayMail's protections, such as the read-only file system, so change only what you need.
+
 ### Use your own PostgreSQL
 
 Skip `init`. Copy `.env.example` to `.env`, run `chmod 600 .env`, fill in both database URLs and the master key, and set `FAY_HOSTNAME`. Create the two logins as described in the [setup guide](../SETUP.md#1-pick-one-postgresql-setup). `./deploy up` then starts everything except a database.
