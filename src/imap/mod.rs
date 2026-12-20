@@ -228,13 +228,25 @@ impl Shared {
             None => false,
         }
     }
-    pub fn failed(&self, ip: IpAddr) {
-        let mut limits = self.limits();
-        if limits.failures.len() > 100_000 {
-            limits.failures.clear();
+    /// Count a failed sign-in and log it with the client address, one line
+    /// each, so that tools such as fail2ban can act on it.
+    pub fn failed(&self, ip: IpAddr, service: &str) {
+        let n = {
+            let mut limits = self.limits();
+            if limits.failures.len() > 100_000 {
+                limits.failures.clear();
+            }
+            let entry = limits.failures.entry(ip).or_insert((Instant::now(), 0));
+            entry.1 += 1;
+            entry.1
+        };
+        eprintln!("Failed sign-in: service={service} ip={ip} failures={n}");
+        if n == FAILURES {
+            eprintln!(
+                "Blocking sign-ins: ip={ip} for {} minutes",
+                FAILURE_WINDOW.as_secs() / 60
+            );
         }
-        let entry = limits.failures.entry(ip).or_insert((Instant::now(), 0));
-        entry.1 += 1;
     }
 }
 
