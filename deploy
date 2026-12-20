@@ -8,7 +8,7 @@ umask 077
 usage() {
     cat >&2 <<'TEXT'
 ./deploy init HOSTNAME     Generate .env with a local database and new secrets
-./deploy up                Build, migrate and start or upgrade everything
+./deploy up                Migrate and start, upgrade or roll back everything
 ./deploy relay             Activate tenants' provider settings for sending
 ./deploy backup [DIR]      Save the database and local mail. Default: backups/
 ./deploy restore DIR       Load a backup into an empty installation
@@ -81,7 +81,8 @@ TEXT
     ;;
 up)
     prepare
-    if [ -z "${FAY_IMAGE:-}" ]; then docker build -t faymail:local .; fi
+    # A published image replaces the local build.
+    if [ -z "${FAY_IMAGE:-}" ] && ! has FAY_IMAGE=.; then docker build -t faymail:local .; fi
     database
     faymail migrate
     faymail routes-db

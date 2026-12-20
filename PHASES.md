@@ -123,6 +123,18 @@
 
 **Operational limits** — Caddy and Maddy can only be replaced together. The other mail server must run with FayMail's user ID and decides which senders to refuse. Only Caddy and Maddy were tested.
 
+## Releases and rollback · Complete locally
+
+- Added a workflow that tests a version tag, publishes an image for amd64 and arm64 and creates the GitHub release.
+- Added `FAY_IMAGE` in `.env` to run a published image instead of building one.
+- Added rollback to the previous release without restoring a backup. A migration can declare that older versions no longer work, and they then refuse to start.
+
+**Evidence** — The [foundation suite](tests/foundation.py) covers a newer database and the refusal. The [rollback suite](tests/rollback.py) upgrades a deployment, rolls it back and upgrades it again with mail and queued sends in place.
+
+**Findings** — Cargo decides by file date whether to rebuild. With the shared build cache, building an older version after a newer one could have reused the newer binary. The image build now always recompiles FayMail itself.
+
+**Not yet verified live** — The release workflow, which first runs when a tag is pushed. Until a first release exists, the rollback suite has no earlier version and is skipped in CI.
+
 ## Phase 8 · IMAP and SaaS mode · Complete locally
 
 - Added `FAY_ACCESS`. `api` is the default. `api,imap` adds IMAP alongside the API, and the API cannot be switched off. An admin then turns IMAP on per mailbox and issues a `mail:imap` key, which is the IMAP password and opens no HTTP route.

@@ -4,10 +4,12 @@ COPY Cargo.toml Cargo.lock ./
 COPY src src
 COPY migrations migrations
 COPY web web
-# Cache mounts keep dependencies between builds without an extra stage.
+# Cache mounts keep dependencies between builds without an extra stage. Cargo
+# compares file dates, so without touch an older version built after a newer one
+# could reuse the newer binary.
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
-    --mount=type=cache,target=/src/target \
-    cargo build --release --locked && cp target/release/faymail /faymail
+    --mount=type=cache,target=/src/target,sharing=locked \
+    touch src/main.rs && cargo build --release --locked && cp target/release/faymail /faymail
 
 FROM debian:bookworm-slim
 # dig checks domain ownership. CA certificates verify providers and webhooks.
