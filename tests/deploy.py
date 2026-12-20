@@ -464,7 +464,9 @@ if __name__ == "__main__":
     for var in list(os.environ):
         if var.startswith(("FAY_", "PG", "COMPOSE_", "S3_")) or var in ("DATABASE_URL", "MIGRATION_DATABASE_URL"):
             del os.environ[var]
-    sp.run(["docker", "build", "-q", "-t", IMAGE, "."], cwd=ROOT, check=True)
+    # CI builds the image beforehand with its layer cache.
+    if not os.environ.get("FAY_TEST_IMAGE_BUILT"):
+        sp.run(["docker", "build", "-q", "-t", IMAGE, "."], cwd=ROOT, check=True)
     # Optionally name one mode.
     modes = {"local": "local PostgreSQL 17", "external": "external PostgreSQL 16", "own": "separate proxy and Maddy"}
     for mode in sys.argv[1:] or modes:

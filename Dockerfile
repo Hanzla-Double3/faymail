@@ -1,15 +1,16 @@
 FROM rust:1.100.1-slim-bookworm AS build
 WORKDIR /src
+# Dependencies get their own layer, built against an empty program, so a change
+# to FayMail alone reuses them from the layer cache.
 COPY Cargo.toml Cargo.lock ./
+RUN mkdir src && echo 'fn main() {}' >src/main.rs \
+    && cargo build --release --locked && rm -rf src
 COPY src src
 COPY migrations migrations
 COPY web web
-# Cache mounts keep dependencies between builds without an extra stage. Cargo
-# compares file dates, so without touch an older version built after a newer one
-# could reuse the newer binary.
-RUN --mount=type=cache,target=/usr/local/cargo/registry \
-    --mount=type=cache,target=/src/target,sharing=locked \
-    touch src/main.rs && cargo build --release --locked && cp target/release/faymail /faymail
+# Cargo compares file dates. Touching the entry point always rebuilds FayMail
+# itself, so an older version built after a newer one never reuses its binary.
+RUN touch src/main.rs && cargo build --release --locked && cp target/release/faymail /faymail
 
 FROM debian:bookworm-slim
 # dig checks domain ownership. CA certificates verify providers and webhooks.

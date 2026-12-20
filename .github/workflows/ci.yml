@@ -4,7 +4,7 @@ on:
   pull_request:
   workflow_call:
   schedule: [{cron: "17 5 * * 1"}]
-permissions: {contents: read}
+permissions: {contents: read, pull-requests: read}
 concurrency: {group: "ci-${{ github.ref }}", cancel-in-progress: true}
 env: {CARGO_TERM_COLOR: always, RUST: "1.100.1"}
 
@@ -26,6 +26,7 @@ jobs:
   suite:
     runs-on: ubuntu-24.04
     timeout-minutes: 40
+    env: {GH_TOKEN: "${{ github.token }}"}
     strategy:
       fail-fast: false
       matrix:
@@ -34,15 +35,49 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         # The rollback suite needs the earlier releases.
         with: {persist-credentials: false, fetch-depth: "${{ matrix.suite == 'rollback' && '0' || '1' }}"}
-      - run: rustup toolchain install $RUST --profile minimal && rustup default $RUST
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      # Pull requests run the slow deploy and rollback suites only when they
+      # change what those suites cover. Main, releases and the weekly run always
+      # run everything. A skipped suite still reports, so required checks pass.
+      - name: Decide whether this suite applies
+        id: scope
+        env: {SUITE: "${{ matrix.suite }}", EVENT: "${{ github.event_name }}", PR: "${{ github.event.pull_request.number }}"}
+        run: |
+          run=true
+          case "$SUITE" in deploy*|rollback)
+            if [ "$EVENT" = pull_request ]; then
+              files=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR/files" --paginate --jq '.[].filename')
+              test -n "$files"
+              if ! printf '%s\n' "$files" | grep -qE \
+                '^(deploy|Dockerfile|\.dockerignore|compose[^/]*\.yaml|Cargo\.(toml|lock)|config/|scripts/|migrations/|src/(main|db|maintain)\.rs|src/imap/|tests/(deploy|rollback|foundation|transport)\.py|\.github/)'; then
+                run=false
+                echo "No deployment change in this pull request. Main runs this suite on every merge."
+              fi
+            fi;;
+          esac
+          echo "run=$run" >>"$GITHUB_OUTPUT"
+      - if: steps.scope.outputs.run == 'true'
+        run: rustup toolchain install $RUST --profile minimal && rustup default $RUST
+      - if: steps.scope.outputs.run == 'true'
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with: {shared-key: suites}
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      - if: steps.scope.outputs.run == 'true'
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with: {python-version: "3.12"}
-      - run: pip install cryptography playwright
+      - if: steps.scope.outputs.run == 'true'
+        run: pip install cryptography playwright
       - if: matrix.suite == 'dashboard'
         run: npm ci --prefix web
+      # The deployment suites test this image. Building it here reuses layers
+      # cached by earlier runs.
+      - if: steps.scope.outputs.run == 'true' && startsWith(matrix.suite, 'deploy')
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - if: steps.scope.outputs.run == 'true' && startsWith(matrix.suite, 'deploy')
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with: {context: ., load: true, tags: "faymail:test", cache-from: "type=gha,scope=image-amd64", cache-to: "type=gha,mode=max,scope=image-amd64"}
+      - if: steps.scope.outputs.run == 'true' && startsWith(matrix.suite, 'deploy')
+        run: echo FAY_TEST_IMAGE_BUILT=1 >>"$GITHUB_ENV"
       - name: Run the suite
+        if: steps.scope.outputs.run == 'true'
         run: |
           set -- ${{ matrix.suite }}
           name=$1; shift
