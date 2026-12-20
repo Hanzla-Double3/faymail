@@ -1,9 +1,10 @@
-//! Request limit per client address. Only a proxy on this host can connect, so
-//! the last X-Forwarded-For entry is the address that proxy saw. Requests
-//! without the header come from this host and are not limited.
+//! Request limit per client address. Only a proxy on this host or on a private
+//! network can connect, so the last X-Forwarded-For entry is the address that
+//! proxy saw. Without the header, requests from this host are not limited and
+//! others count against the address that connected.
 use axum::{
     Json,
-    extract::{Request, State},
+    extract::{ConnectInfo, Request, State},
     http::{StatusCode, header},
     middleware::Next,
     response::{IntoResponse, Response},
@@ -12,7 +13,7 @@ use serde_json::json;
 use std::{
     collections::HashMap,
     env,
-    net::{IpAddr, Ipv6Addr},
+    net::{IpAddr, Ipv6Addr, SocketAddr},
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
@@ -30,17 +31,22 @@ struct Window {
 }
 
 /// One IPv6 customer normally controls a whole /64.
-/// The client address Caddy reports, as the rate limit groups it.
-pub fn client_ip(headers: &axum::http::HeaderMap) -> Option<IpAddr> {
-    client(headers.get("x-forwarded-for")?.to_str().ok()?)
-}
-
-fn client(forwarded: &str) -> Option<IpAddr> {
-    let last = forwarded.rsplit(',').next()?.trim();
-    Some(match last.parse::<IpAddr>().ok()?.to_canonical() {
+fn network(ip: IpAddr) -> IpAddr {
+    match ip.to_canonical() {
         IpAddr::V6(ip) => Ipv6Addr::from_bits(ip.to_bits() >> 64 << 64).into(),
         ip => ip,
-    })
+    }
+}
+
+/// Who sent a request, for handlers with limits of their own. None on this host.
+#[derive(Clone, Copy)]
+pub struct Client(pub Option<IpAddr>);
+
+fn client(forwarded: Option<&str>, peer: IpAddr) -> Option<IpAddr> {
+    forwarded
+        .and_then(|list| list.rsplit(',').next()?.trim().parse().ok())
+        .or((!peer.to_canonical().is_loopback()).then_some(peer))
+        .map(network)
 }
 
 impl Limit {
@@ -73,13 +79,15 @@ impl Limit {
     }
 }
 
-pub async fn enforce(State(limit): State<Limit>, request: Request, next: Next) -> Response {
-    let ip = request
-        .headers()
-        .get_all("x-forwarded-for")
-        .iter()
-        .next_back()
-        .and_then(|v| client(v.to_str().ok()?));
+pub async fn enforce(
+    State(limit): State<Limit>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    mut request: Request,
+    next: Next,
+) -> Response {
+    let forwarded = request.headers().get_all("x-forwarded-for");
+    let forwarded = forwarded.iter().next_back().and_then(|v| v.to_str().ok());
+    let ip = client(forwarded, peer.ip());
     if let Some(wait) = ip.and_then(|ip| limit.check(ip, Instant::now())) {
         return (
             StatusCode::TOO_MANY_REQUESTS,
@@ -91,6 +99,7 @@ pub async fn enforce(State(limit): State<Limit>, request: Request, next: Next) -
         )
             .into_response();
     }
+    request.extensions_mut().insert(Client(ip));
     next.run(request).await
 }
 
@@ -100,12 +109,20 @@ mod tests {
 
     #[test]
     fn limits_each_client_per_minute() {
+        let host: IpAddr = "127.0.0.1".parse().unwrap();
+        let client = |list| client(Some(list), host);
         let a = client("6.6.6.6, 203.0.113.9").unwrap();
         assert_eq!(a, "203.0.113.9".parse::<IpAddr>().unwrap());
         assert_eq!(client("2001:db8::1"), client("2001:db8::ffff:2"));
         assert_ne!(client("2001:db8::1"), client("2001:db8:0:1::1"));
         assert_eq!(client("::ffff:203.0.113.9"), Some(a));
         assert_eq!(client("unknown"), None);
+        // A direct caller on a private network cannot avoid the limit.
+        let other: IpAddr = "172.18.0.9".parse().unwrap();
+        assert_eq!(super::client(None, host), None);
+        assert_eq!(super::client(None, other), Some(other));
+        assert_eq!(super::client(Some("unknown"), other), Some(other));
+        assert_eq!(super::client(Some("203.0.113.9"), other), Some(a));
 
         let (limit, now) = (Limit::new(2), Instant::now());
         assert_eq!(limit.check(a, now), None);

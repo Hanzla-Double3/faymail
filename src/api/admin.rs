@@ -228,6 +228,7 @@ pub(super) struct Key {
     #[serde(default)]
     push_register: bool,
     expires_in_seconds: Option<i32>,
+    from_name: Option<String>,
 }
 pub(super) async fn issue(
     Admin(mut g): Admin,
@@ -240,6 +241,9 @@ pub(super) async fn issue(
     if !matches!(req.scope.as_str(), "mail:read" | "mail:send" | "mail:imap")
         || req.expires_in_seconds.is_some_and(|n| n < 1)
         || (req.push_register && req.scope != "mail:read")
+        || req.from_name.as_deref().is_some_and(|name| {
+            req.scope != "mail:send" || name.chars().count() > 100 || !super::send::plain(name)
+        })
     {
         return Err(INVALID);
     }
@@ -248,7 +252,7 @@ pub(super) async fn issue(
         .bind(g.tenant)
         .fetch_one(&mut *g.tx)
         .await?;
-    let key = db::issue(
+    let mut key = db::issue(
         &mut g.tx,
         g.tenant,
         Some(req.mailbox_id),
@@ -257,6 +261,15 @@ pub(super) async fn issue(
         req.expires_in_seconds,
     )
     .await?;
+    if let Some(name) = req.from_name.as_deref().map(str::trim) {
+        sqlx::query("UPDATE api_keys SET from_name=$3 WHERE tenant_id=$1 AND key_id=$2::uuid")
+            .bind(g.tenant)
+            .bind(key["key_id"].as_str())
+            .bind(name)
+            .execute(&mut *g.tx)
+            .await?;
+        key["from_name"] = name.into();
+    }
     g.change("key.issued", key["key_id"].as_str().unwrap().into(), key)
         .await
 }
@@ -275,6 +288,8 @@ pub(super) struct Relay {
     region: Option<String>,
     username: Option<String>,
     password: String,
+    /// SES only. Omitting it clears it, like every other field here.
+    configuration_set: Option<String>,
 }
 
 // Generated Maddy configuration expands macros and quotes. Reject that syntax at
@@ -295,6 +310,18 @@ fn credentials(req: &Relay) -> Result<Value, Error> {
     {
         return Err(INVALID);
     }
+    let named = |s: &str| {
+        (1..=64).contains(&s.len())
+            && s.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
+    };
+    if req
+        .configuration_set
+        .as_deref()
+        .is_some_and(|s| req.provider != "ses" || !named(s))
+    {
+        return Err(INVALID);
+    }
     Ok(json!({"username":username,"password":req.password}))
 }
 
@@ -306,9 +333,9 @@ pub(super) async fn relay(
     let context = relay::context(g.tenant, &req.provider, req.region.as_deref());
     let secret = credentials(&req)?.to_string();
     let sealed = secrets::seal(&app.master, &context, secret.as_bytes()).map_err(|_| SEALING)?;
-    sqlx::query("INSERT INTO relay_settings(tenant_id,provider,region,encrypted_credentials) VALUES($1,$2,$3,$4)
-        ON CONFLICT(tenant_id) DO UPDATE SET provider=$2,region=$3,encrypted_credentials=$4,version=gen_random_uuid(),updated_at=now()")
-        .bind(g.tenant).bind(&req.provider).bind(&req.region).bind(sealed).execute(&mut *g.tx).await?;
+    sqlx::query("INSERT INTO relay_settings(tenant_id,provider,region,encrypted_credentials,configuration_set) VALUES($1,$2,$3,$4,$5)
+        ON CONFLICT(tenant_id) DO UPDATE SET provider=$2,region=$3,encrypted_credentials=$4,configuration_set=$5,version=gen_random_uuid(),updated_at=now()")
+        .bind(g.tenant).bind(&req.provider).bind(&req.region).bind(sealed).bind(&req.configuration_set).execute(&mut *g.tx).await?;
     g.change("relay.updated", req.provider, json!({"configured":true}))
         .await
 }
@@ -476,6 +503,7 @@ mod tests {
             username: None,
             region: None,
             password: "secret".into(),
+            configuration_set: None,
         };
         let (tenant, master) = (Uuid::new_v4(), [42; 32]);
         let secret = credentials(&req).ok().unwrap().to_string();

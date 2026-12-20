@@ -18,7 +18,11 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
-use std::{env, sync::Arc};
+use std::{
+    env,
+    net::{IpAddr, Ipv4Addr, SocketAddr},
+    sync::Arc,
+};
 use uuid::Uuid;
 
 #[derive(Clone)]
@@ -214,14 +218,35 @@ async fn healthz(State(app): State<App>) -> Reply {
     Ok(Json(json!({"status":"ok"})))
 }
 
-fn port() -> anyhow::Result<u16> {
-    Ok(env::var("FAY_API_PORT")
-        .unwrap_or_else(|_| "8080".into())
-        .parse()?)
+fn address() -> anyhow::Result<SocketAddr> {
+    let set = |name| env::var(name).ok().filter(|v| !v.is_empty());
+    let port = set("FAY_API_PORT").map_or(Ok(8080), |v| v.parse())?;
+    Ok(SocketAddr::new(host(set("FAY_API_HOST").as_deref())?, port))
+}
+
+/// The API speaks plain HTTP, so it must never listen on a public address. That
+/// rules out the wildcard address too, because it includes every public one.
+fn host(value: Option<&str>) -> anyhow::Result<IpAddr> {
+    let Some(value) = value else {
+        return Ok(Ipv4Addr::LOCALHOST.into());
+    };
+    let ip: IpAddr = value
+        .parse()
+        .map_err(|_| anyhow::anyhow!("FAY_API_HOST must be an IP address"))?;
+    let private = match ip {
+        // 100.64.0.0/10 is shared address space, used by overlay networks.
+        IpAddr::V4(v4) => v4.is_private() || (v4.octets()[0] == 100 && v4.octets()[1] & 0xc0 == 64),
+        IpAddr::V6(v6) => v6.is_unique_local(),
+    };
+    anyhow::ensure!(
+        ip.is_loopback() || private,
+        "FAY_API_HOST must be a loopback or private address, not {ip}"
+    );
+    Ok(ip)
 }
 
 pub async fn health_check() -> anyhow::Result<()> {
-    let url = format!("http://127.0.0.1:{}/healthz", port()?);
+    let url = format!("http://{}/healthz", address()?);
     let client = reqwest::Client::builder()
         .no_proxy()
         .timeout(std::time::Duration::from_secs(5))
@@ -362,16 +387,46 @@ pub async fn run() -> anyhow::Result<()> {
             crate::limit::Limit::configured()?,
             crate::limit::enforce,
         ));
-    let listener = tokio::net::TcpListener::bind(("127.0.0.1", port()?)).await?;
+    let listener = tokio::net::TcpListener::bind(address()?).await?;
     println!("FayMail listening on {}", listener.local_addr()?);
-    axum::serve(listener, router)
-        .with_graceful_shutdown(crate::stopped())
-        .await?;
+    axum::serve(
+        listener,
+        router.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .with_graceful_shutdown(crate::stopped())
+    .await?;
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn never_listens_on_a_public_address() {
+        for good in [
+            "127.0.0.1",
+            "::1",
+            "172.18.0.1",
+            "10.0.0.5",
+            "192.168.1.2",
+            "100.64.0.1",
+            "fd00::1",
+        ] {
+            assert_eq!(super::host(Some(good)).unwrap().to_string(), good);
+        }
+        for bad in [
+            "0.0.0.0",
+            "::",
+            "203.0.113.9",
+            "100.128.0.1",
+            "2001:db8::1",
+            "::ffff:0.0.0.0",
+            "localhost",
+        ] {
+            assert!(super::host(Some(bad)).is_err(), "{bad}");
+        }
+        assert!(super::host(None).unwrap().is_loopback());
+    }
+
     #[test]
     fn openapi_lists_every_route() {
         use std::collections::BTreeSet;

@@ -61,7 +61,13 @@ def verify():
         call(a, "PUT", "admin/quota", {"quota_bytes": 0}, 400)
         assert call(b, "GET", "admin")["tenant"]["quota_bytes"] == 100000
         relay = {"provider": "ses", "region": "us-west-2", "username": "fake", "password": "synthetic-password"}
+        for bad in ["", "a b", "a\r\nBcc: x@y.test", "x" * 65]:
+            call(a, "PUT", "admin/relay", dict(relay, configuration_set=bad), 400)
+        call(a, "PUT", "admin/relay", {"provider": "resend", "password": "fake", "configuration_set": "set"}, 400)
+        call(a, "PUT", "admin/relay", dict(relay, configuration_set="Mail_set-1"))
+        assert call(a, "GET", "admin")["relay"]["configuration_set"] == "Mail_set-1"
         call(a, "PUT", "admin/relay", relay)
+        assert call(a, "GET", "admin")["relay"]["configuration_set"] is None
         call(b, "PUT", "admin/relay", {"provider": "resend", "password": "other-fake"})
         assert call(b, "GET", "admin")["relay"]["provider"] == "resend"
         assert "synthetic-password" not in json.dumps(call(a, "GET", "admin"))
@@ -97,6 +103,9 @@ def verify():
         send = {"mailbox_id": m, "scope": "mail:send"}
         call(b, "POST", "admin/keys", send, 404)
         call(a, "POST", "admin/keys", dict(send, push_register=True), 400)
+        call(a, "POST", "admin/keys", dict(read, from_name="Reader"), 400)
+        for bad in ["", " ", "a\r\nBcc: x@y.test", "a\u202eb", "x" * 101]:
+            call(a, "POST", "admin/keys", dict(send, from_name=bad), 400)
         r = call(a, "POST", "admin/keys", read)
         s = call(a, "POST", "admin/keys", send)
         assert r["token"] not in json.dumps(call(a, "GET", "admin"))

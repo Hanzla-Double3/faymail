@@ -46,7 +46,7 @@
 - `Resend-Idempotency-Key` prevents a duplicate after a manual retry.
 - SES returns the `faymail` message tag through a configuration set, and SNS confirms the subscription.
 
-**Operational limits** — BCC and custom headers are not supported. Phase 7 added CC, Reply-To and attachments. One refused recipient fails the whole message. Phase 6 added retention for finished sends. After changing relay settings, an operator must run `./relay apply`.
+**Operational limits** — BCC and custom headers are not supported. Phase 7 added CC, Reply-To and attachments, and a later change added reply headers. One refused recipient fails the whole message. Phase 6 added retention for finished sends. After changing relay settings, an operator must run `./relay apply`.
 
 ## Phase 5 · Notifications and dashboard · Complete locally
 
@@ -98,6 +98,30 @@
 **Not yet verified live** — Resend and SES with attachments. Both have their own size limits and blocked file types.
 
 **Operational limits** — Attachments are always downloads. Images inside HTML, BCC and custom headers are not supported. Received messages stored before this phase do not show their Reply-To address.
+
+## Replies and delivery feedback · Complete locally
+
+- Added `in_reply_to` and `references` to `POST /v1/send`, and `message_id` to its responses.
+- Added a bounce, refusal or complaint reason for each recipient.
+- Added an opt-in `send.status` webhook that carries identifiers only.
+- Added a display name in From, fixed for each send key.
+- Added an optional SES configuration set, named on each message.
+
+**Evidence** — The [sending suite](tests/sending.py) checks the headers at the fake provider, and the reasons and final Message-ID from signed callbacks. The [notification suite](tests/notify.py) covers the webhook, cancellation and retention.
+
+**Not yet verified live** — The Message-ID that Resend and SES deliver. AWS does not document the domain that SES uses.
+
+**Operational limits** — Apart from the configuration set, these options are in the API only. The dashboard does not offer them yet.
+
+## Own proxy and mail server · Complete locally
+
+- Added `FAY_EDGE=own`, which runs FayMail without its Caddy and inbound Maddy, also on upgrades.
+- Added `FAY_API_HOST` for a proxy in a container. Public and wildcard addresses are refused.
+- Callers beyond the host that send no `X-Forwarded-For` now count against their own address in the request limit.
+
+**Evidence** — `python3 tests/deploy.py own` moves an installation to a separate Caddy and Maddy. It checks the open ports, HTTPS, mail delivery, a receiver restart, an upgrade and the request limit.
+
+**Operational limits** — Caddy and Maddy can only be replaced together. The other mail server must run with FayMail's user ID and decides which senders to refuse. Only Caddy and Maddy were tested.
 
 ## Phase 8 · IMAP and SaaS mode · Complete locally
 

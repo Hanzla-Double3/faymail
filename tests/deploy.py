@@ -1,4 +1,4 @@
-"""The production deployment from a clean checkout, with both database setups.
+"""The production deployment from a clean checkout, with both database setups and with the operator's own proxy and Maddy.
 
 Everything runs in disposable containers on free loopback ports. Certificates
 come from Caddy's local authority. Sender checks need working DNS.
@@ -37,6 +37,8 @@ def container(service):
 
 
 class Site:
+    certs = ".local/caddy"
+
     def __init__(self):
         self.ports = {name: port() for name in ("api", "db", "smtp", "http", "https")}
         os.environ.update(
@@ -46,7 +48,7 @@ class Site:
             FAY_CADDY_OPTIONS=f"local_certs\nskip_install_trust\nhttp_port {self.ports['http']}\nhttps_port {self.ports['https']}")
 
     def tls(self):
-        return ssl.create_default_context(cafile=".local/caddy/caddy/pki/authorities/local/root.crt")
+        return ssl.create_default_context(cafile=self.certs + "/caddy/pki/authorities/local/root.crt")
 
     def request(self, method, path, key=None, body=None, headers=None):
         """Through Caddy, with certificate checks for the public hostname."""
@@ -89,6 +91,26 @@ class Site:
 
     def sync(self, key, cursor="0"):
         return self.call(key, "POST", "mail/sync", {"last_email_id": cursor, "limit": 50})["emails"]
+
+
+def imap_count(site, number, password):
+    """Messages in the inbox, over TLS with a check of the certificate for the public name."""
+    class Imap(imaplib.IMAP4_SSL):
+        def _create_socket(self, timeout):
+            sock = socket.create_connection(("127.0.0.1", number), timeout)
+            return site.tls().wrap_socket(sock, server_hostname=HOST)
+
+    def ready():
+        try:
+            return Imap(HOST, number, timeout=10).logout()
+        except (OSError, ssl.SSLError, imaplib.IMAP4.error):
+            return False
+    wait_for(ready, 90)
+    client = Imap(HOST, number, timeout=10)
+    client.login(ALICE, password)
+    [count] = client.select("INBOX")[1]
+    client.logout()
+    return count
 
 
 def external_database(number):
@@ -175,12 +197,130 @@ def retention(site, sender):
     print("PASS retention removes only old finished sends")
 
 
-def checks(database):
-    site = Site()
+def checkout():
     for item in sp.check_output(["git", "ls-files", "-co", "--exclude-standard"], cwd=ROOT, text=True).splitlines():
         if (ROOT / item).is_file():
             Path(item).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy(ROOT / item, item)
+
+
+def own_edge():
+    """FayMail beside a proxy and a Maddy that it does not manage, after moving away from the bundled ones."""
+    site = Site()
+    checkout()
+    names = {kind: f"fayown{kind}{os.getpid()}" for kind in ("net", "proxy", "maddy")}
+    user = f"{os.getuid()}:{os.getgid()}"
+
+    def run(kind, *args):
+        sp.run(["docker", "run", "-d", "--name", names[kind], "--network", names["net"], "--user", user, *args], check=True, stdout=sp.DEVNULL)
+
+    def running():
+        return set(deploy("compose", "ps", "--services").split())
+    try:
+        deploy("init", HOST)
+        site.up()
+        admin = json.loads(deploy("tenant-create", "One", "5000000").splitlines()[-1])["token"]
+        site.call(admin, "POST", "admin/domains", {"domain": "one.test"})
+        owner_sql("UPDATE domains SET verified_at=now()")
+        box = site.call(admin, "POST", "admin/mailboxes", {"address": ALICE})["mailbox_id"]
+        reader = site.call(admin, "POST", "admin/keys", {"mailbox_id": box, "scope": "mail:read"})["token"]
+        assert {"caddy", "maddy"} < running()
+
+        sp.run(["docker", "network", "create", names["net"]], check=True, stdout=sp.DEVNULL)
+        gateway = sp.check_output(["docker", "network", "inspect", "-f", "{{(index .IPAM.Config 0).Gateway}}", names["net"]], text=True).strip()
+        settings = Path(".env").read_text()
+        Path(".env").write_text(settings + "FAY_EDGE=yes\n")
+        assert "FAY_EDGE must be" in deploy("up", ok=False)
+        Path(".env").write_text(settings + f"FAY_EDGE=own\nFAY_API_HOST={gateway}\n")
+        for _ in range(2):  # The second run is an upgrade.
+            assert "without Caddy and Maddy" in deploy("up")
+            assert running() == {"api", "receive", "send-worker", "notify-worker", "maintain", "db"}, running()
+        listening = [line.split()[3] for line in sp.check_output(["ss", "-ltnH"], text=True).splitlines()]
+        api = f"{gateway}:{site.ports['api']}"
+        assert [a for a in listening if a.endswith(f":{site.ports['api']}")] == [api], listening
+        assert not [a for a in listening for name in ("smtp", "http", "https") if a.endswith(f":{site.ports[name]}")], listening
+        print("PASS the bundled Caddy and Maddy are removed and stay off")
+
+        site.certs = "own"
+        Path("own").mkdir()
+        Path("own.Caddyfile").write_text("{\n\tadmin off\n\tlocal_certs\n\tskip_install_trust\n}\n"
+                                         f"{HOST} {{\n\trequest_body {{\n\t\tmax_size 18MB\n\t}}\n\treverse_proxy {api}\n}}\n")
+        here = os.getcwd()
+        run("proxy", "-p", f"127.0.0.1:{site.ports['https']}:443", "--tmpfs", f"/config:uid={os.getuid()}",
+            "-v", f"{here}/own.Caddyfile:/etc/caddy/Caddyfile:ro", "-v", f"{here}/own:/data", "caddy:2.11.9-alpine")
+
+        def proxied():
+            try:
+                return site.request("GET", "/healthz")[0] == 200
+            except OSError:
+                return False
+        wait_for(proxied, 60)
+        assert site.call(admin, "GET", "admin")["mailboxes"][0]["address"] == ALICE
+        cert = f"/certs/caddy/certificates/local/{HOST}/{HOST}"
+        run("maddy", "-p", f"127.0.0.1:{site.ports['smtp']}:25", "--entrypoint", "/bin/maddy",
+            "-e", "FAY_HOSTNAME=" + HOST, "-e", f"FAY_TLS_CERT={cert}.crt", "-e", f"FAY_TLS_KEY={cert}.key",
+            "--tmpfs", f"/run/maddy:uid={os.getuid()},mode=0700", "--tmpfs", f"/queue:uid={os.getuid()},mode=0700",
+            "-v", f"{here}/config/maddy.prod.conf:/config/maddy.conf:ro", "-v", f"{here}/own:/certs:ro",
+            "-v", f"{here}/.local/sockets:/sockets", "-v", f"{here}/.local/routes:/routes:ro",
+            "foxcpp/maddy:0.9.8", "-config", "/config/maddy.conf", "run")
+
+        def accepted(address=ALICE):
+            try:
+                with site.smtp() as client:
+                    client.mail("")
+                    return client.rcpt(address)[0] == 250
+            except (OSError, smtplib.SMTPException):
+                return False
+        wait_for(accepted, 120)
+        assert not accepted("missing@one.test")
+        site.send("Through another Maddy")
+        wait_for(lambda: site.sync(reader), 40)
+        # The receiver replaces its socket, and the other Maddy must find the new one.
+        deploy("compose", "restart", "receive")
+        site.send("After a restart")
+        wait_for(lambda: len(site.sync(reader)) == 2, 150)
+        print("PASS mail and API through a separate Maddy and proxy")
+
+        settings = Path(".env").read_text()
+        Path(".env").write_text(settings + "FAY_ACCESS=api,imap\n")
+        assert "needs FAY_IMAP_TLS_CERT" in deploy("up", ok=False)
+        Path(".local/tls").mkdir()
+        for kind in ("crt", "key"):
+            shutil.copy(f"own/caddy/certificates/local/{HOST}/{HOST}.{kind}", f".local/tls/mail.{kind}")
+        number = port()
+        Path(".env").write_text(settings + f"FAY_ACCESS=api,imap\nFAY_IMAP_PORT={number}\n"
+                                "FAY_IMAP_TLS_CERT=.local/tls/mail.crt\nFAY_IMAP_TLS_KEY=.local/tls/mail.key\n")
+        deploy("up")
+        site.call(admin, "PUT", "admin/mailboxes/" + box, {"active": True, "imap": True})
+        password = site.call(admin, "POST", "admin/keys", {"mailbox_id": box, "scope": "mail:imap"})["token"]
+        assert imap_count(site, number, password) == b"2"
+        Path(".env").write_text(settings)
+        deploy("up")
+        assert "imap" not in running() and "api" in running()
+        print("PASS IMAP with the operator's certificate, and its removal when switched off")
+
+        def direct(**headers):
+            conn = http.client.HTTPConnection(gateway, site.ports["api"], timeout=10)
+            conn.request("GET", "/v1/me", headers=headers)
+            return conn.getresponse().status
+        assert 429 in (direct() for _ in range(700))
+        # The proxy's other clients keep their own allowance.
+        assert direct(**{"X-Forwarded-For": "198.51.100.7"}) == 401
+        print("PASS callers on the private network cannot avoid the request limit")
+    except BaseException:
+        print(sp.run(["./deploy", "compose", "logs", "--tail", "25"], capture_output=True, text=True).stdout[-6000:])
+        for kind in ("proxy", "maddy"):
+            print(sp.run(["docker", "logs", "--tail", "20", names[kind]], stdout=sp.PIPE, stderr=sp.STDOUT, text=True).stdout)
+        raise
+    finally:
+        sp.run(["docker", "rm", "-f", names["proxy"], names["maddy"]], stdout=sp.DEVNULL, stderr=sp.DEVNULL)
+        sp.run(["./deploy", "compose", "down", "-v", "--remove-orphans"], stdout=sp.DEVNULL, stderr=sp.DEVNULL)
+        sp.run(["docker", "network", "rm", names["net"]], stdout=sp.DEVNULL, stderr=sp.DEVNULL)
+
+
+def checks(database):
+    site = Site()
+    checkout()
     name = external_database(site.ports["db"]) if database else None
     try:
         if not database:
@@ -249,23 +389,7 @@ def checks(database):
             password = site.call(key, "POST", "admin/keys", {"mailbox_id": box, "scope": "mail:imap"})["token"]
             assert site.call(key, "GET", "admin")["access"]["imap"] == {"host": HOST, "port": 993, "tls": True}
 
-            class Imap(imaplib.IMAP4_SSL):
-                """Connects on loopback and checks the certificate for the public name."""
-                def _create_socket(self, timeout):
-                    sock = socket.create_connection(("127.0.0.1", 993), timeout)
-                    return site.tls().wrap_socket(sock, server_hostname=HOST)
-
-            def imap_ready():
-                try:
-                    Imap(HOST, 993, timeout=10).logout()
-                    return True
-                except (OSError, ssl.SSLError, imaplib.IMAP4.error):
-                    return False
-            wait_for(imap_ready, 90)
-            client = Imap(HOST, 993, timeout=10)
-            client.login(ALICE, password)
-            assert client.select("INBOX")[1] == [b"1"]
-            client.logout()
+            assert imap_count(site, 993, password) == b"1"
             found = json.loads(sp.check_output(["docker", "inspect", container("imap")]))[0]
             assert [c.removeprefix("CAP_") for c in found["HostConfig"]["CapAdd"]] == ["NET_BIND_SERVICE"] and found["HostConfig"]["ReadonlyRootfs"]
             assert found["Config"]["User"] != "0:0" and "MIGRATION_DATABASE_URL" not in json.dumps(found["Config"]["Env"])
@@ -307,10 +431,11 @@ if __name__ == "__main__":
         if var.startswith(("FAY_", "PG", "COMPOSE_", "S3_")) or var in ("DATABASE_URL", "MIGRATION_DATABASE_URL"):
             del os.environ[var]
     sp.run(["docker", "build", "-q", "-t", IMAGE, "."], cwd=ROOT, check=True)
-    # Optionally name one mode: local or external.
-    for external in [m == "external" for m in sys.argv[1:] or ("local", "external")]:
-        print("--", "external PostgreSQL 16" if external else "local PostgreSQL 17")
+    # Optionally name one mode.
+    modes = {"local": "local PostgreSQL 17", "external": "external PostgreSQL 16", "own": "separate proxy and Maddy"}
+    for mode in sys.argv[1:] or modes:
+        print("--", modes[mode])
         with tempfile.TemporaryDirectory(prefix="fay-deploy-") as tmp:
             os.chdir(tmp)
-            checks(external)
+            own_edge() if mode == "own" else checks(mode == "external")
             os.chdir(ROOT)

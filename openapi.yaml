@@ -183,6 +183,15 @@ paths:
                   uniqueItems: true
                   items: {type: string, format: email}
                 reply_to: {type: [string, "null"], format: email, description: Where replies go instead of the mailbox.}
+                in_reply_to:
+                  type: [string, "null"]
+                  description: The Message-ID this message answers. Angle brackets are optional.
+                  examples: ["<id@host.example>"]
+                references:
+                  description: Earlier Message-IDs in the thread, oldest first. in_reply_to is added if missing.
+                  type: array
+                  maxItems: 50
+                  items: {type: string, minLength: 1}
                 subject: {type: string, minLength: 1, maxLength: 998}
                 text: {type: [string, "null"]}
                 html: {type: [string, "null"], description: text and html may total 1 MiB.}
@@ -208,10 +217,11 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [id, status]
+                required: [id, status, message_id]
                 properties:
                   id: {type: string, format: uuid}
                   status: {$ref: "#/components/schemas/SendStatus"}
+                  message_id: {$ref: "#/components/schemas/MessageId"}
         default: {$ref: "#/components/responses/Error"}
     get:
       tags: [send]
@@ -349,7 +359,11 @@ paths:
     put:
       tags: [admin]
       summary: Choose how new mail is announced
-      description: signing_secret is returned only when it is new.
+      description: |
+        signing_secret is returned only when it is new. A webhook receives
+        {"event_id","type":"mail.received","mailbox_id","email_id"} and, with send_events,
+        {"event_id","type":"send.status","mailbox_id","send_id"} when a send reaches accepted,
+        failed or unknown, or its provider reports on delivery. Events can repeat or arrive out of order.
       requestBody:
         required: true
         content:
@@ -362,6 +376,7 @@ paths:
                 mode: {enum: ["off", push, webhook]}
                 url: {type: string, format: uri, description: "Required for webhook. Public HTTPS on port 443."}
                 rotate_secret: {type: boolean}
+                send_events: {type: [boolean, "null"], description: Only for webhook. Omit it to keep the current choice. Off for a new webhook.}
       responses: *read
   /v1/admin/notifications:
     get:
@@ -395,6 +410,7 @@ paths:
                 scope: {enum: ["mail:read", "mail:send", "mail:imap"], description: "mail:imap is an IMAP password for this mailbox. It opens no HTTP route or browser session. 409 imap_not_enabled when the server offers no IMAP."}
                 push_register: {type: boolean, default: false, description: Only for mail:read.}
                 expires_in_seconds: {type: [integer, "null"], minimum: 1}
+                from_name: {type: [string, "null"], minLength: 1, maxLength: 100, description: Only for mail:send. The display name in From for everything this key sends.}
       responses: *read
   /v1/admin/keys/{id}:
     parameters: *uuid
@@ -419,6 +435,10 @@ paths:
                 provider: {enum: [resend, ses]}
                 region: {type: string, description: SES only.}
                 username: {type: string, description: SES only.}
+                configuration_set:
+                  type: [string, "null"]
+                  pattern: "^[A-Za-z0-9_-]{1,64}$"
+                  description: SES only. Applied to each message FayMail sends. Omit it to use the identity's default.
                 password: {type: string, writeOnly: true}
       responses: *read
   /v1/admin/sending:
@@ -713,11 +733,18 @@ components:
     SendStatus:
       enum: [queued, submitting, accepted, failed, unknown]
       description: unknown means the provider's answer was lost. It is never retried automatically.
+    MessageId:
+      type: [string, "null"]
+      description: |
+        The Message-ID header that recipients see, with angle brackets. Null until it is known.
+        Resend keeps the one FayMail writes. Amazon SES replaces it, so it appears with the first
+        delivery event and needs callbacks.
     Send:
       type: object
       properties:
         id: {type: string, format: uuid}
         status: {$ref: "#/components/schemas/SendStatus"}
+        message_id: {$ref: "#/components/schemas/MessageId"}
         error: {type: [string, "null"]}
         smtp_code: {type: [integer, "null"]}
         attempts: {type: integer}
@@ -743,3 +770,9 @@ components:
               type: {enum: [to, cc]}
               delivery: {enum: [sent, delivered, delayed, bounced, complained, failed, null]}
               updated_at: {type: [string, "null"], format: date-time}
+              reason:
+                description: Why the message bounced, was refused or drew a complaint.
+                type: [object, "null"]
+                properties:
+                  type: {type: string, description: "permanent, transient, undetermined, rejected, complaint or the complaint's feedback type, such as abuse."}
+                  detail: {type: [string, "null"], description: The provider's wording. Do not parse it.}

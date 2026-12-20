@@ -3,7 +3,7 @@
 //! only its digest, for one hour and one use.
 use super::*;
 use crate::limit;
-use axum::http::HeaderMap;
+use axum::Extension;
 use std::{
     collections::HashMap,
     net::IpAddr,
@@ -16,8 +16,8 @@ static REQUESTS: Mutex<Option<(Instant, HashMap<IpAddr, u32>)>> = Mutex::new(Non
 
 /// Ten link requests per client address and hour, on top of the database's
 /// three per email address.
-fn throttle(headers: &HeaderMap) -> Result<(), Error> {
-    let Some(ip) = limit::client_ip(headers) else {
+fn throttle(client: limit::Client) -> Result<(), Error> {
+    let Some(ip) = client.0 else {
         return Ok(());
     };
     let mut guard = REQUESTS.lock().unwrap_or_else(|e| e.into_inner());
@@ -110,12 +110,12 @@ pub(super) struct Address {
 /// Sends a sign-up link. The answer does not reveal whether an account exists.
 pub(super) async fn sign_up(
     State(app): State<App>,
-    headers: HeaderMap,
+    Extension(client): Extension<limit::Client>,
     Json(req): Json<Address>,
 ) -> Accepted {
     let url = hosted(&app)?.to_string();
     let address = email(&req.email).ok_or(INVALID)?;
-    throttle(&headers)?;
+    throttle(client)?;
     let (token, digest) = new_token();
     let status: String = sqlx::query_scalar("SELECT fay_email_token($1,$2,'signup')")
         .bind(&address)
@@ -206,12 +206,12 @@ pub(super) async fn join(
 /// and the answer is the same.
 pub(super) async fn sign_in(
     State(app): State<App>,
-    headers: HeaderMap,
+    Extension(client): Extension<limit::Client>,
     Json(req): Json<Address>,
 ) -> Accepted {
     let url = hosted(&app)?.to_string();
     let address = email(&req.email).ok_or(INVALID)?;
-    throttle(&headers)?;
+    throttle(client)?;
     let (token, digest) = new_token();
     let status: String = sqlx::query_scalar("SELECT fay_email_token($1,$2,'signin')")
         .bind(&address)
