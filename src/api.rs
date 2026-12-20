@@ -214,9 +214,11 @@ impl Grant {
         if self.paused == Pause::No {
             return Ok(Value::Null);
         }
-        let (since, until, upgrade): (Value, Value, Option<String>) = sqlx::query_as(
-            "SELECT to_jsonb(paused_at),to_jsonb(paused_until),fay_platform_settings()->>'upgrade_url'
-            FROM tenants WHERE tenant_id=$1",
+        let (since, until, upgrade, deletes): (Value, Value, Option<String>, Value) = sqlx::query_as(
+            "SELECT to_jsonb(paused_at),to_jsonb(paused_until),s->>'upgrade_url',
+                coalesce(to_jsonb(CASE WHEN plan='trial' AND s->'delete_paused_days'<>'null'
+                    THEN coalesce(delete_after,paused_at+(s->>'delete_paused_days')::integer*interval '1 day') END),'null')
+            FROM tenants,fay_platform_settings() s WHERE tenant_id=$1",
         )
         .bind(self.tenant)
         .fetch_one(&mut *self.tx)
@@ -226,7 +228,7 @@ impl Grant {
             format!("{u}{join}tenant={}", self.tenant)
         });
         Ok(
-            json!({"since":since,"reading_until":until,"upgrade_url":upgrade,
+            json!({"since":since,"reading_until":until,"upgrade_url":upgrade,"deletes_at":deletes,
             "reading":self.paused == Pause::Reading}),
         )
     }
