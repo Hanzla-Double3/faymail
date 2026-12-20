@@ -35,6 +35,7 @@ FayMail is a multi-tenant Rust mail API built on stock Maddy. **Phases 1–8 are
 - Keep platform tables out of the runtime role's grants. Reach them only through the `fay_platform_*` and sign-up functions. Plan tenants must not change their own limits.
 - IMAP deletes go through the `removing` state: return quota in the tenant transaction, delete the object after commit, then mark it `removed`. Never reuse a UID.
 - Use the restricted runtime role and transaction-local tenant context. Keep the owner URL for operator commands. Add new numbered migrations for schema changes and update grants and row-security checks in `src/db.rs`.
+- Keep each release able to run on the next one's database. Migrations may add tables, columns with defaults and functions. Remove, rename or tighten something only one release after the code stopped using it, and then set `schema_support.oldest` to that migration's number. A function the previous release calls keeps its signature.
 - Keep the tenant-before-mailbox lock order. Publish a cursor, quota charge and event atomically. Perform object storage and provider requests outside that transaction.
 - Never resend automatically once `data_at` is committed. Maddy 0.9.8 reports a lost provider response as 450 or 554, so `outbound.rs` matches its synthetic messages and records `unknown`. Recheck those strings when upgrading Maddy.
 - Queued files live in `sends.attachments` and are described by `content->'attachments'`. Setting `content` to NULL removes them through a trigger. Give new `Content` fields a default and skip them when unused, or stored idempotency digests and queued jobs break.
@@ -68,9 +69,16 @@ python3 tests/dashboard.py
 python3 tests/imap.py
 python3 tests/saas.py
 python3 tests/deploy.py
+python3 tests/rollback.py
 ```
 
+`rollback.py` upgrades from the newest earlier tag and goes back. It needs the repository's tags and is skipped before the first release. `FAY_PREVIOUS` names another commit.
+
 `notify.py` needs the Python `cryptography` package. `dashboard.py` also needs `playwright` and an installed Chromium or Chrome. Set `FAY_SHOTS` to a directory to save screenshots. The Python suites create temporary resources. DNS answers and provider endpoints are simulated. Report which checks ran and distinguish local results from live-provider verification.
+
+## Release
+
+Release only when the owner asks. Set the version in `Cargo.toml` and `Cargo.lock`, merge that to `main`, then push a tag with the same version, such as `v0.1.0`. The [release workflow](.github/workflows/release.yml) runs every check on the tag, publishes the image to GitHub's registry and creates the release. Never move a published tag.
 
 ## Next implementation
 

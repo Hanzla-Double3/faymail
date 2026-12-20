@@ -29,13 +29,13 @@ pub async fn runtime() -> Result<PgPool> {
         safe,
         "DATABASE_URL must use a restricted role subject to row-level security"
     );
-    // Platform tables are reached only through functions.
+    // Platform tables are reached only through functions, schema_support only by the owner.
     let sealed: bool = sqlx::query_scalar("SELECT NOT bool_or(has_table_privilege(tbl,'SELECT,INSERT,UPDATE,DELETE'))
-        FROM unnest(ARRAY['platform_settings','email_tokens','platform_keys','platform_sessions']) tbl")
+        FROM unnest(ARRAY['platform_settings','email_tokens','platform_keys','platform_sessions','schema_support']) tbl")
         .fetch_one(&pool).await?;
     ensure!(
         sealed,
-        "DATABASE_URL must not have privileges on platform tables"
+        "DATABASE_URL must not have privileges on platform or schema tables"
     );
     Ok(pool)
 }
@@ -54,9 +54,42 @@ pub async fn operator() -> Result<PgPool> {
     Ok(PgPool::connect_with(options("MIGRATION_DATABASE_URL")?).await?)
 }
 
+/// Whether a newer FayMail has migrated this database. Fails if that release
+/// made changes this version cannot work with.
+async fn newer_schema(pool: &PgPool, known: i64) -> Result<bool> {
+    let (history, support): (bool, bool) = sqlx::query_as(
+        "SELECT to_regclass('_sqlx_migrations') IS NOT NULL,to_regclass('schema_support') IS NOT NULL",
+    )
+    .fetch_one(pool)
+    .await?;
+    if support {
+        let oldest: i64 = sqlx::query_scalar("SELECT oldest FROM schema_support")
+            .fetch_one(pool)
+            .await?;
+        ensure!(
+            oldest <= known,
+            "this database needs a newer FayMail version. Use that version, or restore the backup made before the upgrade"
+        );
+    }
+    if !history {
+        return Ok(false);
+    }
+    Ok(
+        sqlx::query_scalar("SELECT coalesce(max(version),0)>$1 FROM _sqlx_migrations")
+            .bind(known)
+            .fetch_one(pool)
+            .await?,
+    )
+}
+
 pub async fn migrate() -> Result<()> {
     let pool = operator().await?;
-    sqlx::migrate!().run(&pool).await?;
+    let mut migrator = sqlx::migrate!();
+    let known = migrator.iter().map(|m| m.version).max().unwrap_or(0);
+    let newer = newer_schema(&pool, known).await?;
+    // An earlier release leaves the migrations of a later one in place.
+    migrator.set_ignore_missing(true);
+    migrator.run(&pool).await?;
     let app = options("DATABASE_URL")?;
     let role: String = sqlx::query_scalar("SELECT quote_ident($1)")
         .bind(app.get_username())
@@ -81,6 +114,9 @@ pub async fn migrate() -> Result<()> {
     .execute(&pool)
     .await?;
     runtime().await?;
+    if newer {
+        println!("A newer FayMail version migrated this database. This version can still use it.");
+    }
     println!("Migrations applied. API role subject to row-level security.");
     Ok(())
 }

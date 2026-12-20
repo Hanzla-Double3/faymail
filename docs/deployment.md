@@ -21,6 +21,8 @@ cd faymail
 ./deploy tenant-create "Example" 10737418240
 ```
 
+This builds the newest code. To run a release without building it, check out its tag after `cd faymail`, for example `git checkout v0.1.0`. After `init`, add the `FAY_IMAGE=` line from the [release page](https://github.com/Hanzla-Double3/faymail/releases) to `.env`. Images are for amd64 and arm64.
+
 `init` writes `.env` with new random secrets and a local PostgreSQL 17. **Copy `FAY_MASTER_KEY` to a password manager now.** Without it, a backup's provider credentials and webhook secrets cannot be read.
 
 `tenant-create` prints an admin key once. The number is the tenant's storage limit in bytes. Open `https://mail.example.org`, sign in with the key and follow the pages to claim a domain, create a mailbox and issue keys.
@@ -111,7 +113,7 @@ Run it again whenever a tenant changes its provider settings. Register the deliv
 
 | Task | Command |
 |---|---|
-| Upgrade | `./deploy backup`, `git pull`, `./deploy up`, then `./deploy relay` |
+| Upgrade or roll back | See [below](#upgrade-and-roll-back) |
 | See the services | `./deploy compose ps` |
 | Follow logs | `./deploy compose logs -f api maddy` |
 | Check stored mail and secrets | `./deploy verify` |
@@ -119,7 +121,7 @@ Run it again whenever a tenant changes its provider settings. Register the deliv
 | Issue or revoke the operator's platform key | `./deploy platform-key`, `./deploy platform-key revoke KEY_ID` |
 | Stop everything | `./deploy compose down` |
 
-Migrations only go forward. To return to an older version, restore the backup made before the upgrade. Stopping can take a few minutes while the send worker waits for a provider's answer. `compose down -v` deletes the local database.
+Stopping can take a few minutes while the send worker waits for a provider's answer. `compose down -v` deletes the local database.
 
 The `maintain` service updates the recipient list every minute and cleans up once a day. It also ends expired trials. It deletes finished sends, their idempotency keys and finished notification jobs after 90 days. Change this with `FAY_RETENTION_DAYS`, or keep everything with 0. Sends with an unknown outcome are never deleted. Received mail is deleted only when an IMAP client expunges it.
 
@@ -129,6 +131,22 @@ Watch these things with your own monitoring:
 - Free disk space. Mail, the database and the queue all stop when the disk is full.
 - `recovery`, `unresolved_sends` and `exhausted` notifications in `GET /v1/admin`.
 - Port 25 from outside, and the certificate's expiry date. Restart Maddy with `./deploy compose restart maddy` if it still presents an old certificate after Caddy renews it.
+
+## Upgrade and roll back
+
+Read the [release notes](https://github.com/Hanzla-Double3/faymail/releases) first. Then, with the version you want:
+
+```sh
+./deploy backup
+git fetch --tags
+git checkout v0.1.0
+./deploy up
+./deploy relay
+```
+
+If `.env` sets `FAY_IMAGE`, change it to the same release before `./deploy up`. Without `FAY_IMAGE`, `./deploy up` builds the image from the checked out files. Deploying from `main` with `git pull` also works, but `main` can be ahead of the last release.
+
+To roll back, run the same commands with the previous release. Mail, keys and queued sends stay. The database keeps the newer release's additions, which the previous release ignores. Only going back **one** release is tested. `./deploy up` refuses a version that cannot use the database and changes nothing. In that case, restore the backup made before the upgrade, which loses the mail received since. Versions from before the first release cannot be returned to without a backup either.
 
 ## Back up and restore
 

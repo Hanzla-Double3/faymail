@@ -344,6 +344,7 @@ python3 tests/dashboard.py
 python3 tests/imap.py
 python3 tests/saas.py
 python3 tests/deploy.py
+python3 tests/rollback.py
 ```
 
-The Python suites require Docker, Compose, OpenSSL and Python 3.10+. `notify.py` also needs the `cryptography` package. `dashboard.py` needs `cryptography`, `playwright` and an installed Chromium or Chrome. `deploy.py` builds the image and installs it once per database setup and once behind a separate proxy and mail server. Pass `local`, `external` or `own` to run one. Its sender check needs working DNS. They use disposable test directories, PostgreSQL 17 through Compose, a standalone PostgreSQL 16 container, simulated DNS TXT responses, Adobe S3Mock, stock Maddy, a fake SMTP provider on an internal Docker network and a local HTTPS webhook receiver. They do not use live tenant accounts, external mail providers or a production bucket.
+The Python suites require Docker, Compose, OpenSSL and Python 3.10+. `notify.py` also needs the `cryptography` package. `dashboard.py` needs `cryptography`, `playwright` and an installed Chromium or Chrome. `deploy.py` builds the image and installs it once per database setup and once behind a separate proxy and mail server. Pass `local`, `external` or `own` to run one. Its sender check needs working DNS. `rollback.py` deploys the previous release, upgrades it to this version and goes back. It is skipped when the repository has no earlier release tag. They use disposable test directories, PostgreSQL 17 through Compose, a standalone PostgreSQL 16 container, simulated DNS TXT responses, Adobe S3Mock, stock Maddy, a fake SMTP provider on an internal Docker network and a local HTTPS webhook receiver. They do not use live tenant accounts, external mail providers or a production bucket.

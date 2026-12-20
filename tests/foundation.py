@@ -41,9 +41,28 @@ def call(key, method, path, body=None, status=200):
     return json.load(res)
 
 
+def owner_sql(query):
+    [url] = [line.split("=", 1)[1] for line in Path(".env").read_text().splitlines() if line.startswith("MIGRATION_DATABASE_URL=")]
+    sp.run(["docker", "run", "--rm", "--network", "host", "postgres:16-alpine", "psql", "-q", "-v", "ON_ERROR_STOP=1", "-c", query, url], check=True)
+
+
+def newer_database():
+    """This version on a database that a later release has migrated."""
+    owner_sql("INSERT INTO _sqlx_migrations(version,description,success,checksum,execution_time) VALUES(9999,'future',true,'',0);"
+              "ALTER TABLE tenants ADD COLUMN future text;")
+    assert "newer FayMail version migrated" in cli("migrate")
+    owner_sql("UPDATE schema_support SET oldest=9999")
+    refused = sp.run([BIN, "migrate"], capture_output=True, text=True)
+    assert refused.returncode and "needs a newer FayMail version" in refused.stderr, refused
+    owner_sql("UPDATE schema_support SET oldest=11")
+    cli("migrate")
+    print("PASS a newer database works until a release says it cannot")
+
+
 def verify():
     print(cli("migrate").strip())
-    cli("migrate")
+    assert "newer" not in cli("migrate")
+    newer_database()
     first, second = (json.loads(cli("tenant-create", name, "100000")) for name in ("One", "Two"))
     a, b = first["token"], second["token"]
     api = sp.Popen([BIN, "api"])
