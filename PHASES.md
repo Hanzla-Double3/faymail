@@ -127,6 +127,7 @@
 
 - Added a workflow that tests a version tag, publishes an image for amd64 and arm64 and creates the GitHub release.
 - Added `FAY_IMAGE` in `.env` to run a published image instead of building one.
+- Added `FAY_COMPOSE_OVERRIDE` in `.env` for the operator's own Compose file, such as memory limits, applied on every `./deploy` command.
 - Added rollback to the previous release without restoring a backup. A migration can declare that older versions no longer work, and they then refuse to start.
 
 **Evidence** — The [foundation suite](tests/foundation.py) covers a newer database and the refusal. The [rollback suite](tests/rollback.py) upgrades a deployment, rolls it back and upgrades it again with mail and queued sends in place.

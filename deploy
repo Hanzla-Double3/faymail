@@ -34,6 +34,9 @@ dc() {
     if ! own_edge; then profiles=edge; fi
     if offers_imap; then profiles=${profiles:+$profiles,}imap; fi
     export COMPOSE_PROFILES="$profiles"
+    # The operator's own Compose file comes last, for example for memory limits.
+    override=$(sed -n 's/^FAY_COMPOSE_OVERRIDE=//p' .env | tail -n 1)
+    if [ -n "$override" ]; then set -- -f "$override" "$@"; fi
     set -- -f compose.prod.yaml "$@"
     if has FAY_OWNER_PASSWORD=.; then set -- -f compose.db.yaml "$@"; fi
     docker compose -p "${FAY_PROJECT:-faymail}" "$@"
@@ -57,6 +60,8 @@ prepare() {
     if own_edge && offers_imap && ! has FAY_IMAP_TLS_CERT=.; then
         die "with FAY_EDGE=own, IMAP needs FAY_IMAP_TLS_CERT and FAY_IMAP_TLS_KEY. See docs/deployment.md"
     fi
+    override=$(sed -n 's/^FAY_COMPOSE_OVERRIDE=//p' .env | tail -n 1)
+    if [ -n "$override" ] && [ ! -f "$override" ]; then die "FAY_COMPOSE_OVERRIDE names a missing file: $override"; fi
     mkdir -p .local/routes .local/queue .local/sockets .local/caddy .local/objects
 }
 database() {
