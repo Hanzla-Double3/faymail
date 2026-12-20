@@ -78,9 +78,11 @@
 
 **Findings** — Maddy only quarantines a sender domain without an MX record by default. FayMail has no junk folder, so the production configuration rejects it. `pg_restore` 17 cannot restore into PostgreSQL 16, so `deploy` uses tools that match the server. Maddy delivers up to 16 messages at once while the receiver accepted 8 and closed the rest, which delayed bursts by a minute. Extra deliveries now wait for a free slot.
 
+**Verified live** — Since 20 December 2026 FayMail has run in production on a public server, with a Let's Encrypt certificate, mail from real senders, an Amazon SES relay and S3 storage.
+
 **Not yet verified live**
 
-- A public server with a Let's Encrypt certificate, certificate renewal and mail from real senders.
+- Certificate renewal, which first falls due about 60 days after installation.
 - Load beyond the test suites.
 
 **Operational limits** — There is no spam filter, junk folder or virus scanner. The master key cannot be rotated. Received mail cannot be deleted through the API.

@@ -1,13 +1,43 @@
 # FayMail
 
-**A self-hosted mail API for many tenants, with a built-in dashboard.** Apps send and receive mail over HTTP with keys that open exactly one mailbox. [Maddy](https://github.com/foxcpp/maddy) speaks SMTP, PostgreSQL keeps the records, and your own Resend or Amazon SES account delivers outgoing mail.
+**Self-hosted alternative to Mailgun and Resend: receive and send email on your domain, with an API, mail apps and AI (MCP) built in.**
+
+Apps send and receive mail over HTTP with keys that open exactly one mailbox. People use the dashboard or their mail app. Mail arrives on your own server. Outgoing mail is relayed through your own Amazon SES or Resend account, so you keep their deliverability and pay their sending price. [Maddy](https://github.com/foxcpp/maddy) handles SMTP, PostgreSQL keeps the records, and many tenants share one server.
 
 [![CI](https://github.com/Hanzla-Double3/faymail/actions/workflows/ci.yml/badge.svg)](https://github.com/Hanzla-Double3/faymail/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-![FayMail inbox with a customer message open](docs/images/inbox.png)
+![FayMail demo: reading a customer message, replying, then the domains, sending and mailbox pages and dark mode](docs/images/demo.gif)
 
-> **Status: early.** Everything below passes automated tests on local containers. It has not yet run on a public server, with live Resend or SES accounts, or with real browser push services. See [what is untested](PHASES.md).
+> **Used in production** since December 2026 on a public server, with an Amazon SES relay and S3 storage. Every feature also passes automated tests on each change. Browser push and some mail apps have not been tried live yet: see [what is untested](PHASES.md).
+
+## Quick start
+
+On a Linux server with Docker, ports 25, 80 and 443 open, and a hostname pointing at it:
+
+```sh
+git clone https://github.com/Hanzla-Double3/faymail.git && cd faymail && ./deploy init mail.example.org && ./deploy up && ./deploy tenant-create "Example" 10737418240
+```
+
+Open `https://mail.example.org` and sign in with the key the last step prints. The [deployment guide](docs/deployment.md) covers DNS and connecting SES or Resend.
+
+## How it compares
+
+| | FayMail | Mailgun | Resend | Postal | mailcow |
+|---|---|---|---|---|---|
+| Runs on | Your server | Their cloud | Their cloud | Your server | Your server |
+| Licence | MIT | Proprietary | Proprietary | MIT | GPL-3.0 |
+| HTTP API to send | Yes | Yes | Yes | Yes | No (SMTP only) |
+| Receiving | Stored mailboxes, read by API or IMAP | Forwarded to your URL by routes | Received and forwarded by webhook | Forwarded to a URL, SMTP server or address | Stored mailboxes, IMAP and POP3 |
+| Mail apps (IMAP and SMTP) | Yes, per mailbox | No | No | No | Yes, plus webmail |
+| Many customers on one server | Yes, with separate limits and an operator console | Not applicable | Not applicable | Organizations and servers | Domains and admins |
+| MCP server for AI assistants | Built in, scoped by key | Official, runs locally | Official, hosted or local | No official one | Community projects only |
+| How mail goes out | Through your SES or Resend account | Their IPs | Their IPs | Your server's IPs | Your server's IPs |
+| Cost | Free. You pay for a server with 1 GB of memory and your relay, such as SES at $0.10 per 1,000 emails | Free: 3,000 a month, 100 a day. Paid from $15 for 10,000 | Free: 3,000 a month, 100 a day. Paid from $20 for 50,000 | Free. You pay for the server and its IP reputation | Free. Needs at least 6 GiB of memory |
+
+Checked on 21 December 2026 against [Mailgun pricing](https://www.mailgun.com/pricing/), [Resend pricing](https://resend.com/pricing), [Amazon SES pricing](https://aws.amazon.com/ses/pricing/), the [Postal docs](https://docs.postalserver.io/welcome/feature-list) and [repository](https://github.com/postalserver/postal), the [mailcow site](https://mailcow.email/) and [requirements](https://docs.mailcow.email/getstarted/prerequisite-system/), and the [Mailgun](https://documentation.mailgun.com/docs/mailgun/mcp) and [Resend](https://resend.com/docs/mcp-server) MCP docs. Prices change, so check them before you decide. Resend counts received mail toward its quota.
+
+Pick FayMail when you want an API-first mail service on your own domain and server, with real mailboxes, and still want SES or Resend to deliver. Pick a hosted service when you would rather not run a server at all.
 
 ## What you get
 
@@ -31,9 +61,13 @@ IMAP has only the inbox: no folders and no saving sent copies yet. There is no s
 |---|---|
 | ![Sending page](docs/images/sending.png) | ![Mailbox page](docs/images/mailbox.png) |
 
-| Dark mode | Phone |
+| Inbox | Dark mode |
 |---|---|
-| ![Inbox in dark mode](docs/images/dark.png) | <img src="docs/images/phone-inbox.png" alt="Inbox on a phone" width="240"> <img src="docs/images/phone-sent.png" alt="Sent mail on a phone in dark mode" width="240"> |
+| ![FayMail inbox with a customer message open](docs/images/inbox.png) | ![Inbox in dark mode](docs/images/dark.png) |
+
+| Phone |
+|---|
+| <img src="docs/images/phone-inbox.png" alt="Inbox on a phone" width="240"> <img src="docs/images/phone-sent.png" alt="Sent mail on a phone in dark mode" width="240"> |
 
 ## Use the API
 
@@ -52,17 +86,7 @@ The From address comes from the key, so a key cannot send as anyone else. See th
 
 ## Install
 
-You need a Linux server with Docker, open ports 25, 80 and 443, and a hostname that points to it.
-
-```sh
-git clone https://github.com/Hanzla-Double3/faymail.git
-cd faymail
-./deploy init mail.example.org
-./deploy up
-./deploy tenant-create "Example" 10737418240
-```
-
-Sign in at `https://mail.example.org` with the key that the last command prints. The [deployment guide](docs/deployment.md) covers DNS, sending, your own PostgreSQL, backups and upgrades. To work on the code, follow the [development setup](SETUP.md).
+The [quick start](#quick-start) installs everything with one command. The [deployment guide](docs/deployment.md) covers DNS, sending, your own PostgreSQL, backups and upgrades. To work on the code, follow the [development setup](SETUP.md).
 
 ### Memory use
 
