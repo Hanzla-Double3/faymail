@@ -625,6 +625,7 @@ paths:
                 free_domains: {type: integer, minimum: 0}
                 trial_monthly_recipients: {type: [integer, "null"], minimum: 0, description: Null means no monthly limit.}
                 free_monthly_recipients: {type: [integer, "null"], minimum: 0, description: Null means no monthly limit.}
+                send_only_addresses: {type: integer, minimum: 0, description: "Cap on send-only addresses for trial and free accounts. They do not count toward mailboxes."}
                 plans:
                   type: array
                   maxItems: 4
@@ -683,6 +684,7 @@ paths:
                 quota_bytes: {type: integer, minimum: 1}
                 daily_recipients: {type: integer, minimum: 0}
                 monthly_recipients: {type: [integer, "null"], minimum: 0, description: "Recipients per calendar month, UTC. Null removes the limit."}
+                max_send_only: {type: [integer, "null"], minimum: 0, description: "Send-only addresses. Null removes the limit."}
                 max_mailboxes: {type: [integer, "null"], minimum: 0, description: Null removes the limit.}
                 max_domains: {type: [integer, "null"], minimum: 0, description: Null removes the limit.}
                 suspended: {type: boolean}

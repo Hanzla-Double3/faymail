@@ -59,7 +59,8 @@ async fn self_managed(g: &mut Grant) -> Result<(), Error> {
 /// Locks the tenant and checks a plan limit before adding a mailbox or domain.
 async fn within_plan(g: &mut Grant, what: &str) -> Result<(), Error> {
     let (used, limit): (i64, Option<i32>) = sqlx::query_as(match what {
-        "mailboxes" => "SELECT (SELECT count(*) FROM mailboxes m WHERE m.tenant_id=t.tenant_id),max_mailboxes FROM tenants t WHERE tenant_id=$1 FOR UPDATE",
+        "mailboxes" => "SELECT (SELECT count(*) FROM mailboxes m WHERE m.tenant_id=t.tenant_id AND m.receives),max_mailboxes FROM tenants t WHERE tenant_id=$1 FOR UPDATE",
+        "send_only" => "SELECT (SELECT count(*) FROM mailboxes m WHERE m.tenant_id=t.tenant_id AND NOT m.receives),max_send_only FROM tenants t WHERE tenant_id=$1 FOR UPDATE",
         _ => "SELECT (SELECT count(*) FROM domains d WHERE d.tenant_id=t.tenant_id),max_domains FROM tenants t WHERE tenant_id=$1 FOR UPDATE",
     })
     .bind(g.tenant)
@@ -175,7 +176,15 @@ pub(super) async fn mailbox(Admin(mut g): Admin, Json(req): Json<Mailbox>) -> Re
         return Err(INVALID);
     }
     let domain = address.split_once('@').unwrap().1;
-    within_plan(&mut g, "mailboxes").await?;
+    within_plan(
+        &mut g,
+        if req.receives {
+            "mailboxes"
+        } else {
+            "send_only"
+        },
+    )
+    .await?;
     let id:Uuid=sqlx::query_scalar("INSERT INTO mailboxes(tenant_id,address,domain,quota_bytes,receives)
         SELECT tenant_id,$2,domain,$4,$5 FROM domains WHERE tenant_id=$1 AND domain=$3 AND verified_at IS NOT NULL RETURNING mailbox_id")
         .bind(g.tenant).bind(&address).bind(domain).bind(req.quota_bytes).bind(req.receives).fetch_optional(&mut *g.tx).await?

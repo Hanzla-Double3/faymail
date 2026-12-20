@@ -131,7 +131,7 @@ def exercise():
         saved = api("PUT", "platform/settings", {"plans": [card, {"name": "Free", "price": "$0", "features": []}],
             "plans_note": "Each recipient counts as one send.", "legal_links": [{"label": "Terms", "url": "/terms"}],
             "free_monthly_recipients": 1500}, headers=bearer)[0]
-        assert saved["free_monthly_recipients"] == 1500 and len(saved["plans"]) == 2
+        assert saved["free_monthly_recipients"] == 1500 and len(saved["plans"]) == 2 and saved["send_only_addresses"] == 10
         info = api("GET", "info")[0]
         assert info["plans"][0]["url"] == "https://example.test/buy" and info["plans"][1]["highlight"] is False
         assert info["plans_note"].startswith("Each") and info["legal_links"] == [{"label": "Terms", "url": "/terms"}]
@@ -196,6 +196,16 @@ def exercise():
             worker.wait()
         tenant = call(admin, "GET", "admin")["tenant"]
         assert tenant["quota_bytes"] == 104857600 and tenant["max_domains"] == 1 and tenant["monthly_recipients"] == 1500
+        assert tenant["max_send_only"] == 10
+        api("PUT", path, {"max_send_only": 0, "max_mailboxes": 5}, headers=bearer)
+        call(admin, "POST", "admin/mailboxes", {"address": "codes@two.test", "receives": False}, 403)
+        call(admin, "POST", "admin/mailboxes", {"address": "hello@two.test"}, 409)
+        api("PUT", path, {"max_send_only": 1, "max_mailboxes": 0}, headers=bearer)
+        call(admin, "POST", "admin/mailboxes", {"address": "codes@two.test", "receives": False}, 409)
+        call(admin, "POST", "admin/mailboxes", {"address": "hello@two.test"}, 403)
+        api("PUT", path, {"max_send_only": -1}, 400, bearer)
+        listed = next(t for t in api("GET", "platform/tenants", headers=bearer)[0]["tenants"] if t["tenant_id"] == joined["tenant_id"])
+        assert listed["max_send_only"] == 1 and listed["send_only"] == 0
         api("PUT", path, {"monthly_recipients": -5}, 400, bearer)
         api("PUT", path, {"monthly_recipients": 2000}, headers=bearer)
         listed = next(t for t in api("GET", "platform/tenants", headers=bearer)[0]["tenants"] if t["tenant_id"] == joined["tenant_id"])

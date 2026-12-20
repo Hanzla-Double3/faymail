@@ -139,6 +139,8 @@ pub(super) struct Settings {
     free_mailboxes: Option<i32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     free_domains: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    send_only_addresses: Option<i32>,
     #[serde(
         default,
         deserialize_with = "double",
@@ -282,6 +284,12 @@ pub(super) struct Change {
         skip_serializing_if = "Option::is_none"
     )]
     max_mailboxes: Option<Option<i32>>,
+    #[serde(
+        default,
+        deserialize_with = "double",
+        skip_serializing_if = "Option::is_none"
+    )]
+    max_send_only: Option<Option<i32>>,
     #[serde(
         default,
         deserialize_with = "double",

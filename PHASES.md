@@ -185,10 +185,10 @@
 
 - A mailbox can be created with `"receives": false`. It sends like any mailbox, for sign-in codes, reports and notifications, but has no inbox and no storage limit.
 - Send-only addresses are left out of the recipient table, so the edge refuses mail for them, and the database's recipient lookup skips them too. They still appear in their provider's sending table.
-- They take `mail:send` keys only. Read keys, mail-app passwords, IMAP and a storage limit get `409 send_only_mailbox`. They count toward a plan's address limit.
+- They take `mail:send` keys only. Read keys, mail-app passwords, IMAP and a storage limit get `409 send_only_mailbox`. They do not count toward a plan's mailboxes. Plans cap them separately: the operator sets a cap for trial and free accounts (10 by default) and can change it per tenant.
 - The dashboard asks for the type when creating an address, marks send-only addresses in the list and shows only keys and the on/off switch on their page.
 
-**Evidence** — The [foundation suite](tests/foundation.py), with local and external PostgreSQL, refuses a storage limit, read keys, mail-app passwords and a later storage limit on a send-only address, sends access with a send key, and checks the exported recipient and provider tables and the recipient lookup.
+**Evidence** — The [foundation suite](tests/foundation.py), with local and external PostgreSQL, refuses a storage limit, read keys, mail-app passwords and a later storage limit on a send-only address, sends access with a send key, and checks the exported recipient and provider tables and the recipient lookup. The [SaaS suite](tests/saas.py) checks that the two caps are separate.
 
 **Operational limits** — An address cannot change type after it is created. Replies to a send-only address bounce, so apps should set Reply-To when people may answer.
 
