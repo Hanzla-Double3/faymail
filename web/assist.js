@@ -17,6 +17,8 @@ export function prompt(d) {
   const lines = [
     `I use ${product}, an email service for my own domain. Help me with it. My account is "${d.tenant.name}".`,
     "",
+    "I am not technical. Explain each step in plain words, one step at a time. For DNS records, first ask me which company manages my domain's DNS (for example GoDaddy, Namecheap, Cloudflare or Google), then give me click-by-click instructions for that company's website. The technical details below are for you, or for a developer who helps me.",
+    "",
     "## Server",
     `- API base URL: ${base}/v1 (send keys as "Authorization: Bearer <key>")`,
     `- MCP server for AI assistants: ${base}/mcp (streamable HTTP, same key as a Bearer token). Desktop apps can run: FAYMAIL_KEY=<key> faymail mcp --url ${base}`,
