@@ -99,6 +99,16 @@
 
 **Operational limits** — Attachments are always downloads. Images inside HTML, BCC and custom headers are not supported. Received messages stored before this phase do not show their Reply-To address.
 
+## Own proxy and mail server · Complete locally
+
+- Added `FAY_EDGE=own`, which runs FayMail without its Caddy and inbound Maddy, also on upgrades.
+- Added `FAY_API_HOST` for a proxy in a container. Public and wildcard addresses are refused.
+- Callers beyond the host that send no `X-Forwarded-For` now count against their own address in the request limit.
+
+**Evidence** — `python3 tests/deploy.py own` moves an installation to a separate Caddy and Maddy. It checks the open ports, HTTPS, mail delivery, a receiver restart, an upgrade and the request limit.
+
+**Operational limits** — Caddy and Maddy can only be replaced together. The other mail server must run with FayMail's user ID and decides which senders to refuse. Only Caddy and Maddy were tested.
+
 ## Phase 8 · IMAP and SaaS mode · Planned
 
 IMAP access, and an optional mode set in `.env` with a product page, sign-up by email and operator settings for trials and free allowances. The design is still open.

@@ -29,6 +29,39 @@ cd faymail
 
 Skip `init`. Copy `.env.example` to `.env`, run `chmod 600 .env`, fill in both database URLs and the master key, and set `FAY_HOSTNAME`. Create the two logins as described in the [setup guide](../SETUP.md#1-pick-one-postgresql-setup). `./deploy up` then starts everything except a database.
 
+### Use your own proxy and mail server
+
+If another web server or Maddy already uses ports 25, 80 and 443, add this to `.env` before `./deploy up`:
+
+```sh
+FAY_EDGE=own
+```
+
+`./deploy up` then runs everything except Caddy and the inbound Maddy, also on upgrades. On an existing installation it removes those two containers and keeps the data. Both must be replaced, because the bundled Maddy uses Caddy's certificate. Sending still uses FayMail's separate relay container, which publishes no ports.
+
+**Proxy.** Forward one HTTPS hostname, from the root path, to `http://127.0.0.1:8080`. [The bundled Caddyfile](../config/Caddyfile) is an example.
+
+- Allow request bodies of 18 MB.
+- Put the address of the client last in `X-Forwarded-For`. Caddy does this by default. In nginx use `proxy_set_header X-Forwarded-For $remote_addr;`. The request limit relies on it.
+
+A proxy in a container cannot reach the host's loopback address. Let the API listen on the gateway address of the proxy's Docker network instead:
+
+```sh
+docker network inspect -f '{{(index .IPAM.Config 0).Gateway}}' NETWORK
+echo FAY_API_HOST=172.18.0.1 >> .env   # the address printed above
+```
+
+Use a network with a fixed subnet, because Docker can assign another one when it recreates the network. The host firewall must allow that network to connect to port 8080. Every container on it can then reach the API over plain HTTP, so keep untrusted ones off. FayMail refuses to listen on public addresses and on `0.0.0.0`.
+
+**Mail server.** Your server delivers over LMTP to the Unix socket `.local/sockets/inbox.sock`. For Maddy, copy the `target.lmtp`, `target.queue` and `destination_in` blocks from [the bundled configuration](../config/maddy.prod.conf), and mount two directories:
+
+| Directory | Mount as | Purpose |
+|---|---|---|
+| `.local/sockets` | `/sockets` | The LMTP socket. FayMail replaces it on restart, so mount the directory and not the file |
+| `.local/routes` | `/routes`, read-only | `recipients` lists the active mailboxes, updated every minute. Refuse every other address |
+
+The mail server must run with the same user ID as FayMail, since only that user can open the socket. Keep a queue in front of it, so that mail waits while FayMail restarts. Your server also decides which senders to refuse. FayMail has no junk folder and delivers everything it receives.
+
 ## DNS for each mail domain
 
 | Record | Value | Purpose |
@@ -100,7 +133,7 @@ Keys or suppressions changed after the backup return to their old state. **Revok
 
 ## What protects the server
 
-- Only Caddy (80 and 443) and Maddy (25) accept outside connections. The API and local database listen on loopback.
+- Only Caddy (80 and 443) and Maddy (25) accept outside connections. The API and local database listen on loopback, unless you give the API [another private address](#use-your-own-proxy-and-mail-server).
 - Containers run as your user with a read-only file system and no extra privileges. Only `maintain` and commands you start hold the database owner login.
 - Each client address gets 600 HTTP requests per minute, set by `FAY_RATE_LIMIT`. An IPv6 /64 counts as one client. Add no other proxy or CDN in front of Caddy, since all its visitors would share one limit.
 - Maddy limits connections and messages, accepts only active mailboxes and never relays. It refuses senders whose domain cannot receive mail, and mail that a domain's DMARC policy says to reject.
