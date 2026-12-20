@@ -3,6 +3,7 @@
 #
 # FayMail services use the host network so that the API and database stay on
 # loopback. Only Caddy (80, 443) and Maddy (25) accept outside connections.
+# ./deploy enables the edge profile unless FAY_EDGE=own.
 x-faymail: &faymail
   image: ${FAY_IMAGE:-faymail:local}
   user: "${FAY_UID:?use ./deploy}:${FAY_GID:?use ./deploy}"
@@ -26,6 +27,7 @@ services:
     environment: &api
       DATABASE_URL:
       FAY_MASTER_KEY:
+      FAY_API_HOST:
       FAY_API_PORT:
       FAY_RATE_LIMIT:
       FAY_VAPID_SUBJECT:
@@ -100,6 +102,7 @@ services:
       S3_PATH_STYLE:
 
   maddy:
+    profiles: [edge]
     image: foxcpp/maddy:0.9.8
     user: "${FAY_UID}:${FAY_GID}"
     entrypoint: [/bin/maddy, -config, /config/maddy.conf, run]
@@ -123,6 +126,7 @@ services:
     logging: *logging
 
   caddy:
+    profiles: [edge]
     image: caddy:2.11.9-alpine
     # The binary carries the capability to bind ports 80 and 443. Running as the
     # same user lets Maddy read the certificate.
