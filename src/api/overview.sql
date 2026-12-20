@@ -4,7 +4,7 @@ SELECT jsonb_build_object(
   'mailboxes', (SELECT coalesce(jsonb_agg(m), '[]') FROM mailboxes m),
   'recovery', (SELECT coalesce(jsonb_agg(h),'[]') FROM
     (SELECT mailbox_id,count(*) AS messages,sum(size_bytes) AS bytes FROM mail WHERE state='held' GROUP BY mailbox_id) h),
-  'relay', (SELECT jsonb_build_object('provider',provider,'region',region,'updated_at',updated_at) FROM relay_settings),
+  'relay', (SELECT jsonb_build_object('provider',provider,'region',region,'configuration_set',configuration_set,'updated_at',updated_at) FROM relay_settings),
   'callbacks', (SELECT coalesce(jsonb_agg(c),'[]') FROM
     (SELECT provider,topic_arn,updated_at FROM callback_settings) c),
   'sends', (SELECT coalesce(jsonb_object_agg(status,n),'{}') FROM (SELECT status,count(*) AS n FROM sends GROUP BY status) s),

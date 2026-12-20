@@ -230,6 +230,8 @@ pub(super) struct Relay {
     region: Option<String>,
     username: Option<String>,
     password: String,
+    /// SES only. Omitting it clears it, like every other field here.
+    configuration_set: Option<String>,
 }
 
 // Generated Maddy configuration expands macros and quotes. Reject that syntax at
@@ -250,6 +252,18 @@ fn credentials(req: &Relay) -> Result<Value, Error> {
     {
         return Err(INVALID);
     }
+    let named = |s: &str| {
+        (1..=64).contains(&s.len())
+            && s.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
+    };
+    if req
+        .configuration_set
+        .as_deref()
+        .is_some_and(|s| req.provider != "ses" || !named(s))
+    {
+        return Err(INVALID);
+    }
     Ok(json!({"username":username,"password":req.password}))
 }
 
@@ -261,9 +275,9 @@ pub(super) async fn relay(
     let context = relay::context(g.tenant, &req.provider, req.region.as_deref());
     let secret = credentials(&req)?.to_string();
     let sealed = secrets::seal(&app.master, &context, secret.as_bytes()).map_err(|_| SEALING)?;
-    sqlx::query("INSERT INTO relay_settings(tenant_id,provider,region,encrypted_credentials) VALUES($1,$2,$3,$4)
-        ON CONFLICT(tenant_id) DO UPDATE SET provider=$2,region=$3,encrypted_credentials=$4,version=gen_random_uuid(),updated_at=now()")
-        .bind(g.tenant).bind(&req.provider).bind(&req.region).bind(sealed).execute(&mut *g.tx).await?;
+    sqlx::query("INSERT INTO relay_settings(tenant_id,provider,region,encrypted_credentials,configuration_set) VALUES($1,$2,$3,$4,$5)
+        ON CONFLICT(tenant_id) DO UPDATE SET provider=$2,region=$3,encrypted_credentials=$4,configuration_set=$5,version=gen_random_uuid(),updated_at=now()")
+        .bind(g.tenant).bind(&req.provider).bind(&req.region).bind(sealed).bind(&req.configuration_set).execute(&mut *g.tx).await?;
     g.change("relay.updated", req.provider, json!({"configured":true}))
         .await
 }
@@ -430,6 +444,7 @@ mod tests {
             username: None,
             region: None,
             password: "secret".into(),
+            configuration_set: None,
         };
         let (tenant, master) = (Uuid::new_v4(), [42; 32]);
         let secret = credentials(&req).ok().unwrap().to_string();

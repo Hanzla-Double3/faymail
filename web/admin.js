@@ -211,7 +211,9 @@ async function sending(key, _, { reload }) {
     onchange: (e) => { ses.hidden = e.target.value !== "ses"; } });
   const ses = h("div", { class: "space-y-4" },
     field({ label: "AWS region", name: "region", placeholder: "us-east-1", value: d.relay?.region ?? "", spellcheck: "false" }),
-    field({ label: "SMTP username", name: "username", autocomplete: "off", spellcheck: "false", hint: "From SES SMTP credentials, not an IAM access key." }));
+    field({ label: "SMTP username", name: "username", autocomplete: "off", spellcheck: "false", hint: "From SES SMTP credentials, not an IAM access key." }),
+    field({ label: "Configuration set (optional)", name: "set", value: d.relay?.configuration_set ?? "", maxlength: "64", pattern: "[A-Za-z0-9_\\-]+", autocomplete: "off", spellcheck: "false",
+      hint: "SES applies it to FayMail's messages only. Leave it empty to use your identity's default." }));
   ses.hidden = d.relay?.provider !== "ses";
   const settle = (s, action, done, text, label) => button(label, async () => {
     if (await confirm({ title: `${label}?`, text, action: label })) await change(done, "POST", `/sends/${s.send_id}/resolve`, { action });
@@ -229,8 +231,8 @@ async function sending(key, _, { reload }) {
       : "Mail goes out through your own account. Changes take effect after an operator activates them.",
     form({ action: "Save provider", fields: [provider, ses,
       field({ label: "API key or SMTP password", name: "password", type: "password", required: true, autocomplete: "off", hint: "Stored encrypted and never shown again." })],
-    save: ({ provider, region, username, password }) => change("Provider saved. An operator must activate it.", "PUT", "/relay",
-      provider === "ses" ? { provider, region: region.trim(), username: username.trim(), password } : { provider, password }) })),
+    save: ({ provider, region, username, set, password }) => change("Provider saved. An operator must activate it.", "PUT", "/relay",
+      provider === "ses" ? { provider, region: region.trim(), username: username.trim(), password, ...(set.trim() && { configuration_set: set.trim() }) } : { provider, password }) })),
     section("Delivery reports", "Reports show whether mail was delivered, bounced or marked as spam. Register the address with your provider over HTTPS.",
       h("div", { class: "grid gap-10 lg:grid-cols-2" },
         h("div", { class: "space-y-4" }, h("h3", {}, "Resend ", hooks.has("resend") && badge("Set up", "good")), register("resend"),

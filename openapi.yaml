@@ -432,6 +432,10 @@ paths:
                 provider: {enum: [resend, ses]}
                 region: {type: string, description: SES only.}
                 username: {type: string, description: SES only.}
+                configuration_set:
+                  type: [string, "null"]
+                  pattern: "^[A-Za-z0-9_-]{1,64}$"
+                  description: SES only. Applied to each message FayMail sends. Omit it to use the identity's default.
                 password: {type: string, writeOnly: true}
       responses: *read
   /v1/admin/sending:
