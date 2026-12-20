@@ -63,7 +63,10 @@ fn valid_address(address: &str) -> bool {
         })
 }
 
-fn routes(config: Config) -> Result<BTreeMap<String, String>> {
+/// Each address maps to its relay and whether it receives mail.
+type Routes = BTreeMap<String, (String, bool)>;
+
+fn routes(config: Config) -> Result<Routes> {
     let mut names = BTreeSet::new();
     let mut result = BTreeMap::new();
     for tenant in config.tenant {
@@ -79,7 +82,9 @@ fn routes(config: Config) -> Result<BTreeMap<String, String>> {
         for address in tenant.mailboxes {
             ensure!(valid_address(&address), "invalid mailbox {address:?}");
             ensure!(
-                result.insert(address, tenant.relay.clone()).is_none(),
+                result
+                    .insert(address, (tenant.relay.clone(), true))
+                    .is_none(),
                 "duplicate mailbox"
             );
         }
@@ -93,14 +98,20 @@ fn publish(path: &Path) -> Result<()> {
     write_routes(rows)
 }
 
-fn write_routes(rows: BTreeMap<String, String>) -> Result<()> {
+fn write_routes(rows: Routes) -> Result<()> {
     let dir = Path::new(".local/routes");
     fs::create_dir_all(dir)?;
     let mut changed = false;
     for table in ["resend", "ses", "recipients"] {
         let text: String = rows
             .iter()
-            .filter(|(_, provider)| table == "recipients" || *provider == table)
+            .filter(|(_, (provider, receives))| {
+                if table == "recipients" {
+                    *receives
+                } else {
+                    provider == table
+                }
+            })
             .map(|(address, _)| format!("{address}\n"))
             .collect();
         // Maddy reloads a table whenever its file changes.

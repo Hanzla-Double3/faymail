@@ -175,16 +175,16 @@ pub async fn bootstrap(name: Option<(&str, i64)>, tenant: Uuid) -> Result<()> {
 
 // Only the operator can export across tenant boundaries. These targets are offline fixtures.
 pub async fn export() -> Result<()> {
-    let rows: Vec<(String, Option<String>)> = sqlx::query_as(
-        "SELECT address,provider FROM mailboxes JOIN domains USING(tenant_id,domain)
+    let rows: Vec<(String, Option<String>, bool)> = sqlx::query_as(
+        "SELECT address,provider,receives FROM mailboxes JOIN domains USING(tenant_id,domain)
         LEFT JOIN relay_settings USING(tenant_id) WHERE active AND verified_at IS NOT NULL",
     )
     .fetch_all(&operator().await?)
     .await?;
     let mut table = BTreeMap::new();
-    for (addr, relay) in rows {
+    for (addr, relay, receives) in rows {
         ensure!(super::valid_address(&addr), "invalid database address");
-        table.insert(addr, relay.unwrap_or_default());
+        table.insert(addr, (relay.unwrap_or_default(), receives));
     }
     super::write_routes(table)
 }

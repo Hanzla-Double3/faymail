@@ -1,6 +1,6 @@
 # FayMail architecture and delivery plan
 
-**Phases 1–10 complete locally · Live checks open**
+**Phases 1–11 complete locally · Live checks open**
 
 [Phase history and test evidence](PHASES.md) · [Setup and API examples](SETUP.md) · [Agent guide](agent.md)
 
