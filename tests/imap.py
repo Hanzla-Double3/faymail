@@ -70,7 +70,8 @@ def exercise():
     assert "AUTHORIZATIONFAILED" in refused(ALICE, key)
     call(admin, "PUT", f"admin/mailboxes/{mailbox}", {"active": True, "imap": True})
     assert call(admin, "GET", "admin")["access"]["imap"]["port"] == int(os.environ["FAY_IMAP_ADDR"].rsplit(":", 1)[1])
-    for user, password in [(ALICE, read), ("bob@one.test", key), (ALICE, key[:-1] + "0"), (ALICE, "x")]:
+    altered = key[:-1] + ("1" if key[-1] == "0" else "0")
+    for user, password in [(ALICE, read), ("bob@one.test", key), (ALICE, altered), (ALICE, "x")]:
         assert "AUTHENTICATIONFAILED" in refused(user, password)
     assert session_status(key) == 403
     call(key, "POST", "mail/sync", {"last_email_id": "0"}, 403)
