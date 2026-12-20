@@ -1,6 +1,9 @@
 // The product page in hosted mode. Plans and sign-up state come from /v1/info.
 import { h, bytes } from "/ui.js";
 
+// Dashboard links from before the product page moved the app to /app.
+if (location.hash.startsWith("#/")) location.replace("/app" + location.hash);
+
 const $ = (selector) => document.querySelector(selector);
 const $$ = (selector) => document.querySelectorAll(selector);
 
