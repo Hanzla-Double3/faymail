@@ -8,12 +8,13 @@ import json
 import os
 from pathlib import Path
 import shutil
+import smtplib
 import subprocess as sp
 import tarfile
 import tempfile
 
 import deploy as suite
-from deploy import ALICE, HOST, ROOT, Site, deploy, owner_sql
+from deploy import ALICE, HOST, ROOT, Site, container, deploy, owner_sql
 from transport import wait_for
 
 
@@ -40,22 +41,34 @@ def switch(files):
 
 def exercise(old, new):
     site = Site()
+    del os.environ["FAY_IMAGE"]
     subjects = []
 
     def use(version):
         files, image = version
         switch(files)
-        os.environ["FAY_IMAGE"] = image
+        # Named in .env, as the deployment guide describes.
+        kept = [line for line in Path(".env").read_text().splitlines() if not line.startswith("FAY_IMAGE=")]
+        Path(".env").write_text("\n".join([*kept, "FAY_IMAGE=" + image, ""]))
         site.up()
 
+    def delivered(subject):
+        try:
+            site.send(subject)
+            return True
+        except smtplib.SMTPDataError as e:
+            if e.smtp_code != 450:  # A sender check had no DNS answer. Senders try again.
+                raise
+            return False
+
     def receive(subject):
-        site.send(subject)
+        wait_for(lambda: delivered(subject), 60)
         subjects.append(subject)
         wait_for(lambda: [m["subject"] for m in site.sync(reader)] == subjects, 60)
 
     def send(name):
         body = {"to": ["buyer@outside.test"], "subject": name, "text": "hi"}
-        sent[name] = site.call(sender, "POST", "send", body, 202, **{"Idempotency-Key": name})["id"]
+        sent[name] = site.call(sender, "POST", "send", body, 202, **{"Idempotency-Key": name.replace(" ", "-")})["id"]
         assert {s["id"] for s in site.call(sender, "GET", "send")["sends"]} == set(sent.values())
 
     sent = {}
@@ -84,6 +97,8 @@ def exercise(old, new):
             receive(step)
             send(step)
             assert "Verified" in deploy("verify")
+            running = sp.check_output(["docker", "inspect", "-f", "{{.Config.Image}}", container("api")], text=True).strip()
+            assert running == version[1], running
             assert site.call(admin, "GET", "admin")["mailboxes"][0]["address"] == ALICE
             print("PASS", step, "with mail, keys and queued sends intact")
     except BaseException:
