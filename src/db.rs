@@ -97,7 +97,7 @@ pub async fn migrate() -> Result<()> {
         .await?;
     sqlx::raw_sql(&format!(
         "GRANT USAGE ON SCHEMA public TO {role};
-        GRANT SELECT,UPDATE(quota_bytes,used_bytes,daily_recipients,sent_on,sent_recipients) ON tenants TO {role};
+        GRANT SELECT,UPDATE(quota_bytes,used_bytes,daily_recipients,sent_on,sent_recipients,sent_month,month_recipients) ON tenants TO {role};
         GRANT SELECT,INSERT,UPDATE ON domains,mailboxes,api_keys,relay_settings TO {role};
         GRANT SELECT,INSERT ON audit_events,mail_events TO {role};
         GRANT SELECT,INSERT,DELETE,UPDATE(state,email_id,flags,modseq) ON mail TO {role};

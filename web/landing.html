@@ -122,7 +122,7 @@
 
   <section id="plans" class="border-t border-line">
     <div class="mx-auto max-w-6xl px-5 py-20 md:px-8">
-      <h2 class="section-title">Try it free</h2>
+      <h2 class="section-title" data-plans-title>Try it free</h2>
       <p class="mt-3 max-w-2xl text-muted" data-plans-intro>No card needed. Limits apply to your whole account.</p>
       <div class="mt-10 grid gap-5 md:grid-cols-2" data-plans></div>
     </div>
@@ -132,7 +132,10 @@
 <footer class="border-t border-line">
   <div class="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3 px-5 py-8 text-[13px] text-muted md:px-8">
     <span><span data-runs-on hidden><span data-name>FayMail</span> runs on </span><a href="https://github.com/Hanzla-Double3/faymail">FayMail</a>, open source under the MIT licence.</span>
-    <a href="https://github.com/Hanzla-Double3/faymail#readme">For developers: API and docs →</a>
+    <nav class="flex flex-wrap items-center gap-x-5 gap-y-2" aria-label="Legal and developers">
+      <span class="contents" data-legal></span>
+      <a href="https://github.com/Hanzla-Double3/faymail#readme">For developers: API and docs →</a>
+    </nav>
   </div>
 </footer>
 <div id="toasts" role="status" aria-live="polite"></div>

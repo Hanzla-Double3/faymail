@@ -17,8 +17,30 @@ function plan(title, lead, allowance, primary) {
     h("ul", { class: "mt-5" },
       row("Storage", bytes(allowance.quota_bytes)),
       row("Sending", `${allowance.daily_recipients.toLocaleString()} recipients a day`),
+      allowance.monthly_recipients != null && row("Each month", `${allowance.monthly_recipients.toLocaleString()} recipients`),
       row("Mailboxes", count(allowance.mailboxes, "mailbox", "mailboxes")),
       row("Domains", count(allowance.domains, "domain", "domains"))));
+}
+
+/** A card the operator wrote. The button leads to its link or to the sign-up form. */
+function priced(p) {
+  const button = h("a", { class: "btn mt-6 w-full justify-center" + (p.highlight ? " btn-primary" : ""), href: p.url || "#signup" },
+    p.button || "Get started");
+  if (!p.url) button.addEventListener("click", (event) => {
+    event.preventDefault();
+    $("#signup").scrollIntoView({ behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth", block: "center" });
+    $("#email").focus({ preventScroll: true });
+  });
+  return h("article", { class: "plan flex flex-col" + (p.highlight ? " plan-primary" : "") },
+    h("h3", { class: "text-base" }, p.name),
+    h("p", { class: "mt-3 flex items-baseline gap-1.5" },
+      h("span", { class: "text-3xl font-semibold tracking-tight" }, p.price),
+      p.period && h("span", { class: "text-muted" }, p.period)),
+    p.summary && h("p", { class: "mt-2 text-muted" }, p.summary),
+    h("ul", { class: "mt-5 flex-1" }, (p.features || []).map((f) =>
+      h("li", { class: "flex gap-2.5 border-b border-line py-2.5 last:border-0" },
+        h("span", { class: "text-accent", "aria-hidden": "true" }, "✓"), h("span", {}, f)))),
+    button);
 }
 
 function render(info) {
@@ -30,13 +52,21 @@ function render(info) {
     for (const node of $$("[data-imap-feature]")) node.hidden = false;
   }
   const plans = $("[data-plans]");
+  for (const link of info.legal_links || []) $("[data-legal]").append(h("a", { href: link.url }, link.label));
+  if (info.plans?.length) {
+    $("[data-plans-title]").textContent = "Plans";
+    $("[data-plans-intro]").textContent = info.plans_note || "Limits apply to your whole account.";
+    plans.className = "mt-10 grid gap-5 " + (info.plans.length >= 3 ? "md:grid-cols-2 lg:grid-cols-3" : "md:grid-cols-2");
+    if (info.plans.length === 4) plans.classList.replace("lg:grid-cols-3", "lg:grid-cols-4");
+    plans.append(...info.plans.map(priced));
+  }
   const cards = [];
   if (info.trial) {
     const after = info.free ? "then the free allowance" : "then your account pauses until a plan is arranged";
     cards.push(plan(`${info.trial_days}-day trial`, `Everything below, ${after}.`, info.trial, true));
   }
   if (info.free) cards.push(plan("Free", "For small projects, for as long as you like.", info.free, !info.trial));
-  plans.append(...cards);
+  if (!info.plans?.length) plans.append(...cards);
   if (!info.signups_open) {
     $("[data-cta]").disabled = true;
     $("#email").disabled = true;

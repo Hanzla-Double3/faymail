@@ -66,6 +66,7 @@ const ERRORS = {
   attachment_backlog_full: "Too many attachments are still waiting to be sent. Wait for earlier messages, or ask an admin to settle those marked unknown.",
   content_too_large: "The message is too large. The limits are 1 MB of text and 10 MB of attachments.",
   daily_recipient_limit: "This tenant has reached its daily recipient limit. It resets at midnight UTC.",
+  monthly_recipient_limit: "This tenant has reached its monthly recipient limit. It resets on the first of the month, UTC.",
   destination_revoked: "The destination was removed or notifications are off for this mailbox. Set it up again before replaying.",
   dns_unavailable: "The DNS lookup failed. Try again shortly.",
   domain_not_verified: "Verify this domain before adding mailboxes to it.",

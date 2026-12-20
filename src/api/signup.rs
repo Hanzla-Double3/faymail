@@ -86,7 +86,8 @@ pub(super) async fn info(State(app): State<App>) -> Reply {
         json!({"quota_bytes":settings[format!("{prefix}_quota_bytes")],
             "daily_recipients":settings[format!("{prefix}_daily_recipients")],
             "mailboxes":settings[format!("{prefix}_mailboxes")],
-            "domains":settings[format!("{prefix}_domains")]})
+            "domains":settings[format!("{prefix}_domains")],
+            "monthly_recipients":settings[format!("{prefix}_monthly_recipients")]})
     };
     let trial_days = settings["trial_days"].as_i64().unwrap_or(0);
     Ok(Json(json!({
@@ -94,6 +95,7 @@ pub(super) async fn info(State(app): State<App>) -> Reply {
         "signups_open":settings["signups_open"],"trial_days":trial_days,
         "trial":(trial_days > 0).then(|| allowance("trial")),
         "free":settings["free_enabled"].as_bool().unwrap_or(false).then(|| allowance("free")),
+        "plans":settings["plans"],"plans_note":settings["plans_note"],"legal_links":settings["legal_links"],
     })))
 }
 

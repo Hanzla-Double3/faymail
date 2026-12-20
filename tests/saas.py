@@ -120,6 +120,24 @@ def exercise():
         assert api("GET", "info")[0]["trial"]["mailboxes"] == 5
         print("PASS platform keys configure sign-up and other keys are refused")
 
+        card = {"name": "Paid", "price": "$3", "period": "a month", "features": ["5 addresses", "5 GiB"],
+                "url": "https://example.test/buy", "highlight": True}
+        for bad in [{"plans": [{**card, "url": "javascript:alert(1)"}]}, {"plans": [{**card, "url": "//evil.test"}]},
+                    {"plans": [{**card, "name": ""}]}, {"plans": [card] * 5}, {"plans": [{**card, "features": ["x"] * 11}]},
+                    {"legal_links": [{"label": "Terms", "url": "http://plain.test"}]}, {"plans_note": "x" * 301},
+                    {"free_monthly_recipients": -1}]:
+            api("PUT", "platform/settings", bad, 400, bearer)
+        api("PUT", "platform/settings", {"plans": [{**card, "colour": "red"}]}, 422, bearer)
+        saved = api("PUT", "platform/settings", {"plans": [card, {"name": "Free", "price": "$0", "features": []}],
+            "plans_note": "Each recipient counts as one send.", "legal_links": [{"label": "Terms", "url": "/terms"}],
+            "free_monthly_recipients": 1500}, headers=bearer)[0]
+        assert saved["free_monthly_recipients"] == 1500 and len(saved["plans"]) == 2
+        info = api("GET", "info")[0]
+        assert info["plans"][0]["url"] == "https://example.test/buy" and info["plans"][1]["highlight"] is False
+        assert info["plans_note"].startswith("Each") and info["legal_links"] == [{"label": "Terms", "url": "/terms"}]
+        assert info["free"]["monthly_recipients"] == 1500 and info["trial"]["monthly_recipients"] is None
+        print("PASS plan cards, footer links and monthly allowances are validated and shown")
+
         api("POST", "signup", {"email": "not an address"}, 400)
         api("POST", "signup", {"email": " New@User.test "}, 202)
         token = link("new@user.test", "join")
@@ -177,7 +195,11 @@ def exercise():
             worker.terminate()
             worker.wait()
         tenant = call(admin, "GET", "admin")["tenant"]
-        assert tenant["quota_bytes"] == 104857600 and tenant["max_domains"] == 1
+        assert tenant["quota_bytes"] == 104857600 and tenant["max_domains"] == 1 and tenant["monthly_recipients"] == 1500
+        api("PUT", path, {"monthly_recipients": -5}, 400, bearer)
+        api("PUT", path, {"monthly_recipients": 2000}, headers=bearer)
+        listed = next(t for t in api("GET", "platform/tenants", headers=bearer)[0]["tenants"] if t["tenant_id"] == joined["tenant_id"])
+        assert listed["monthly_recipients"] == 2000 and listed["sent_this_month"] == 0
         api("PUT", path, {"plan": "custom", "quota_bytes": 5 * 10**9, "max_mailboxes": None}, headers=bearer)
         tenant = call(admin, "GET", "admin")["tenant"]
         assert tenant["plan"] == "custom" and tenant["max_mailboxes"] is None and tenant["quota_bytes"] == 5 * 10**9

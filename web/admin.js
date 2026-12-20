@@ -37,6 +37,7 @@ async function overview(key, _, { reload }) {
   const { base, call } = context(key, reload), d = await call("GET", "");
   const today = new Date().toISOString().slice(0, 10);
   const spent = d.tenant.sent_on === today ? d.tenant.sent_recipients : 0;
+  const monthSpent = d.tenant.sent_month === today.slice(0, 8) + "01" ? d.tenant.month_recipients : 0;
   const pending = d.domains.filter((x) => !x.verified_at);
   const held = d.recovery.reduce((n, r) => n + r.messages, 0);
   const plural = (n, one, many = one + "s") => `${n} ${n === 1 ? one : many}`;
@@ -65,6 +66,7 @@ async function overview(key, _, { reload }) {
     section("Usage", null, h("div", { class: "max-w-md space-y-5" },
       usage("Storage", d.tenant.used_bytes, d.tenant.quota_bytes, bytes),
       usage("Recipients today (UTC)", spent, d.tenant.daily_recipients),
+      d.tenant.monthly_recipients != null && usage("Recipients this month (UTC)", monthSpent, d.tenant.monthly_recipients),
       d.tenant.max_mailboxes != null && usage("Mailboxes", d.mailboxes.length, d.tenant.max_mailboxes),
       d.tenant.max_domains != null && usage("Domains", d.domains.length, d.tenant.max_domains)),
     !d.tenant.plan && h("details", { class: "max-w-md" }, h("summary", { class: "text-accent" }, "Change storage limit"),

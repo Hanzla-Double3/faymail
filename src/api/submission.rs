@@ -288,6 +288,12 @@ fn refusal(error: Error) -> Refusal {
             "4.7.0",
             "This account reached its daily sending limit. The app will try again later",
         ),
+        // A retry would wait weeks, so the app tells the sender at once.
+        "monthly_recipient_limit" => Refusal(
+            554,
+            "5.7.0",
+            "This account reached its monthly sending limit",
+        ),
         "attachment_backlog_full" => Refusal(
             452,
             "4.3.1",
