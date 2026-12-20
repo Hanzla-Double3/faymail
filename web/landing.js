@@ -24,13 +24,10 @@ function plan(title, lead, allowance, primary) {
 function render(info) {
   const name = info.name || "FayMail";
   for (const node of $$("[data-name]")) node.textContent = name;
-  document.title = `${name} · Mailboxes your code can read`;
+  document.title = `${name} · Professional email on your own domain`;
   $("[data-runs-on]").hidden = name === "FayMail";
-  // The configured address, since a proxy or a local test may show another one.
-  $$("[data-url]").forEach((node) => { node.textContent = info.public_url || location.origin; });
   if (info.imap) {
-    for (const node of $$("[data-imap-inline], [data-imap-feature]")) node.hidden = false;
-    $("[data-api-feature]").hidden = true;
+    for (const node of $$("[data-imap-feature]")) node.hidden = false;
   }
   const plans = $("[data-plans]");
   const cards = [];

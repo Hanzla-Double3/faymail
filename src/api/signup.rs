@@ -94,7 +94,7 @@ pub(super) async fn info(State(app): State<App>) -> Reply {
     };
     let trial_days = settings["trial_days"].as_i64().unwrap_or(0);
     Ok(Json(json!({
-        "mode":"saas","name":app.site.name,"imap":imap,"public_url":app.site.public_url,
+        "mode":"saas","name":app.site.name,"imap":imap,
         "signups_open":settings["signups_open"],"trial_days":trial_days,
         "trial":(trial_days > 0).then(|| allowance("trial")),
         "free":settings["free_enabled"].as_bool().unwrap_or(false).then(|| allowance("free")),
