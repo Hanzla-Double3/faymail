@@ -144,6 +144,15 @@
   .c-mute { @apply text-muted select-none; }
   .c-key { @apply text-accent; }
   .c-str { @apply text-good; }
+  .preview { @apply overflow-hidden rounded-xl border border-line bg-raise shadow-[0_1px_2px_rgb(0_0_0/0.04),0_12px_32px_-12px_rgb(15_23_42/0.18)]; }
+  .preview-head { @apply flex items-center gap-3 border-b border-line px-5 py-4; }
+  .preview-avatar { @apply inline-flex size-9 items-center justify-center rounded-full bg-accent font-semibold text-white; }
+  .preview-row { @apply grid grid-cols-[1fr_auto] gap-x-4 border-b border-line px-5 py-3.5 last:border-0; }
+  .preview-from { @apply truncate text-ink; }
+  .preview-when { @apply text-[13px] text-muted; }
+  .preview-subject { @apply col-span-2 truncate text-[14px] text-muted; }
+  .preview-unread .preview-from { @apply font-semibold; }
+  .preview-unread .preview-subject { @apply text-ink; }
   .step { @apply relative pl-12; }
   .step-n {
     @apply absolute left-0 top-0 inline-flex size-8 items-center justify-center rounded-full border border-line
