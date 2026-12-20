@@ -55,6 +55,7 @@ export function icon(name) {
 
 const ERRORS = {
   account_suspended: "This account is suspended. Mail still arrives, but nothing else works until the service lifts the suspension.",
+  account_paused: "This account is paused, so this is not available. Upgrade to get it back. Nothing is deleted.",
   already_exists: "That already exists.",
   send_only_mailbox: "This address only sends. It has no inbox, storage or mail apps, and takes send keys only.",
   imap_not_enabled: "IMAP is not offered on this server. An operator can turn it on with FAY_ACCESS=api,imap.",

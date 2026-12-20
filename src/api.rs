@@ -12,7 +12,7 @@ use crate::db::{self, Tx};
 use axum::{
     Json, Router,
     extract::{DefaultBodyLimit, FromRequestParts, Path, State},
-    http::{StatusCode, header, request::Parts},
+    http::{Method, StatusCode, header, request::Parts},
     response::{IntoResponse, Response},
     routing::{delete, get, post, put},
 };
@@ -150,6 +150,7 @@ const DENIED: Error = Error(StatusCode::FORBIDDEN, "insufficient_scope");
 const SEALING: Error = Error(StatusCode::INTERNAL_SERVER_ERROR, "encryption_failed");
 const UNAUTHORIZED: Error = Error(StatusCode::UNAUTHORIZED, "invalid_key");
 const SUSPENDED: Error = Error(StatusCode::FORBIDDEN, "account_suspended");
+const PAUSED: Error = Error(StatusCode::PAYMENT_REQUIRED, "account_paused");
 type Reply = Result<Json<Value>, Error>;
 
 struct Grant {
@@ -159,6 +160,30 @@ struct Grant {
     mailbox: Option<Uuid>,
     scope: String,
     push: bool,
+    paused: Pause,
+}
+
+/// A paused account keeps its mail. Until `paused_until` it may still read.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Pause {
+    No,
+    Reading,
+    Closed,
+}
+
+impl Pause {
+    /// What a paused account may still do: sign in, look, and read mail
+    /// until its grace period ends. Sending and changes wait for an upgrade.
+    fn allows(self, scope: &str, method: &Method, path: &str) -> bool {
+        let always = path == "/v1/me" || path == "/v1/session" || path.ends_with("/access");
+        match self {
+            Pause::No => true,
+            _ if always => true,
+            Pause::Reading if scope == "mail:read" => true,
+            Pause::Closed if scope == "mail:read" => false,
+            _ => method == Method::GET,
+        }
+    }
 }
 
 impl FromRequestParts<App> for Grant {
@@ -171,14 +196,49 @@ impl FromRequestParts<App> for Grant {
                 .ok()
                 .and_then(|v| v.strip_prefix("Bearer "))
                 .ok_or(UNAUTHORIZED)?;
-            return Self::open(&state.pool, "fm_", token, None).await;
+            return Self::open(&state.pool, "fm_", token, None)
+                .await?
+                .admit(&parts.method, parts.uri.path());
         }
         let (key, token) = session::selected(&parts.headers).ok_or(UNAUTHORIZED)?;
-        Self::from_session(&state.pool, key, token).await
+        Self::from_session(&state.pool, key, token)
+            .await?
+            .admit(&parts.method, parts.uri.path())
     }
 }
 
 impl Grant {
+    /// When the account is paused: since when, until when it may read, and
+    /// where to upgrade, with this tenant added to the link.
+    async fn pause(&mut self) -> Result<Value, sqlx::Error> {
+        if self.paused == Pause::No {
+            return Ok(Value::Null);
+        }
+        let (since, until, upgrade): (Value, Value, Option<String>) = sqlx::query_as(
+            "SELECT to_jsonb(paused_at),to_jsonb(paused_until),fay_platform_settings()->>'upgrade_url'
+            FROM tenants WHERE tenant_id=$1",
+        )
+        .bind(self.tenant)
+        .fetch_one(&mut *self.tx)
+        .await?;
+        let upgrade = upgrade.map(|u| {
+            let join = if u.contains('?') { '&' } else { '?' };
+            format!("{u}{join}tenant={}", self.tenant)
+        });
+        Ok(
+            json!({"since":since,"reading_until":until,"upgrade_url":upgrade,
+            "reading":self.paused == Pause::Reading}),
+        )
+    }
+
+    fn admit(self, method: &Method, path: &str) -> Result<Self, Error> {
+        if self.paused.allows(&self.scope, method, path) {
+            Ok(self)
+        } else {
+            Err(PAUSED)
+        }
+    }
+
     async fn from_session(pool: &PgPool, key: Uuid, token: &str) -> Result<Self, Error> {
         Self::open(pool, "fs_", token, Some(key)).await
     }
@@ -199,14 +259,16 @@ impl Grant {
             return Err(UNAUTHORIZED);
         }
         let mut tx = db::begin(pool, tenant).await?;
-        let (key,mailbox,scope,push,suspended)=sqlx::query_as::<_,(Uuid,Option<Uuid>,String,bool,bool)>(
+        let (key,mailbox,scope,push,suspended,paused)=sqlx::query_as::<_,(Uuid,Option<Uuid>,String,bool,bool,i16)>(
             "UPDATE api_keys k SET last_used_at=now() WHERE tenant_id=$1
             AND CASE WHEN $3::uuid IS NULL THEN digest=$2 ELSE key_id=$3 AND EXISTS(SELECT 1 FROM sessions s
                 WHERE s.tenant_id=k.tenant_id AND s.key_id=k.key_id AND s.digest=$2 AND s.expires_at>now()) END
             AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at>now())
             AND (mailbox_id IS NULL OR EXISTS(SELECT 1 FROM mailboxes m WHERE m.tenant_id=k.tenant_id AND m.mailbox_id=k.mailbox_id AND active))
             RETURNING key_id,mailbox_id,scope,push_register,
-                (SELECT suspended_at IS NOT NULL FROM tenants t WHERE t.tenant_id=k.tenant_id)")
+                (SELECT suspended_at IS NOT NULL FROM tenants t WHERE t.tenant_id=k.tenant_id),
+                (SELECT CASE WHEN paused_at IS NULL THEN 0 WHEN paused_until>now() THEN 1 ELSE 2 END::int2
+                    FROM tenants t WHERE t.tenant_id=k.tenant_id)")
             .bind(tenant).bind(Sha256::digest(token.as_bytes()).to_vec()).bind(session).fetch_optional(&mut *tx).await?.ok_or(UNAUTHORIZED)?;
         // A suspended account keeps receiving mail but can do nothing else.
         if suspended {
@@ -219,6 +281,11 @@ impl Grant {
             mailbox,
             scope,
             push,
+            paused: match paused {
+                0 => Pause::No,
+                1 => Pause::Reading,
+                _ => Pause::Closed,
+            },
         })
     }
 
@@ -280,8 +347,10 @@ pub async fn health_check() -> anyhow::Result<()> {
     Ok(())
 }
 
-async fn me(g: Grant) -> Reply {
-    let result = json!({"tenant_id":g.tenant,"key_id":g.key,"mailbox_id":g.mailbox,"scope":g.scope,"push_register":g.push});
+async fn me(mut g: Grant) -> Reply {
+    let paused = g.pause().await?;
+    let result = json!({"tenant_id":g.tenant,"key_id":g.key,"mailbox_id":g.mailbox,"scope":g.scope,
+        "push_register":g.push,"paused":paused});
     g.finish(result).await
 }
 
@@ -324,6 +393,9 @@ pub async fn run() -> anyhow::Result<()> {
     };
     let api = state.api.clone();
     let saas = state.site.saas;
+    if saas && state.site.system_key.is_some() {
+        tokio::spawn(signup::trial_notices(state.clone()));
+    }
     let router = Router::new()
         .route("/healthz", get(healthz))
         .route(

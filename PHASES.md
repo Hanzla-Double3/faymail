@@ -142,7 +142,7 @@
 - Added `faymail imap`, an IMAP4rev1 server inside FayMail that reads the same PostgreSQL rows and stored messages. It has one INBOX with shared flags, IDLE, SEARCH, UID commands and EXPUNGE. EXPUNGE deletes the message and returns its bytes to both quotas. In production it listens on port 993 with Caddy's certificate.
 - Added `FAY_MODE=saas` with a product page at `/`, sign-up by email link, sign-in by email link and a dashboard at `/app`. Self-hosted mode is the default and unchanged.
 - Added a platform operator. `faymail platform-key` issues a platform key for the dashboard's Platform pages. The operator opens or closes sign-up, sets the trial length and the trial and free allowances, and changes any tenant's plan, limits, trial end or suspension.
-- Tenants on a plan get limits for storage, daily recipients, mailboxes and domains. They cannot raise them themselves. `maintain` moves expired trials to the free allowance or suspends them when free accounts are off. Suspended tenants still receive mail but cannot use keys, sessions or IMAP.
+- Tenants on a plan get limits for storage, daily recipients, mailboxes and domains. They cannot raise them themselves. `maintain` moves expired trials to the free allowance or, since Phase 13, pauses them when free accounts are off. Suspended tenants still receive mail but cannot use keys, sessions or IMAP.
 - Platform data stays out of reach of the runtime role. The API reaches it only through narrow database functions.
 
 **Evidence** — The [IMAP suite](tests/imap.py) runs with local storage and with S3-compatible storage. It covers key separation, FETCH, BODYSTRUCTURE, ENVELOPE, SEARCH, flags shared between sessions, IDLE wake-ups, EXPUNGE with quota return, redelivery after an expunge, TLS, the per-mailbox switch, refusals and the failure limit. The [SaaS suite](tests/saas.py) covers self-hosted behaviour, sign-up, existing-account notices, email sign-in, link limits, plan limits, suspension, trial expiry, custom plans and platform sessions with revocation. The [deployment suite](tests/deploy.py) runs IMAP on port 993 with Caddy's certificate as an unprivileged user.
@@ -205,5 +205,17 @@
 **Evidence** — The [MCP suite](tests/mcp.py) checks the handshake, version negotiation, the origin and key checks, tool lists per scope, annotations, adding and verifying a domain with its records, creating mailboxes, send-only addresses and keys, refusal through the REST rules, immediate effect of revoking a key, and the stdio bridge. A local browser check copied the prompt and confirmed that no key appears in it.
 
 **Operational limits** — Not yet tried with live assistant clients. Tool output is limited to 4 MiB. The bridge does not start sessions or streams; it relies on the server being stateless.
+
+## Phase 13 · Paused accounts · Complete locally
+
+- When a trial ends and free accounts are off, `maintain` pauses the account instead of suspending it. `paused_until` marks the end of a grace period, 30 days by default and set in the platform settings.
+- A paused account can sign in, view every page and, during the grace period, read mail over the API, the dashboard and IMAP. Sending, through the API, mail apps or MCP, and every change return `402 account_paused`. After the grace period, reading and IMAP stop and the receiver defers new mail with 451, so senders retry and finally get a bounce. Nothing is deleted.
+- The dashboard shows a banner on every page of a paused account with an Upgrade button. The button leads to the operator's upgrade link with `?tenant=` and the account's ID. `GET /v1/me` and the session list carry the pause.
+- The owner is emailed a week before the trial ends, a day before and when the account pauses. The API sends these with the system send key every ten minutes. Each notice has its own idempotency key and is recorded, so it is sent once.
+- A new plan, a later trial end or `paused: false` ends the pause. `paused: false` is refused for a trial that has ended. The platform console shows a Paused badge, the grace period and, when it applies, an End pause button.
+
+**Evidence** — The [SaaS suite](tests/saas.py) checks the settings validation, both notices before the end and the one at the pause, reading during the grace period, 402 for sending, changes and new keys, the refusal of `paused: false` on an ended trial, reading stopping after the grace period, and the ways a pause ends. The [IMAP suite](tests/imap.py), with local and external PostgreSQL, checks IMAP during and after the grace period and the 451 for new mail. A local browser check took the banner at 1280 and 390 pixels without overflow.
+
+**Operational limits** — Accounts that earlier releases suspended at the end of a trial stay suspended. Deferred mail waits in the edge queue until it bounces, so it uses disk there. Notice emails need `FAY_SYSTEM_SEND_KEY`.
 
 See the [architecture](ARCHITECTURE.md) for release gates and the [setup guide](SETUP.md#10-repeatable-checks) for verification commands.

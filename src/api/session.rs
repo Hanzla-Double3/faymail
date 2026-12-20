@@ -50,9 +50,10 @@ impl Grant {
         .bind(self.mailbox)
         .fetch_one(&mut *self.tx)
         .await?;
+        let paused = self.pause().await?;
         Ok(
             json!({"key_id":self.key,"tenant_id":self.tenant,"tenant":name,"scope":self.scope,
-            "push_register":self.push,"mailbox_id":self.mailbox,"address":address}),
+            "push_register":self.push,"mailbox_id":self.mailbox,"address":address,"paused":paused}),
         )
     }
 }

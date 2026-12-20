@@ -104,7 +104,8 @@ pub async fn migrate() -> Result<()> {
         GRANT EXECUTE ON FUNCTION fay_route(text),fay_promote(uuid,uuid,uuid),fay_claim_send(),fay_claim_notification(),fay_pending_notices(),
             fay_platform_auth(uuid,bytea),fay_platform_session(uuid,bytea,boolean),fay_platform_settings(),
             fay_platform_configure(jsonb),fay_platform_tenants(),fay_platform_update(uuid,jsonb),
-            fay_email_token(text,bytea,text),fay_sign_up(bytea,uuid,text),fay_sign_in(bytea) TO {role};
+            fay_email_token(text,bytea,text),fay_sign_up(bytea,uuid,text),fay_sign_in(bytea),
+            fay_trial_notices(),fay_trial_noticed(uuid,smallint) TO {role};
         GRANT SELECT,INSERT,UPDATE ON sends,callback_settings TO {role};
         GRANT SELECT,INSERT ON send_events TO {role};
         GRANT SELECT,INSERT,DELETE ON suppressions TO {role};
