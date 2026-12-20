@@ -178,10 +178,11 @@ let current, turn = 0;
 function pauseBanner(key) {
   const p = key?.paused;
   if (!p) return null;
-  const until = p.reading_until && new Date(p.reading_until).toLocaleDateString(undefined, { day: "numeric", month: "long", year: "numeric" });
+  const date = (v) => new Date(v).toLocaleDateString(undefined, { day: "numeric", month: "long", year: "numeric" });
+  const kept = p.deletes_at ? `Unless you upgrade, the account and its mail are deleted on ${date(p.deletes_at)}.` : "Nothing is deleted.";
   const text = p.reading
-    ? `Nothing is deleted. Mail keeps arriving and you can read it until ${until}. Upgrade to send again.`
-    : "Nothing is deleted, but reading and new mail are paused too. Upgrade to get everything back.";
+    ? `${kept} Mail keeps arriving and you can read it until ${date(p.reading_until)}. Upgrade to send again.`
+    : `${kept} Reading and new mail are paused too. Upgrade to get everything back.`;
   return h("div", { class: "border-b border-line bg-warn-tint px-6 py-3 md:px-12", role: "status" },
     h("div", { class: "flex max-w-5xl flex-wrap items-center gap-x-6 gap-y-2" },
       h("p", { class: "min-w-0 flex-1 basis-72" },

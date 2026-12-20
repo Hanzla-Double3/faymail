@@ -304,6 +304,9 @@ pub(super) async fn trial_notices(app: App) {
         if let Err(Error(code, e)) = notify_trials(&app).await {
             eprintln!("Trial notices not sent: {code} {e}");
         }
+        if let Err(Error(code, e)) = notify_pauses(&app).await {
+            eprintln!("Pause notices not sent: {code} {e}");
+        }
         tokio::time::sleep(std::time::Duration::from_secs(every)).await;
     }
 }
@@ -328,8 +331,13 @@ async fn notify_trials(app: &App) -> Result<(), Error> {
     )
     .fetch_all(&app.pool)
     .await?;
+    let deletion: Option<i32> =
+        sqlx::query_scalar("SELECT (fay_platform_settings()->>'delete_paused_days')::integer")
+            .fetch_one(&app.pool)
+            .await?;
     for (tenant, address, account, ends, until, stamp, level) in due {
-        let (subject, text) = trial_text(&app.site.name, &url, &account, ends, until, level);
+        let (subject, text) =
+            trial_text(&app.site.name, &url, &account, ends, until, deletion, level);
         let key = format!("faymail-trial-{tenant}-{level}-{stamp}");
         send::system(app, &address, &subject, &text, key).await?;
         sqlx::query("SELECT fay_trial_noticed($1,$2)")
@@ -347,6 +355,7 @@ fn trial_text(
     account: &str,
     ends: Option<String>,
     until: Option<String>,
+    deletion: Option<i32>,
     level: i16,
 ) -> (String, String) {
     let ends = ends.unwrap_or_else(|| "soon".into());
@@ -356,8 +365,12 @@ fn trial_text(
             format!("Your {name} account is paused"),
             format!(
                 "Your free trial for {account} has ended, so sending is paused.\n\n\
-                Nothing is deleted. Mail keeps arriving and you can read it{}. \
+                {}Mail keeps arriving and you can read it{}. \
                 Upgrade to start sending again.\n\n{upgrade}",
+                deletion.map_or("Nothing is deleted. ".into(), |days| format!(
+                    "Unless you upgrade, the account and all its mail will be deleted {days} days \
+                    after the pause began. We will email you 30, 7 and 1 day before. "
+                )),
                 until.map_or(String::new(), |d| format!(" until {d}"))
             ),
         ),
@@ -376,6 +389,103 @@ fn trial_text(
             ),
         ),
     }
+}
+
+/// Emails owners before mail-app sign-in stops, 30, 7 and 1 day before a paused
+/// account is deleted, and once it has been.
+async fn notify_pauses(app: &App) -> Result<(), Error> {
+    let url = hosted(app)?.to_string();
+    type Due = (
+        Uuid,
+        String,
+        String,
+        Option<String>,
+        String,
+        String,
+        i64,
+        i16,
+    );
+    let due: Vec<Due> = sqlx::query_as(
+        "SELECT tenant_id,owner_email,name,
+            to_char(paused_until AT TIME ZONE 'UTC','FMDD FMMonth YYYY'),
+            to_char(deletes_at AT TIME ZONE 'UTC','FMDD FMMonth YYYY'),deletes_at::text,
+            extract(epoch FROM paused_at)::bigint,level
+            FROM fay_pause_notices()",
+    )
+    .fetch_all(&app.pool)
+    .await?;
+    for (tenant, address, account, until, deletes, at, stamp, level) in due {
+        let (subject, text) = pause_text(&app.site.name, &url, &account, until, &deletes, level);
+        let key = format!("faymail-pause-{tenant}-{level}-{stamp}");
+        send::system(app, &address, &subject, &text, key).await?;
+        sqlx::query("SELECT fay_pause_noticed($1,$2,$3::timestamptz)")
+            .bind(tenant)
+            .bind(level)
+            .bind(at)
+            .execute(&app.pool)
+            .await?;
+    }
+    let deleted: Vec<(Uuid, String, String)> =
+        sqlx::query_as("SELECT tenant_id,owner_email,name FROM fay_deleted_notices()")
+            .fetch_all(&app.pool)
+            .await?;
+    for (tenant, address, account) in deleted {
+        let name = &app.site.name;
+        let text = format!(
+            "As we warned, your {name} account {account} was paused for too long without an upgrade, \
+            so it has been deleted with all its addresses and mail. This cannot be undone.\n\n\
+            You are welcome to sign up again at any time: {url}"
+        );
+        let key = format!("faymail-deleted-{tenant}");
+        send::system(
+            app,
+            &address,
+            &format!("Your {name} account was deleted"),
+            &text,
+            key,
+        )
+        .await?;
+        sqlx::query("SELECT fay_deleted_noticed($1)")
+            .bind(tenant)
+            .execute(&app.pool)
+            .await?;
+    }
+    Ok(())
+}
+
+fn pause_text(
+    name: &str,
+    url: &str,
+    account: &str,
+    until: Option<String>,
+    deletes: &str,
+    level: i16,
+) -> (String, String) {
+    let upgrade = format!("Upgrade from your dashboard: {url}/app");
+    if level == 1 {
+        let until = until.unwrap_or_else(|| "soon".into());
+        return (
+            format!("Mail apps stop signing in to {name} on {until}"),
+            format!(
+                "Your account {account} is paused because its free trial ended. On {until} (UTC) \
+                its reading period ends: mail apps stop signing in and new mail is turned away. \
+                You can still sign in to the dashboard, and upgrading restores everything.\n\n{upgrade}"
+            ),
+        );
+    }
+    let when = match level {
+        2 => "in 30 days",
+        3 => "in 7 days",
+        _ => "tomorrow",
+    };
+    (
+        format!("Your {name} account will be deleted {when}"),
+        format!(
+            "Your account {account} has been paused since its free trial ended. Unless you upgrade, \
+            it will be deleted on {deletes} (UTC) with all its addresses and mail. \
+            This cannot be undone.\n\n{upgrade}"
+        ),
+    )
 }
 
 #[cfg(test)]

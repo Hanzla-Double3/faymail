@@ -83,7 +83,8 @@ function tenant(t, call, base, reload) {
     t.paused_at && section("Paused", [`Since `, on(t.paused_at), ". Sending and changes wait for an upgrade. ",
       new Date(t.paused_until) > new Date()
         ? ["Its people can read mail until ", on(t.paused_until), "."]
-        : "Its grace period is over, so reading stops and new mail is refused for now. Nothing is deleted.",
+        : "Its grace period is over, so reading stops and new mail is refused for now.",
+      t.deletes_at ? [" Unless it upgrades, it is deleted with its mail on ", on(t.deletes_at), "."] : " Nothing is deleted.",
       t.plan === "trial" && new Date(t.trial_ends_at) <= new Date()
         ? " To end the pause, move it to another plan or set a later trial end above."
         : " Moving it to another plan, or a later trial end, also ends the pause."],
@@ -192,14 +193,17 @@ async function settings(key, _, { reload, info }) {
       h("div", { class: "md:col-span-2 md:max-w-sm" }, field({ label: "Send-only addresses per account", name: "send_only_addresses", type: "number", min: "0", step: "1",
         required: true, value: String(s.send_only_addresses),
         hint: "For codes and notifications. They do not count toward mailboxes. Applies to trial and free accounts and to accounts moved onto those plans." })),
-      group("Paused accounts", "When a trial ends without a free allowance, the account pauses: its owner can sign in and read mail, but not send. Nothing is deleted.", [
+      group("Paused accounts", "When a trial ends without a free allowance, the account pauses: its owner can sign in and read mail, but not send.", [
         field({ label: "Days they can still read mail", name: "pause_grace_days", type: "number", min: "0", max: "365", step: "1", required: true,
           value: String(s.pause_grace_days), hint: "After this, reading stops and new mail is refused for now, so senders retry later." }),
         field({ label: "Upgrade link", name: "upgrade_url", type: "url", value: s.upgrade_url ?? "", placeholder: "https://",
-          hint: "The banner's Upgrade button. ?tenant= and the account's ID are added. Leave empty to show no button." })]))],
+          hint: "The banner's Upgrade button. ?tenant= and the account's ID are added. Leave empty to show no button." }),
+        field({ label: "Delete after days", name: "delete_paused_days", type: "number", min: "31", max: "3650", step: "1", value: s.delete_paused_days == null ? "" : String(s.delete_paused_days),
+          hint: "Counted from the pause. Owners are emailed 30, 7 and 1 day before, and upgrading cancels it. Leave empty to keep paused accounts forever." })]))],
     save: async (v) => {
       const body = { trial_days: Number(v.trial_days), free_enabled: v.free_enabled === "on", send_only_addresses: Number(v.send_only_addresses),
-        pause_grace_days: Number(v.pause_grace_days), upgrade_url: v.upgrade_url.trim() || null };
+        pause_grace_days: Number(v.pause_grace_days), upgrade_url: v.upgrade_url.trim() || null,
+        delete_paused_days: v.delete_paused_days === "" ? null : Number(v.delete_paused_days) };
       if (hosted) body.signups_open = v.signups_open === "on";
       for (const p of ["trial", "free"]) Object.assign(body, {
         [p + "_quota_bytes"]: Math.round(Number(v[p + "_mb"]) * MB), [p + "_daily_recipients"]: Number(v[p + "_daily_recipients"]),

@@ -31,7 +31,7 @@ pub async fn runtime() -> Result<PgPool> {
     );
     // Platform tables are reached only through functions, schema_support only by the owner.
     let sealed: bool = sqlx::query_scalar("SELECT NOT bool_or(has_table_privilege(tbl,'SELECT,INSERT,UPDATE,DELETE'))
-        FROM unnest(ARRAY['platform_settings','email_tokens','platform_keys','platform_sessions','schema_support']) tbl")
+        FROM unnest(ARRAY['platform_settings','email_tokens','platform_keys','platform_sessions','schema_support','deleted_tenants']) tbl")
         .fetch_one(&pool).await?;
     ensure!(
         sealed,
@@ -105,7 +105,8 @@ pub async fn migrate() -> Result<()> {
             fay_platform_auth(uuid,bytea),fay_platform_session(uuid,bytea,boolean),fay_platform_settings(),
             fay_platform_configure(jsonb),fay_platform_tenants(),fay_platform_update(uuid,jsonb),
             fay_email_token(text,bytea,text),fay_sign_up(bytea,uuid,text),fay_sign_in(bytea),
-            fay_trial_notices(),fay_trial_noticed(uuid,smallint) TO {role};
+            fay_trial_notices(),fay_trial_noticed(uuid,smallint),fay_pause_notices(),
+            fay_pause_noticed(uuid,smallint,timestamptz),fay_deleted_notices(),fay_deleted_noticed(uuid) TO {role};
         GRANT SELECT,INSERT,UPDATE ON sends,callback_settings TO {role};
         GRANT SELECT,INSERT ON send_events TO {role};
         GRANT SELECT,INSERT,DELETE ON suppressions TO {role};

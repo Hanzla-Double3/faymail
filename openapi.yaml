@@ -57,7 +57,7 @@ paths:
     get:
       tags: [keys]
       summary: Describe the key in use
-      description: "`paused` is null, or the pause's start, the end of reading (`reading_until`), whether reading still works and the upgrade link. Session lists carry the same field per key."
+      description: "`paused` is null, or the pause's start, the end of reading (`reading_until`), whether reading still works, the upgrade link and when the account will be deleted (`deletes_at`, null when it will not). Session lists carry the same field per key."
       responses: &read
         "200": {$ref: "#/components/responses/Done"}
         default: {$ref: "#/components/responses/Error"}
@@ -649,6 +649,7 @@ paths:
                 send_only_addresses: {type: integer, minimum: 0, description: "Cap on send-only addresses for trial and free accounts. They do not count toward mailboxes."}
                 pause_grace_days: {type: integer, minimum: 0, maximum: 365, description: "Days a paused account can still read its mail. After that, reading stops and new mail is refused for now."}
                 upgrade_url: {type: [string, "null"], maxLength: 500, description: "An https or site-relative link for the dashboard's Upgrade button. ?tenant= and the account's ID are added."}
+                delete_paused_days: {type: [integer, "null"], minimum: 31, maximum: 3650, description: "Days after pausing that an unpaid trial account is deleted with its mail. Owners are emailed 30, 7 and 1 day before, and the date never moves earlier once announced. Null, the default, keeps paused accounts."}
                 plans:
                   type: array
                   maxItems: 4

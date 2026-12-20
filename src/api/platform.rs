@@ -173,6 +173,13 @@ pub(super) struct Settings {
         skip_serializing_if = "Option::is_none"
     )]
     upgrade_url: Option<Option<String>>,
+    /// Days after pausing that an unpaid trial account is deleted. Null keeps it.
+    #[serde(
+        default,
+        deserialize_with = "double",
+        skip_serializing_if = "Option::is_none"
+    )]
+    delete_paused_days: Option<Option<i32>>,
 }
 
 /// A plan as the product page shows it. Display text only: FayMail does not
@@ -242,6 +249,9 @@ impl Settings {
                 .upgrade_url
                 .as_ref()
                 .is_none_or(|u| u.as_deref().is_none_or(link))
+            && self
+                .delete_paused_days
+                .is_none_or(|d| d.is_none_or(|d| (31..=3650).contains(&d)))
     }
 }
 

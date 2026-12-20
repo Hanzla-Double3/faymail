@@ -282,6 +282,8 @@ def exercise():
         api("PUT", "platform/settings", {"free_enabled": True}, headers=bearer)
         print("PASS a trial without a free allowance pauses: notices, reading grace, refusals and un-pausing")
 
+        deletion(bearer)
+
         opened, res = api("POST", "platform/session", headers=bearer)
         console = cookie_of(res)
         both = "; ".join([console, session])
@@ -300,6 +302,89 @@ def exercise():
     finally:
         proc.terminate()
         proc.wait()
+
+
+def deletion(bearer):
+    """Deleting unpaid paused trials is opt-in. Owners hear before reading ends,
+    30, 7 and 1 day before deletion, and once it is done."""
+    api("PUT", "platform/settings", {"free_enabled": False}, headers=bearer)
+    key = json.loads(cli("tenant-create", "Doomed", "1000000"))["token"]
+    tenant = sql("SELECT tenant_id FROM tenants WHERE name='Doomed'")
+    path = f"platform/tenants/{tenant}"
+    owner = "gone@user.test"
+    sql(f"UPDATE tenants SET owner_email='{owner}' WHERE tenant_id='{tenant}'")
+    api("PUT", path, {"plan": "trial"}, headers=bearer)
+    box, obj = "6f1c2c1e-0000-4000-8000-000000000001", "6f1c2c1e-0000-4000-8000-000000000002"
+    sql(f"""INSERT INTO domains(tenant_id,domain,challenge,verified_at) VALUES('{tenant}','gone.test','x',now());
+        INSERT INTO mailboxes(tenant_id,mailbox_id,domain,address) VALUES('{tenant}','{box}','gone.test','me@gone.test');
+        INSERT INTO mail(tenant_id,mailbox_id,object_id,backend,state,size_bytes,checksum,envelope_from,metadata)
+        VALUES('{tenant}','{box}','{obj}','local','held',5,sha256('hello'),'a@b.test','{{}}');
+        INSERT INTO suppressions(tenant_id,address,reason) VALUES('{tenant}','x@b.test','manual')""")
+    stored = Path(f".local/objects/mail/{tenant}/{box}/{obj}.eml")
+    stored.parent.mkdir(parents=True)
+    stored.write_bytes(b"hello")
+
+    def pause(since, until):
+        sql(f"""UPDATE tenants SET trial_ends_at=now()-interval '1 day',trial_notice=3,
+            paused_at=now()-interval '{since} days',paused_until=now()+interval '{until} days' WHERE tenant_id='{tenant}'""")
+
+    def mail(count, text):
+        wait_for(lambda: last_mail(owner)[1] == count, 20)
+        assert text in last_mail(owner)[0], last_mail(owner)
+
+    # Off by default: only the warning that reading ends.
+    pause(20, 3)
+    mail(1, "its reading period ends")
+    time.sleep(3)
+    assert last_mail(owner)[1] == 1
+    assert call(key, "GET", "me")["paused"]["deletes_at"] is None
+    api("PUT", "platform/settings", {"delete_paused_days": 30}, 400, bearer)
+    assert api("PUT", "platform/settings", {"delete_paused_days": 40}, headers=bearer)[0]["delete_paused_days"] == 40
+
+    # The first warning gives at least 30 days, and paying cancels it.
+    mail(2, "will be deleted on")
+    assert sql(f"SELECT delete_after>now()+interval '29 days' FROM tenants WHERE tenant_id='{tenant}'") == "t"
+    assert call(key, "GET", "me")["paused"]["deletes_at"]
+    listed = next(t for t in api("GET", "platform/tenants", headers=bearer)[0]["tenants"] if t["tenant_id"] == tenant)
+    assert listed["deletes_at"]
+    api("PUT", path, {"plan": "custom"}, headers=bearer)
+    assert sql(f"SELECT pause_notice,delete_after IS NULL FROM tenants WHERE tenant_id='{tenant}'") == "0|t"
+    api("PUT", path, {"plan": "trial"}, headers=bearer)
+
+    # Paused again: warnings at 30, 7 and 1 day, then deletion.
+    pause(50, -20)
+    mail(3, "will be deleted on")
+    assert "deleted in 30 days" in sql(f"SELECT content->>'subject' FROM sends WHERE recipients=ARRAY['{owner}'] ORDER BY created_at DESC LIMIT 1")
+    sql(f"UPDATE tenants SET delete_after=now()+interval '3 days' WHERE tenant_id='{tenant}'")
+    mail(4, "will be deleted on")
+    sql(f"UPDATE tenants SET delete_after=now()+interval '1 hour' WHERE tenant_id='{tenant}'")
+    mail(5, "will be deleted on")
+    assert "tomorrow" in sql(f"SELECT content->>'subject' FROM sends WHERE recipients=ARRAY['{owner}'] ORDER BY created_at DESC LIMIT 1")
+    # Never sooner than a day after the last warning.
+    sql(f"UPDATE tenants SET delete_after=now()-interval '1 minute' WHERE tenant_id='{tenant}'")
+    worker = sp.Popen([BIN, "maintain"])
+    try:
+        time.sleep(3)
+        assert sql(f"SELECT count(*) FROM tenants WHERE tenant_id='{tenant}'") == "1"
+        sql(f"UPDATE tenants SET pause_noticed_at=now()-interval '2 days' WHERE tenant_id='{tenant}'")
+        worker.terminate()
+        worker.wait()
+        worker = sp.Popen([BIN, "maintain"])
+        wait_for(lambda: sql(f"SELECT count(*) FROM tenants WHERE tenant_id='{tenant}'") == "0", 30)
+    finally:
+        worker.terminate()
+        worker.wait()
+    assert not stored.exists()
+    tables = sql("""SELECT string_agg(table_name,',') FROM information_schema.columns
+        WHERE table_schema='public' AND column_name='tenant_id' AND table_name<>'deleted_tenants'""").split(",")
+    assert "mail" in tables and "send_notices" in tables, tables
+    for table in tables:
+        assert sql(f"SELECT count(*) FROM {table} WHERE tenant_id='{tenant}'") == "0", table
+    mail(6, "has been deleted with all its addresses and mail")
+    assert sql(f"SELECT owner_email IS NULL AND notified_at IS NOT NULL FROM deleted_tenants WHERE tenant_id='{tenant}'") == "t"
+    call(key, "GET", "me", status=401)
+    api("PUT", "platform/settings", {"delete_paused_days": None, "free_enabled": True}, headers=bearer)
+    print("PASS paused trials: reading-ends notice, opt-in deletion with 30/7/1-day warnings, cancel on payment, full removal")
 
 
 def checks():

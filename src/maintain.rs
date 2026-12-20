@@ -81,6 +81,9 @@ pub async fn run() -> Result<()> {
         if let Err(e) = end_trials().await {
             eprintln!("Trial check failed: {e}");
         }
+        if let Err(e) = delete_paused().await {
+            eprintln!("Account deletion failed: {e}");
+        }
         if Instant::now() >= due {
             match cleanup().await {
                 Ok(()) => due = Instant::now() + DAY,
@@ -137,6 +140,134 @@ pub async fn end_trials() -> Result<()> {
         println!("Trial ended for {tenant}: {outcome}");
     }
     Ok(())
+}
+
+/// Tables holding an account's data, children before parents.
+const TENANT_TABLES: [&str; 17] = [
+    "notification_jobs",
+    "send_notices",
+    "push_subscriptions",
+    "webhook_endpoints",
+    "callback_settings",
+    "sessions",
+    "send_events",
+    "sends",
+    "suppressions",
+    "mail_events",
+    "mail",
+    "audit_events",
+    "api_keys",
+    "mailboxes",
+    "relay_settings",
+    "domains",
+    "tenants",
+];
+
+/// Deletes paused trial accounts once the last warning has passed, when the
+/// operator turned deletion on. Stored mail goes first, then every row. The
+/// owner is emailed afterwards by the API.
+pub async fn delete_paused() -> Result<()> {
+    let pool = db::operator().await?;
+    let mut tx = pool.begin().await?;
+    // Suspending stops sign-in and sending. Inactive mailboxes stop receiving.
+    let marked: Vec<Uuid> = sqlx::query_scalar(
+        "UPDATE tenants t SET deleting_at=now(),suspended_at=coalesce(t.suspended_at,now())
+        FROM platform_settings s WHERE fay_deletable(t,s) AND t.pause_notice=4
+            AND now()>=greatest(t.delete_after,t.pause_noticed_at+interval '1 day')
+        RETURNING t.tenant_id",
+    )
+    .fetch_all(&mut *tx)
+    .await?;
+    sqlx::query("UPDATE mailboxes SET active=false WHERE tenant_id=ANY($1)")
+        .bind(&marked)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    if !marked.is_empty() {
+        db::export().await?;
+    }
+    let due: Vec<Uuid> =
+        sqlx::query_scalar("SELECT tenant_id FROM tenants WHERE deleting_at IS NOT NULL")
+            .fetch_all(&pool)
+            .await?;
+    if due.is_empty() {
+        return Ok(());
+    }
+    let store = Store::configured()?;
+    for tenant in due {
+        match delete_tenant(&pool, &store, tenant).await {
+            Ok(true) => println!("Deleted account {tenant}"),
+            Ok(false) => (),
+            Err(e) => eprintln!("Deleting account {tenant} failed: {e}"),
+        }
+    }
+    Ok(())
+}
+
+/// Returns false when the account must wait for a later run.
+async fn delete_tenant(pool: &PgPool, store: &Store, tenant: Uuid) -> Result<bool> {
+    let mail: Vec<(Uuid, Uuid, String, bool)> = sqlx::query_as(
+        "SELECT mailbox_id,object_id,backend,state='uploading' AND received_at>now()-interval '1 hour'
+        FROM mail WHERE tenant_id=$1",
+    )
+    .bind(tenant)
+    .fetch_all(pool)
+    .await?;
+    if mail.iter().any(|m| m.3) {
+        // A delivery accepted before the mailboxes went inactive may still be uploading.
+        return Ok(false);
+    }
+    if let Some(m) = mail.iter().find(|m| m.2 != store.name()) {
+        eprintln!(
+            "Account {tenant} has mail in {} storage. Configure that storage to delete it.",
+            m.2
+        );
+        return Ok(false);
+    }
+    for (mailbox, id, _, _) in &mail {
+        store
+            .delete(&Object {
+                tenant,
+                mailbox: *mailbox,
+                id: *id,
+            })
+            .await?;
+    }
+    let mut tx = pool.begin().await?;
+    let (owner, name, relay): (Option<String>, String, bool) = sqlx::query_as(
+        "SELECT owner_email,name,EXISTS(SELECT 1 FROM relay_settings r WHERE r.tenant_id=t.tenant_id)
+        FROM tenants t WHERE tenant_id=$1 FOR UPDATE",
+    )
+    .bind(tenant)
+    .fetch_one(&mut *tx)
+    .await?;
+    let ids: Vec<Uuid> = mail.iter().map(|m| m.1).collect();
+    let newer: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM mail WHERE tenant_id=$1 AND object_id<>ALL($2)")
+            .bind(tenant)
+            .bind(&ids)
+            .fetch_one(&mut *tx)
+            .await?;
+    if newer > 0 {
+        return Ok(false);
+    }
+    for table in TENANT_TABLES {
+        sqlx::query(&format!("DELETE FROM {table} WHERE tenant_id=$1"))
+            .bind(tenant)
+            .execute(&mut *tx)
+            .await?;
+    }
+    sqlx::query("INSERT INTO deleted_tenants(tenant_id,owner_email,name) VALUES($1,$2,$3)")
+        .bind(tenant)
+        .bind(owner)
+        .bind(name)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    if relay {
+        println!("Account {tenant} had relay settings. Run ./relay apply to drop them.");
+    }
+    Ok(true)
 }
 
 async fn check_secrets(pool: &PgPool) -> Result<usize> {

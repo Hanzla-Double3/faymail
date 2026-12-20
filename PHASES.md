@@ -218,4 +218,16 @@
 
 **Operational limits** — Accounts that earlier releases suspended at the end of a trial stay suspended. Deferred mail waits in the edge queue until it bounces, so it uses disk there. Notice emails need `FAY_SYSTEM_SEND_KEY`.
 
+## Phase 14 · Deleting paused accounts · Complete locally
+
+- Deletion is off by default. The operator turns it on with **Delete after days** (31 to 3650, counted from the pause) in the platform settings.
+- A paused account's owner is emailed a week before its reading period ends, when the grace period is longer than a week. With deletion on, the owner is also emailed 30, 7 and 1 day before deletion. The first warning fixes the date, at least 30 days away, so a later setting change never shortens the notice. Deletion comes no sooner than a day after the last warning.
+- Only paused trial accounts that are not suspended are deleted. A new plan, a later trial end or `paused: false` cancels the warnings and the date.
+- `maintain` first suspends the account and turns its mailboxes off, so nothing new arrives. It then removes each stored message, then every row of the account in one transaction. It waits when a message is still uploading or stored in a backend that is not configured. An account being deleted cannot be changed through the platform API.
+- The API then emails the owner that the account was deleted and forgets the address. The dashboard banner, `GET /v1/me` (`paused.deletes_at`) and the platform console show the deletion date.
+
+**Evidence** — The [SaaS suite](tests/saas.py) checks that only the reading notice is sent while deletion is off, the setting's range, the 30-day minimum, cancellation by a plan change, the 30, 7 and 1-day warnings, the day's wait after the last warning, removal of the stored message and of the account from every table with a `tenant_id` column, and the final email.
+
+**Operational limits** — Accounts with relay settings need `./relay apply` afterwards to drop their relay block; `maintain` prints a reminder. Accounts paused before this release are warned on the next notice run; their date is at least 30 days later. Copies kept by object versioning or backups expire on their own schedule.
+
 See the [architecture](ARCHITECTURE.md) for release gates and the [setup guide](SETUP.md#10-repeatable-checks) for verification commands.
