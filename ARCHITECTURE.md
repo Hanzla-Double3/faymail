@@ -1,6 +1,6 @@
 # FayMail architecture and delivery plan
 
-**Phases 1–11 complete locally · Live checks open**
+**Phases 1–12 complete locally · Live checks open**
 
 [Phase history and test evidence](PHASES.md) · [Setup and API examples](SETUP.md) · [Agent guide](agent.md)
 
@@ -171,6 +171,10 @@ The [setup guide](SETUP.md) lists the administration and key routes. Invalid key
 | GET, PUT /v1/platform/settings | Sign-up switch, trial and free allowances, plan cards, footer links |
 | GET /v1/platform/tenants, PUT /v1/platform/tenants/{id} | List tenants and change a plan, limits, trial end or suspension |
 
+### AI assistants
+
+`POST /mcp` serves the Model Context Protocol, stateless over streamable HTTP, with a FayMail key as the Bearer token. Its tools depend on the key's scope and call the REST routes above inside the process with that key, so they add no new permissions. `faymail mcp --url` bridges stdio clients to it.
+
 ## 5. Notifications
 
 Each mailbox selects one mode. **Off** supports polling. **Push** fans out to up to 20 registered browsers using Web Push with VAPID. **Webhook** sends a signed HTTPS POST to one configured endpoint. Defer native APNs and FCM integrations beyond launch.
@@ -261,6 +265,9 @@ The receiver holds over-quota copies and deliveries to disabled addresses separa
 | 7 · Complete locally · Richer sending | Cc, Reply-To and attachments in the API and dashboard | Files arrive byte for byte, replays are detected, files are removed with the content and an admin's retry is complete |
 | 8 · Complete locally · IMAP and hosted mode | IMAP alongside the API, a product page, sign-up and sign-in by email, plans, trials and an operator console | Keys stay separate, flags and expunges are shared, quotas return, suspended tenants stop and expired trials move on. Real mail clients are still to be tested |
 | 9 · Complete locally · Sending from mail apps | SMTP submission on 465 and 587 with the mail-app password, Bcc, inline images and failure notices | Read-only passwords and other senders are refused, resends are queued once, Bcc stays hidden and failures come back to the inbox. Real mail clients are still to be tested |
+| 10 · Complete locally · Plans on the product page | Plan cards, footer links and a monthly sending limit | Cards and links are validated, the monthly limit refuses the next send and resets each UTC month |
+| 11 · Complete locally · Send-only addresses | Addresses that send but have no inbox, with their own cap | Mail to them is refused, they take only send keys and their cap is separate from mailboxes |
+| 12 · Complete locally · AI assistants | An MCP server at /mcp, a stdio bridge and Copy for AI in the dashboard | Tools follow the key's scope and REST rules, other origins are refused and the copied prompt holds no key. Live assistant clients are still to be tested |
 
 ## 9. Owner decisions
 

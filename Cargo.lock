@@ -771,6 +771,7 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "toml",
+ "tower",
  "url",
  "uuid",
 ]

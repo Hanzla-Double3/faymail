@@ -1,6 +1,7 @@
 mod admin;
 mod callbacks;
 mod mail;
+mod mcp;
 mod notifications;
 mod platform;
 mod send;
@@ -35,6 +36,8 @@ struct App {
     guard: Arc<crate::guard::Guard>,
     vapid: Arc<Option<crate::push::Vapid>>,
     site: Arc<Site>,
+    /// This router itself, for the MCP tools to call REST routes.
+    api: Arc<std::sync::OnceLock<Router>>,
 }
 
 /// How this installation presents itself.
@@ -49,6 +52,8 @@ struct Site {
     imap: Option<(String, u16, bool)>,
     /// Ports where mail apps send: TLS from the start, then STARTTLS.
     smtp: (Option<u16>, Option<u16>),
+    /// The host that domains' MX records name, when known.
+    mx: Option<String>,
 }
 
 impl Site {
@@ -86,6 +91,10 @@ impl Site {
             name: env::var("FAY_PRODUCT_NAME").unwrap_or_else(|_| "FayMail".into()),
             public_url,
             system_key,
+            mx: env::var("FAY_MX_HOST")
+                .ok()
+                .map(|v| v.trim().trim_end_matches('.').to_ascii_lowercase())
+                .filter(|v| crate::valid_address(&format!("mx@{v}"))),
             imap: crate::imap::public()?,
             smtp: match crate::imap::enabled()? {
                 true => crate::imap::submission_ports()?,
@@ -104,7 +113,8 @@ impl Site {
     }
 
     fn access(&self) -> Value {
-        json!({"mode":if self.saas {"saas"} else {"self-hosted"},"imap":self.mail_apps()})
+        json!({"mode":if self.saas {"saas"} else {"self-hosted"},"imap":self.mail_apps(),
+            "name":self.name,"mx":self.mx,"public_url":self.public_url})
     }
 }
 
@@ -310,10 +320,18 @@ pub async fn run() -> anyhow::Result<()> {
         guard: Arc::new(crate::guard::Guard::configured()?),
         sns: Arc::new(callbacks::Sns::new()?),
         site: Arc::new(Site::configured()?),
+        api: Arc::default(),
     };
+    let api = state.api.clone();
     let saas = state.site.saas;
     let router = Router::new()
         .route("/healthz", get(healthz))
+        .route(
+            "/mcp",
+            post(mcp::handle)
+                .get(mcp::stream)
+                .layer(DefaultBodyLimit::max(2 * 1024 * 1024)),
+        )
         .route("/v1/me", get(me))
         .route(
             "/v1/session",
@@ -396,12 +414,16 @@ pub async fn run() -> anyhow::Result<()> {
                 response
             },
         ))
-        .with_state(state)
-        .merge(crate::web::router(saas))
-        .layer(axum::middleware::from_fn_with_state(
-            crate::limit::Limit::configured()?,
-            crate::limit::enforce,
-        ));
+        .with_state(state);
+    // Internal calls skip the per-address limit; the /mcp request itself passed it.
+    api.set(router.clone()).ok();
+    let router =
+        router
+            .merge(crate::web::router(saas))
+            .layer(axum::middleware::from_fn_with_state(
+                crate::limit::Limit::configured()?,
+                crate::limit::enforce,
+            ));
     let listener = tokio::net::TcpListener::bind(address()?).await?;
     println!("FayMail listening on {}", listener.local_addr()?);
     axum::serve(

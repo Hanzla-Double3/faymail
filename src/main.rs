@@ -1,4 +1,5 @@
 mod api;
+mod bridge;
 mod db;
 mod guard;
 mod imap;
@@ -154,13 +155,20 @@ async fn drain(mut tasks: tokio::task::JoinSet<()>) -> Result<()> {
 }
 
 fn main() -> Result<()> {
+    let args: Vec<_> = env::args().skip(1).collect();
+    // Runs on a desktop, away from a server's files.
+    if let [cmd, flag, url] = args.as_slice()
+        && cmd == "mcp"
+        && flag == "--url"
+    {
+        return tokio::runtime::Runtime::new()?.block_on(bridge::run(url));
+    }
     fs::create_dir_all(".local")?;
     ensure!(
         Path::new(".local").symlink_metadata()?.is_dir(),
         "invalid lab directory"
     );
     fs::set_permissions(".local", fs::Permissions::from_mode(0o700))?;
-    let args: Vec<_> = env::args().skip(1).collect();
     match args.as_slice() {
         [cmd] if cmd == "routes" => publish(Path::new("config/tenants.toml")),
         [cmd, path] if cmd == "routes" => publish(Path::new(path)),
@@ -187,7 +195,7 @@ fn main() -> Result<()> {
                     [cmd] if cmd=="platform-key" => db::platform_key(None).await,
                     [cmd,action,id] if cmd=="platform-key" && action=="revoke" => db::platform_key(Some(id.parse()?)).await,
                     [cmd] if cmd=="storage-check" => storage::check().await,
-                    _ => bail!("usage: faymail routes [file.toml] | serve | migrate | tenant-create NAME BYTES | admin-key TENANT_ID | routes-db | receive | relays | send-worker | notify-worker | cleanup | maintain | verify | after-restore | api | imap | health | storage-check | platform-key [revoke ID]"),
+                    _ => bail!("usage: faymail routes [file.toml] | serve | migrate | tenant-create NAME BYTES | admin-key TENANT_ID | routes-db | receive | relays | send-worker | notify-worker | cleanup | maintain | verify | after-restore | api | imap | health | storage-check | platform-key [revoke ID] | mcp --url URL"),
                 }
             })
         }

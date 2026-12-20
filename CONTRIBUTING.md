@@ -5,7 +5,7 @@ Open an issue before a large change so that the approach can be agreed first. Sm
 1. Follow [SETUP.md](SETUP.md) to build and run FayMail.
 2. Read the [working rules](agent.md#working-rules). They protect tenant isolation, mail durability and the promise never to send twice.
 3. Add a test that fails without your change. The suites in `tests/` run against real Maddy and PostgreSQL containers.
-4. Run the [checks](SETUP.md#9-repeatable-checks). CI runs the same ones.
+4. Run the [checks](SETUP.md#10-repeatable-checks). CI runs the same ones.
 
 Change `openapi.yaml` together with a route. A unit test compares the two. Add database changes as a new numbered migration.
 

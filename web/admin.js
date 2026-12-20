@@ -2,6 +2,7 @@
 import {
   badge, button, bytes, confirm, copyButton, field, form, h, page, reason, request, secret, section, status, table, toast, when,
 } from "./ui.js";
+import { prompt, records } from "./assist.js";
 
 const MB = 1048576;
 const live = (k) => !k.revoked_at && (!k.expires_at || new Date(k.expires_at) > new Date());
@@ -54,6 +55,7 @@ async function overview(key, _, { reload }) {
     ["sending", "Connect Resend or Amazon SES to send mail", Boolean(d.relay)],
   ];
   return { node: page(d.tenant.name,
+    steps.some((s) => !s[2]) && assistant(d),
     steps.some((s) => !s[2]) && section("Finish setting up", "Receiving needs the first three. Sending needs all four.",
       h("ol", { class: "divide-y divide-line border-y border-line" }, steps.map(([to, text, done]) => h("li", { class: "flex items-center gap-3 py-2.5" },
         done ? h("span", { class: "flex-1 text-muted" }, text) : h("a", { class: "flex-1 font-medium", href: base + to }, text),
@@ -91,17 +93,31 @@ function plan(d) {
     h("p", { class: "text-muted" }, "The service sets this account's limits. Ask it for more room.")));
 }
 
+/** Copies a prompt for an AI assistant. It holds no keys. */
+function assistant(d) {
+  return h("div", { class: "notice mb-8 flex max-w-2xl flex-wrap items-center gap-x-4 gap-y-3" },
+    h("p", { class: "min-w-0 flex-1" }, h("span", { class: "block font-medium" }, "Get help from an AI assistant"),
+      h("span", { class: "text-muted" }, "Copies your domains, the DNS records to add and short API notes, to paste into ChatGPT, Claude or another assistant. No keys are included.")),
+    copyButton(prompt(d), "Copy for AI"));
+}
+
 async function domains(key, _, { reload }) {
   const { call, change } = context(key, reload), d = await call("GET", "");
-  const record = (label, value) => h("div", { class: "flex flex-wrap items-center gap-x-3 gap-y-1" },
-    h("span", { class: "w-12 text-muted" }, label), h("span", { class: "code min-w-0 flex-1" }, value), copyButton(value));
+  const record = ([type, name, value, why]) => h("div", { class: "grid gap-x-3 gap-y-1 border-t border-line pt-2 first:border-0 first:pt-0 sm:grid-cols-[3rem_1fr]" },
+    h("span", { class: "font-medium" }, type),
+    h("div", { class: "min-w-0 space-y-1" },
+      h("div", { class: "flex flex-wrap items-center gap-x-3 gap-y-1" }, h("span", { class: "w-12 text-muted" }, "Name"), h("span", { class: "code min-w-0 flex-1" }, name), copyButton(name)),
+      h("div", { class: "flex flex-wrap items-center gap-x-3 gap-y-1" }, h("span", { class: "w-12 text-muted" }, "Value"), h("span", { class: "code min-w-0 flex-1" }, value), copyButton(value)),
+      h("p", { class: "hint" }, why[0].toUpperCase() + why.slice(1) + ".")));
   return { node: page("Domains",
+    assistant(d),
     section("Your domains", "Mailboxes can only use a domain you have proved you own.",
       d.domains.length ? h("ul", { class: "divide-y divide-line border-y border-line" }, d.domains.map((x) => h("li", { class: "space-y-3 py-4" },
         h("div", { class: "flex flex-wrap items-center gap-3" }, h("h3", { class: "break-all" }, x.domain), x.verified_at ? badge("Verified", "good") : badge("Waiting for DNS", "warn"),
           !x.verified_at && h("span", { class: "ml-auto" }, button("Verify", () => change("Domain verified", "POST", `/domains/${x.domain}/verify`)))),
-        !x.verified_at && h("div", { class: "space-y-2" }, h("p", { class: "text-muted" }, "Add this TXT record at your DNS provider, then verify."),
-          record("Name", "_faymail." + x.domain), record("Value", x.challenge)))))
+        records(x, d.access).length > 0 && h("div", { class: "space-y-3" },
+          h("p", { class: "text-muted" }, x.verified_at ? "Keep this record at your DNS provider." : "Add these records at your DNS provider, then verify."),
+          records(x, d.access).map(record)))))
         : h("p", { class: "text-muted" }, "No domains yet. Add the first one below.")),
     section("Add a domain", null, form({ action: "Add domain",
       fields: [field({ label: "Domain", name: "domain", required: true, placeholder: "example.com", autocomplete: "off", spellcheck: "false" })],

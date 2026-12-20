@@ -19,6 +19,7 @@
 - **Tenant isolation** — PostgreSQL row-level security, separate read and send keys, storage limits and daily sending limits.
 - **Storage** — Raw mail stays on local disk or in a private S3-compatible bucket.
 - **Mail apps, if you want them** — Turn on IMAP and SMTP submission next to the API, and connect Outlook, Apple Mail, Thunderbird or a phone to chosen mailboxes with their own mail-app passwords. Mail sent from an app follows the same limits, suppressions and delivery tracking as the API.
+- **AI assistants** — A built-in MCP server at `/mcp` lets ChatGPT, Claude or another assistant set up domains, create addresses, send and read mail with a scoped key. The dashboard's **Copy for AI** button gives an assistant your domains and DNS records without any keys.
 - **Hosted mode** — Set `FAY_MODE=saas` for a product page with your own plan cards and footer links, sign-up by email, trials, a free allowance, monthly sending limits and an operator console.
 - **Operations** — One script installs, upgrades, backs up and restores a server.
 
