@@ -264,6 +264,13 @@ const clock = new Intl.DateTimeFormat(undefined, { timeStyle: "short" });
 const day = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" });
 const old = new Intl.DateTimeFormat(undefined, { dateStyle: "medium" });
 /** Short date with the exact time on hover. */
+const dateOnly = new Intl.DateTimeFormat(undefined, { day: "numeric", month: "long", year: "numeric" });
+/** A day without the time, such as 20 December 2026. */
+export function on(value) {
+  const date = new Date(value);
+  return h("time", { datetime: value, title: full.format(date), class: "whitespace-nowrap" }, dateOnly.format(date));
+}
+
 export function when(value, long) {
   if (!value) return "Never";
   const date = new Date(value), now = new Date();

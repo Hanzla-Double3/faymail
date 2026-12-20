@@ -1,6 +1,6 @@
 // The platform console: every tenant's plan and limits, and sign-up settings.
 // Platform keys reach no mail and no tenant settings beyond these.
-import { badge, bytes, confirm, field, form, h, page, request, section, table, toast, when } from "./ui.js";
+import { badge, bytes, confirm, field, form, h, on, page, request, section, table, toast, when } from "./ui.js";
 
 const MB = 1048576;
 const PLANS = { trial: "Trial", free: "Free", custom: "Custom" };
@@ -80,9 +80,9 @@ function tenant(t, call, base, reload) {
           if ((changes.plan ?? t.plan) === "trial" && !changes.plan && trial_ends_at) changes.trial_ends_at = new Date(trial_ends_at).toISOString();
           await save(changes, "Tenant saved");
         } })),
-    t.paused_at && section("Paused", [`Since `, when(t.paused_at, true), ". Sending and changes wait for an upgrade. ",
+    t.paused_at && section("Paused", [`Since `, on(t.paused_at), ". Sending and changes wait for an upgrade. ",
       new Date(t.paused_until) > new Date()
-        ? ["Its people can read mail until ", when(t.paused_until, true), "."]
+        ? ["Its people can read mail until ", on(t.paused_until), "."]
         : "Its grace period is over, so reading stops and new mail is refused for now. Nothing is deleted.",
       t.plan === "trial" && new Date(t.trial_ends_at) <= new Date()
         ? " To end the pause, move it to another plan or set a later trial end above."
