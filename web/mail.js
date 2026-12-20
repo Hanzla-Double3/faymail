@@ -308,7 +308,8 @@ async function sent(box, [open]) {
   const body = h("div", { class: "space-y-6" });
   async function show() {
     const job = await request(key, "GET", "send/" + encodeURIComponent(open));
-    body.replaceChildren(
+    // replaceChildren would print absent optional parts as "null" or "false".
+    body.replaceChildren(...[
       h("div", { class: "notice space-y-1 " + ({ unknown: "notice-warn", failed: "notice-bad" }[job.status] ?? "") },
         h("h2", {}, statusName(job.status)), h("p", {}, EXPLAIN[job.status]),
         job.error && h("p", { class: "font-medium" }, reason(job.error), job.smtp_code && ` (SMTP ${job.smtp_code})`)),
@@ -319,7 +320,7 @@ async function sent(box, [open]) {
         h("ul", { class: "space-y-1" }, job.attachments.map((f) => h("li", {}, h("span", { class: "break-all" }, f.name), " ", h("span", { class: "hint" }, bytes(f.size_bytes))))),
         h("p", { class: "hint" }, "FayMail removes its copy once the outcome is final.")),
       h("p", { class: "hint" }, "Created ", when(job.created_at, true), ` · ${job.attempts} ${job.attempts === 1 ? "attempt" : "attempts"}`,
-        job.next_attempt_at && [" · Next attempt ", when(job.next_attempt_at, true)]));
+        job.next_attempt_at && [" · Next attempt ", when(job.next_attempt_at, true)])].filter((c) => c != null && c !== false));
     const active = ["queued", "submitting"].includes(job.status);
     if (active && !stopped) timer = setTimeout(() => show().catch(() => {}), 3000);
   }

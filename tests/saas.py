@@ -329,7 +329,6 @@ def deletion(bearer):
     path = f"platform/tenants/{tenant}"
     owner = "gone@user.test"
     sql(f"UPDATE tenants SET owner_email='{owner}' WHERE tenant_id='{tenant}'")
-    api("PUT", path, {"plan": "trial"}, headers=bearer)
     box, obj = "6f1c2c1e-0000-4000-8000-000000000001", "6f1c2c1e-0000-4000-8000-000000000002"
     sql(f"""INSERT INTO domains(tenant_id,domain,challenge,verified_at) VALUES('{tenant}','gone.test','x',now());
         INSERT INTO mailboxes(tenant_id,mailbox_id,domain,address) VALUES('{tenant}','{box}','gone.test','me@gone.test');
@@ -340,8 +339,9 @@ def deletion(bearer):
     stored.parent.mkdir(parents=True)
     stored.write_bytes(b"hello")
 
+    # One statement, so the notice loop never sees a running trial to warn about.
     def pause(since, until):
-        sql(f"""UPDATE tenants SET trial_ends_at=now()-interval '1 day',trial_notice=3,
+        sql(f"""UPDATE tenants SET plan='trial',trial_ends_at=now()-interval '1 day',trial_notice=3,
             paused_at=now()-interval '{since} days',paused_until=now()+interval '{until} days' WHERE tenant_id='{tenant}'""")
 
     def mail(count, text):
@@ -365,7 +365,6 @@ def deletion(bearer):
     assert listed["deletes_at"]
     api("PUT", path, {"plan": "custom"}, headers=bearer)
     assert sql(f"SELECT pause_notice,delete_after IS NULL FROM tenants WHERE tenant_id='{tenant}'") == "0|t"
-    api("PUT", path, {"plan": "trial"}, headers=bearer)
 
     # Paused again: warnings at 30, 7 and 1 day, then deletion.
     pause(50, -20)
