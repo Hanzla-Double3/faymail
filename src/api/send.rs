@@ -17,6 +17,7 @@ use std::{
 const MAX_CONTENT: usize = 1024 * 1024;
 const MAX_RECIPIENTS: usize = 50;
 const MAX_FILES: usize = 20;
+const MAX_REFERENCES: usize = 50;
 /// All files together. Base64 makes this about 13.7 MiB, which stays below the
 /// 14 MiB that FayMail itself accepts for incoming mail.
 const MAX_ATTACHED: usize = 10 * 1024 * 1024;
@@ -38,6 +39,9 @@ struct Message<'a> {
     #[serde(default, deserialize_with = "bounded::<_, _, MAX_RECIPIENTS>")]
     cc: Vec<String>,
     reply_to: Option<String>,
+    in_reply_to: Option<String>,
+    #[serde(default, deserialize_with = "bounded::<_, _, MAX_REFERENCES>")]
+    references: Vec<String>,
     subject: String,
     text: Option<String>,
     html: Option<String>,
@@ -114,15 +118,34 @@ impl Drop for Upload {
     }
 }
 
-/// A plain display name. No path, and nothing that reorders the text around it.
-fn file_name(name: &str) -> bool {
-    !name.trim().is_empty()
-        && name.len() <= 255
-        && !name.chars().any(|c| {
+/// Visible text only. Nothing that breaks a header or reorders the text around it.
+pub(super) fn plain(text: &str) -> bool {
+    !text.trim().is_empty()
+        && !text.chars().any(|c| {
             c.is_control()
-                || matches!(c, '/' | '\\' | '\u{200e}' | '\u{200f}'
+                || matches!(c, '\u{200e}' | '\u{200f}'
                     | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
         })
+}
+
+/// A plain display name without a path.
+fn file_name(name: &str) -> bool {
+    plain(name) && name.len() <= 255 && !name.contains(['/', '\\'])
+}
+
+/// A Message-ID with or without angle brackets, as found in real mail. Many
+/// senders ignore the RFC 5322 grammar, so only reject what breaks a header.
+pub(super) fn message_id(value: &str) -> Option<&str> {
+    let value = value.trim();
+    let id = match value.strip_prefix('<') {
+        Some(rest) => rest.strip_suffix('>')?,
+        None => value,
+    };
+    ((1..=900).contains(&id.len())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_graphic() && !b"<>".contains(&b)))
+    .then_some(id)
 }
 
 /// `type/subtype` without parameters. Containers need their own structure, so
@@ -196,6 +219,22 @@ impl Message<'_> {
             Some(address) => Some(recipient(address).ok_or(INVALID)?),
             None => None,
         };
+        let in_reply_to = match &self.in_reply_to {
+            Some(id) => Some(message_id(id).ok_or(INVALID)?.to_owned()),
+            None => None,
+        };
+        let mut references: Vec<String> = self
+            .references
+            .iter()
+            .map(|id| message_id(id).map(Into::into))
+            .collect::<Option<_>>()
+            .ok_or(INVALID)?;
+        // Mail clients build threads from References, so it must name the parent.
+        if let Some(parent) = &in_reply_to
+            && !references.contains(parent)
+        {
+            references.push(parent.clone());
+        }
         let distinct: BTreeSet<_> = recipients.iter().map(|a| a.to_ascii_lowercase()).collect();
         let bodies = [self.text.as_deref(), self.html.as_deref()];
         let size: usize = bodies.iter().flatten().map(|s| s.len()).sum();
@@ -235,6 +274,9 @@ impl Message<'_> {
             text: self.text,
             html: self.html,
             reply_to,
+            in_reply_to,
+            references,
+            from_name: None,
             attachments,
         };
         Ok(Validated {
@@ -288,7 +330,7 @@ pub(super) async fn submit(State(app): State<App>, request: Request) -> Accepted
     let Validated {
         recipients,
         cc,
-        content,
+        mut content,
         files,
     } = message.validate()?;
     drop(bytes);
@@ -313,8 +355,8 @@ pub(super) async fn submit(State(app): State<App>, request: Request) -> Accepted
     .bind(g.tenant)
     .fetch_one(&mut *g.tx)
     .await?;
-    let earlier: Option<(Uuid, String, Vec<u8>)> = sqlx::query_as(
-        "SELECT send_id,status,request_digest FROM sends
+    let earlier: Option<(Uuid, String, Vec<u8>, Option<String>)> = sqlx::query_as(
+        "SELECT send_id,status,request_digest,message_id FROM sends
         WHERE tenant_id=$1 AND mailbox_id=$2 AND idempotency_key=$3",
     )
     .bind(g.tenant)
@@ -322,25 +364,30 @@ pub(super) async fn submit(State(app): State<App>, request: Request) -> Accepted
     .bind(&key)
     .fetch_optional(&mut *g.tx)
     .await?;
-    if let Some((id, status, original)) = earlier {
+    if let Some((id, status, original, message_id)) = earlier {
         if original != digest {
             return Err(Error(StatusCode::CONFLICT, "idempotency_key_reused"));
         }
-        let result = g.finish(json!({"id":id,"status":status})).await?;
+        let result = g
+            .finish(json!({"id":id,"status":status,"message_id":message_id}))
+            .await?;
         return Ok((StatusCode::ACCEPTED, result));
     }
-    let (relay, blocked, limit, waiting): (bool, bool, i32, i64) = sqlx::query_as(
+    let (relay, blocked, limit, waiting, from_name): (bool, bool, i32, i64, Option<String>) = sqlx::query_as(
         "SELECT EXISTS(SELECT 1 FROM relay_settings WHERE tenant_id=$1),
         EXISTS(SELECT 1 FROM suppressions WHERE tenant_id=$1
             AND address IN (SELECT lower(r) FROM unnest($2::text[]) r)),
         daily_recipients,
-        (SELECT coalesce(sum(attachment_bytes),0)::bigint FROM sends WHERE tenant_id=$1 AND attachment_bytes>0)
+        (SELECT coalesce(sum(attachment_bytes),0)::bigint FROM sends WHERE tenant_id=$1 AND attachment_bytes>0),
+        (SELECT from_name FROM api_keys WHERE tenant_id=$1 AND key_id=$3)
         FROM tenants WHERE tenant_id=$1",
     )
     .bind(g.tenant)
     .bind(&recipients)
+    .bind(g.key)
     .fetch_one(&mut *g.tx)
     .await?;
+    content.from_name = from_name;
     if !relay {
         return Err(Error(StatusCode::CONFLICT, "relay_not_configured"));
     }
@@ -382,23 +429,25 @@ pub(super) async fn submit(State(app): State<App>, request: Request) -> Accepted
     .bind(attached as i64)
     .fetch_one(&mut *g.tx)
     .await?;
-    let result = g.finish(json!({"id":id,"status":"queued"})).await?;
+    let result = g
+        .finish(json!({"id":id,"status":"queued","message_id":null}))
+        .await?;
     Ok((StatusCode::ACCEPTED, result))
 }
 
 pub(super) async fn status(mut g: Grant, Path(id): Path<Uuid>) -> Reply {
     let mailbox = g.outbox()?;
     let value: Value = sqlx::query_scalar(
-        "SELECT jsonb_build_object('id',send_id,'status',status,'error',error,'smtp_code',smtp_code,
+        "SELECT jsonb_build_object('id',send_id,'status',status,'message_id',message_id,'error',error,'smtp_code',smtp_code,
         'attempts',attempts,'created_at',created_at,'updated_at',updated_at,
         'next_attempt_at',CASE WHEN status='queued' THEN next_attempt_at END,
         'subject',content->'subject','reply_to',content->'reply_to',
         'attachments',CASE WHEN content IS NOT NULL THEN (SELECT coalesce(jsonb_agg(a.about-'sha256' ORDER BY a.n),'[]')
             FROM jsonb_array_elements(content->'attachments') WITH ORDINALITY a(about,n)) END,
         'recipients',(SELECT jsonb_agg(jsonb_build_object('address',r.address,
-            'type',CASE WHEN r.n>cardinality(s.recipients)-s.cc THEN 'cc' ELSE 'to' END,'delivery',e.kind,'updated_at',e.occurred_at) ORDER BY r.n)
+            'type',CASE WHEN r.n>cardinality(s.recipients)-s.cc THEN 'cc' ELSE 'to' END,'delivery',e.kind,'updated_at',e.occurred_at,'reason',e.reason) ORDER BY r.n)
             FROM unnest(s.recipients) WITH ORDINALITY r(address,n)
-            LEFT JOIN LATERAL (SELECT kind,occurred_at FROM send_events v WHERE v.tenant_id=s.tenant_id
+            LEFT JOIN LATERAL (SELECT kind,occurred_at,reason FROM send_events v WHERE v.tenant_id=s.tenant_id
                 AND v.send_id=s.send_id AND v.recipient=r.address ORDER BY occurred_at DESC LIMIT 1) e ON true))
         FROM sends s WHERE tenant_id=$1 AND mailbox_id=$2 AND send_id=$3",
     )
@@ -420,7 +469,7 @@ pub(super) struct Page {
 pub(super) async fn list(mut g: Grant, Query(page): Query<Page>) -> Reply {
     let mailbox = g.outbox()?;
     let mut rows: Vec<Value> = sqlx::query_scalar(
-        "SELECT jsonb_build_object('id',send_id,'status',status,'error',error,'recipients',recipients,
+        "SELECT jsonb_build_object('id',send_id,'status',status,'message_id',message_id,'error',error,'recipients',recipients,
         'subject',content->'subject','created_at',created_at,'updated_at',updated_at)
         FROM sends WHERE tenant_id=$1 AND mailbox_id=$2
         AND ($3::uuid IS NULL OR (created_at,send_id)<(SELECT created_at,send_id FROM sends
@@ -487,6 +536,32 @@ mod tests {
         ] {
             assert!(!media_type(bad), "{bad}");
         }
+    }
+
+    #[test]
+    fn message_ids_cannot_inject_headers() {
+        for good in [
+            "<a.b+c@x.test>",
+            "a@x.test",
+            " <no-at-sign> ",
+            "<a@[10.0.0.1]>",
+        ] {
+            let id = message_id(good).unwrap();
+            assert!(!id.contains(['<', '>', ' ']), "{good}");
+        }
+        for bad in [
+            "",
+            "<>",
+            "<a@b",
+            "a@b>",
+            "<a@b> <c@d>",
+            "<a@b>\r\nBcc: x@y.test",
+            "a\0@b",
+            "é@b",
+        ] {
+            assert!(message_id(bad).is_none(), "{bad}");
+        }
+        assert!(message_id(&"a".repeat(901)).is_none());
     }
 
     #[test]
