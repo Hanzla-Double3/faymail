@@ -1,6 +1,7 @@
 """IMAP access against disposable environments, with local and S3 storage."""
 import imaplib
 import json
+import smtplib
 import os
 from pathlib import Path
 import shutil
@@ -56,6 +57,141 @@ def session_status(token):
         return urllib.request.urlopen(req, timeout=10).status
     except urllib.error.HTTPError as e:
         return e.status
+
+
+def sql(statement):
+    """Run a statement as the database owner, in either kind of test database."""
+    name = f"fayfoundation{os.getpid()}"
+    local = sp.run(["docker", "inspect", name + "-db-1"], capture_output=True).returncode == 0
+    login = [name + "-db-1", "psql", "-U", "fay_owner", "-d", "faymail"] if local else [name, "psql", "-U", "postgres"]
+    return sp.check_output(["docker", "exec", *login, "-v", "ON_ERROR_STOP=1", "-Atc", statement], text=True).strip()
+
+
+def submission(kind, user=None, password=None):
+    """A mail-app connection: plain on loopback, TLS from the start, or STARTTLS."""
+    ctx = ssl.create_default_context(cafile="cert.pem")
+    if kind == "tls":
+        conn = smtplib.SMTP_SSL("localhost", int(os.environ["SMTP_TLS_PORT"]), context=ctx, timeout=10)
+    else:
+        conn = smtplib.SMTP("localhost", int(os.environ["SMTP_STARTTLS_PORT" if kind == "starttls" else "SMTP_PLAIN_PORT"]),
+                            timeout=10)
+        conn.ehlo("app.test")
+        if kind == "starttls":
+            assert "auth" not in conn.esmtp_features, conn.esmtp_features
+            conn.starttls(context=ctx)
+    conn.ehlo("app.test")
+    if user:
+        conn.login(user, password)
+    return conn
+
+
+def smtp_refused(kind, user, password):
+    try:
+        submission(kind, user, password).quit()
+    except smtplib.SMTPAuthenticationError as e:
+        return e.smtp_error.decode()
+    raise AssertionError("login was accepted")
+
+
+APP_MAIL = (b"From: Alice <alice@one.test>\r\nTo: bob@two.test\r\nCc: carol@three.test\r\n"
+            b"Subject: From my phone\r\nMessage-ID: <phone-1@one.test>\r\nMIME-Version: 1.0\r\n"
+            b"Content-Type: multipart/related; boundary=r\r\n\r\n"
+            b"--r\r\nContent-Type: text/html; charset=utf-8\r\n\r\n<p>Hi</p><img src=\"cid:logo@one\">\r\n"
+            b"--r\r\nContent-Type: image/png\r\nContent-ID: <logo@one>\r\nContent-Transfer-Encoding: base64\r\n\r\n"
+            b"iVBORw0KGgo=\r\n--r--\r\n")
+
+
+def notice_arrives(key, count):
+    def check():
+        conn = client(ALICE, key)
+        try:
+            n = int(conn.select("INBOX")[1][0])
+            if n < count:
+                return False
+            data = conn.fetch(str(n), "(BODY.PEEK[])")[1][0][1]
+            return b"Subject: Not delivered" in data and data
+        finally:
+            conn.logout()
+    found = []
+    wait_for(lambda: found.append(check()) or found[-1], 30)
+    return found[-1]
+
+
+def smtp(admin, mailbox, send_key, key):
+    """Mail apps send over SMTP submission with the same password they read with."""
+    sender = call(admin, "GET", "admin")["access"]["imap"]["smtp"]
+    assert sender == {"tls_port": None, "starttls_port": int(os.environ["SMTP_PLAIN_PORT"])}, sender
+    # Without a relay the message is refused before anything is queued.
+    conn = submission("plain", ALICE, key)
+    try:
+        conn.sendmail(ALICE, ["bob@two.test"], APP_MAIL)
+        raise AssertionError("queued without a relay")
+    except smtplib.SMTPDataError as e:
+        assert e.smtp_code == 554, e
+    conn.quit()
+    call(admin, "PUT", "admin/relay", {"provider": "resend", "password": "key-one"})
+
+    for user, password in [(ALICE, send_key), (ALICE, "x"), ("bob@one.test", key)]:
+        assert "Wrong address or password" in smtp_refused("tls", user, password)
+    reader = call(admin, "POST", "admin/keys", {"mailbox_id": mailbox, "scope": "mail:imap", "can_send": False})
+    assert reader["can_send"] is False
+    assert "only read mail" in smtp_refused("starttls", ALICE, reader["token"])
+    client(ALICE, reader["token"]).logout()
+    call(admin, "POST", "admin/keys", {"mailbox_id": mailbox, "scope": "mail:send", "can_send": True}, 400)
+    keys = call(admin, "GET", "admin")["keys"]
+    assert sorted(k["can_send"] for k in keys if k["scope"] == "mail:imap") == [False, True], keys
+    print("PASS SMTP sign-in needs a mail-app password that may send")
+
+    conn = submission("tls", ALICE, key)
+    try:
+        conn.sendmail("bob@one.test", ["bob@two.test"], APP_MAIL)
+        raise AssertionError("another sender was accepted")
+    except smtplib.SMTPSenderRefused as e:
+        assert e.smtp_code == 553, e
+    reply = conn.sendmail(ALICE, ["bob@two.test", "carol@three.test", "dan@four.test"], APP_MAIL)
+    assert reply == {}, reply
+    conn.quit()
+    rows = sql("SELECT send_id||' '||origin||' '||array_to_string(recipients,',')||' '||array_to_string(bcc,',')"
+               "||' '||(content->>'message_id') FROM sends WHERE origin='smtp'").splitlines()
+    assert len(rows) == 1, rows
+    job, origin, recipients, bcc, message_id = rows[0].split(" ")
+    assert (origin, recipients, bcc, message_id) == ("smtp", "bob@two.test,carol@three.test", "dan@four.test",
+                                                    "phone-1@one.test"), rows
+    status = call(send_key, "GET", f"send/{job}")
+    assert [(r["address"], r["type"]) for r in status["recipients"]] == [
+        ("bob@two.test", "to"), ("carol@three.test", "cc"), ("dan@four.test", "bcc")], status
+    content = json.loads(sql(f"SELECT content FROM sends WHERE send_id='{job}'"))
+    assert [a.get("content_id") for a in content["attachments"]] == ["logo@one"], content
+    # The same message again, as an app does after a lost reply, is queued once.
+    conn = submission("starttls", ALICE, key)
+    conn.sendmail(ALICE, ["bob@two.test", "carol@three.test", "dan@four.test"], APP_MAIL)
+    try:
+        conn.sendmail(ALICE, ["bob@two.test"], APP_MAIL)
+        raise AssertionError("a reused Message-ID with other recipients was queued")
+    except smtplib.SMTPDataError as e:
+        assert e.smtp_code == 554, e
+    hidden = APP_MAIL.replace(b"Message-ID: <phone-1@one.test>", b"Message-ID: <phone-2@one.test>")
+    try:
+        conn.sendmail(ALICE, ["bob@two.test"], hidden)
+        raise AssertionError("a Cc missing from the envelope was queued")
+    except smtplib.SMTPDataError as e:
+        assert e.smtp_code == 554, e
+    conn.quit()
+    assert sql("SELECT count(*) FROM sends WHERE origin='smtp'") == "1"
+    print("PASS SMTP over TLS and STARTTLS queues once, with Cc, Bcc, inline image and the app's Message-ID")
+
+    before = int(client(ALICE, key).select("INBOX")[1][0])
+    sql(f"UPDATE sends SET status='failed',error='relay_rejected',content=NULL WHERE send_id='{job}'")
+    raw = notice_arrives(key, before + 1)
+    for line in (b"bob@two.test: it could not be sent (relay_rejected).", b"dan@four.test: it could not be sent",
+                 b"In-Reply-To: <phone-1@one.test>"):
+        assert line in raw, raw
+    assert sql("SELECT count(*) FROM send_notices") == "0"
+    sql("INSERT INTO send_events(tenant_id,provider,event_id,recipient,send_id,kind,occurred_at) "
+        f"SELECT tenant_id,'resend','ev-1','carol@three.test',send_id,'bounced',now() FROM sends WHERE send_id='{job}'")
+    raw = notice_arrives(key, before + 2)
+    assert b"carol@three.test: the receiving server refused it." in raw and b"bob@two.test" not in raw, raw
+    print("PASS failed and bounced mail-app messages come back as a notice in the sender's inbox")
 
 
 def used(admin):
@@ -153,6 +289,8 @@ def exercise():
     c.logout()
     print("PASS IMAP over TLS")
 
+    smtp(admin, mailbox, send, key)
+
     d = client(ALICE, key)
     d.select("INBOX")
     call(admin, "PUT", f"admin/mailboxes/{mailbox}", {"active": True, "imap": False})
@@ -173,17 +311,24 @@ def checks():
     os.environ["FAY_ACCESS"] = "api,imap"
     os.environ["FAY_IMAP_ADDR"] = f"127.0.0.1:{port()}"
     os.environ["TLS_PORT"] = str(port())
+    for name in ("SMTP_PLAIN_PORT", "SMTP_TLS_PORT", "SMTP_STARTTLS_PORT"):
+        os.environ[name] = str(port())
+    os.environ["FAY_SMTP_ADDR"] = "off"
+    os.environ["FAY_SUBMISSION_ADDR"] = "127.0.0.1:" + os.environ["SMTP_PLAIN_PORT"]
     sp.run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes",
             "-keyout", "key.pem", "-out", "cert.pem", "-days", "1", "-subj", "/CN=localhost",
             "-addext", "subjectAltName=DNS:localhost"], check=True, capture_output=True)
     cli("migrate")
     tls_env = dict(os.environ, FAY_IMAP_ADDR=f"127.0.0.1:{os.environ['TLS_PORT']}",
-                   FAY_IMAP_TLS_CERT="cert.pem", FAY_IMAP_TLS_KEY="key.pem")
+                   FAY_IMAP_TLS_CERT="cert.pem", FAY_IMAP_TLS_KEY="key.pem", FAY_IMAP_HOST="localhost",
+                   FAY_SMTP_ADDR="127.0.0.1:" + os.environ["SMTP_TLS_PORT"],
+                   FAY_SUBMISSION_ADDR="127.0.0.1:" + os.environ["SMTP_STARTTLS_PORT"])
     procs = [sp.Popen([BIN, "receive"]), sp.Popen([BIN, "api"]), sp.Popen([BIN, "imap"]),
              sp.Popen([BIN, "imap"], env=tls_env)]
     try:
         wait_for(lambda: Path(".local/sockets/inbox.sock").exists())
-        for addr in (os.environ["FAY_IMAP_ADDR"], tls_env["FAY_IMAP_ADDR"]):
+        for addr in (os.environ["FAY_IMAP_ADDR"], tls_env["FAY_IMAP_ADDR"], tls_env["FAY_SMTP_ADDR"],
+                     tls_env["FAY_SUBMISSION_ADDR"], os.environ["FAY_SUBMISSION_ADDR"]):
             host, p = addr.rsplit(":", 1)
             wait_for(lambda: socket.socket().connect_ex((host, int(p))) == 0)
         exercise()

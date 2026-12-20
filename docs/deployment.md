@@ -7,7 +7,7 @@ This guide runs the API, dashboard, workers, inbound mail and HTTPS on one serve
 ## Before you start
 
 - A Linux server with Docker, Compose v2.24 or later, Python 3 and a public IPv4 address. Running needs at least 1 GB of memory. Building the image needs about 2 GB of memory and 5 GB of disk.
-- Inbound ports 25, 80 and 443, and 993 to offer IMAP. Some hosting companies block port 25 until you ask.
+- Inbound ports 25, 80 and 443, and 993, 465 and 587 to offer mail apps. Some hosting companies block port 25 until you ask.
 - A hostname for the server, such as `mail.example.org`, with an A record. FayMail uses it for the dashboard, API and inbound mail. Add an AAAA record only if all three ports work over IPv6.
 - Run `deploy` as an ordinary user who can use Docker. The containers run under that user's ID.
 
@@ -29,7 +29,7 @@ This builds the newest code. To run a release without building it, check out its
 
 ### Offer IMAP
 
-Add `FAY_ACCESS=api,imap` to `.env`, open port 993 and run `./deploy up`. The IMAP service uses Caddy's certificate for `FAY_HOSTNAME`. Admins then turn IMAP on for each mailbox and issue an IMAP key from its page. Set `FAY_IMAP_HOST` if clients should use another name that the certificate covers.
+Add `FAY_ACCESS=api,imap` to `.env`, open ports 993, 465 and 587, and run `./deploy up`. The mail-app service reads mail over IMAP on 993 and takes outgoing mail on 465 (TLS) and 587 (STARTTLS), with Caddy's certificate for `FAY_HOSTNAME`. Admins then turn mail apps on for each mailbox and create a mail-app password from its page. Set `FAY_IMAP_HOST` if apps should use another name that the certificate covers. Set `FAY_SMTP_ADDR=off` or `FAY_SUBMISSION_ADDR=off` to close a sending port. Sending from apps uses the tenant's relay, like the API.
 
 ### Run it as a hosted service
 
@@ -195,7 +195,7 @@ Keys or suppressions changed after the backup return to their old state. **Revok
 
 ## What protects the server
 
-- Only Caddy (80 and 443), Maddy (25) and, if offered, IMAP (993) accept outside connections. The API and local database listen on loopback, unless you give the API [another private address](#use-your-own-proxy-and-mail-server).
+- Only Caddy (80 and 443), Maddy (25) and, if offered, the mail-app service (993, 465 and 587) accept outside connections. The API and local database listen on loopback, unless you give the API [another private address](#use-your-own-proxy-and-mail-server).
 - Containers run as your user with a read-only file system and no extra privileges. Caddy and the IMAP service keep one capability, to bind their ports. Only `maintain` and commands you start hold the database owner login.
 - Each client address gets 600 HTTP requests per minute, set by `FAY_RATE_LIMIT`. An IPv6 /64 counts as one client. Add no other proxy or CDN in front of Caddy, since all its visitors would share one limit.
 - Maddy limits connections and messages, accepts only active mailboxes and never relays. It refuses senders whose domain cannot receive mail, and mail that a domain's DMARC policy says to reject.

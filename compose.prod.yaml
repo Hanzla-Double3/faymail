@@ -3,7 +3,8 @@
 #
 # FayMail services use the host network so that the API and database stay on
 # loopback. Only Caddy (80, 443), Maddy (25) and, when FAY_ACCESS includes
-# imap, the IMAP service (993) accept outside connections.
+# imap, the mail-app service (IMAP 993, sending 465 and 587) accept outside
+# connections.
 # ./deploy enables the edge profile unless FAY_EDGE=own.
 x-faymail: &faymail
   image: ${FAY_IMAGE:-faymail:local}
@@ -37,6 +38,8 @@ services:
       FAY_IMAP_HOST: ${FAY_IMAP_HOST:-${FAY_HOSTNAME:-}}
       FAY_IMAP_PUBLIC_PORT: ${FAY_IMAP_PORT:-993}
       FAY_IMAP_PUBLIC_TLS: "true"
+      FAY_SMTP_ADDR: &smtp ${FAY_SMTP_ADDR:-0.0.0.0:465}
+      FAY_SUBMISSION_ADDR: &submission ${FAY_SUBMISSION_ADDR:-0.0.0.0:587}
       FAY_MODE:
       FAY_PUBLIC_URL:
       FAY_PRODUCT_NAME:
@@ -93,9 +96,11 @@ services:
       FAY_NOTIFY_PRIVATE_HOSTS:
       FAY_NOTIFY_RETRY_SECONDS:
 
-  # IMAP for mail clients. Started by ./deploy only when FAY_ACCESS includes
-  # imap. The faymail-imap copy of the binary carries the capability to bind
-  # port 993, which no-new-privileges would block. It keeps no other privilege.
+  # IMAP and sending for mail apps. Started by ./deploy only when FAY_ACCESS
+  # includes imap. The faymail-imap copy of the binary carries the capability
+  # to bind ports 993, 465 and 587, which no-new-privileges would block. It
+  # keeps no other privilege. Set FAY_SMTP_ADDR or FAY_SUBMISSION_ADDR to off
+  # to close a sending port.
   imap:
     <<: *faymail
     profiles: [imap]
@@ -109,6 +114,9 @@ services:
       FAY_ACCESS:
       FAY_IMAP_ADDR: 0.0.0.0:${FAY_IMAP_PORT:-993}
       FAY_IMAP_MAX_CONNECTIONS:
+      FAY_IMAP_HOST: ${FAY_IMAP_HOST:-${FAY_HOSTNAME:-}}
+      FAY_SMTP_ADDR: *smtp
+      FAY_SUBMISSION_ADDR: *submission
       FAY_IMAP_TLS_CERT: ${FAY_IMAP_TLS_CERT:-/certs/caddy/certificates/${FAY_CERT_ISSUER:-acme-v02.api.letsencrypt.org-directory}/${FAY_HOSTNAME}/${FAY_HOSTNAME}.crt}
       FAY_IMAP_TLS_KEY: ${FAY_IMAP_TLS_KEY:-/certs/caddy/certificates/${FAY_CERT_ISSUER:-acme-v02.api.letsencrypt.org-directory}/${FAY_HOSTNAME}/${FAY_HOSTNAME}.key}
       FAY_STORAGE: *storage

@@ -7,7 +7,7 @@ Fixes go to the main branch and the next release. Older releases get no fixes.
 Reports about these are especially useful:
 
 - Access to another tenant's or mailbox's data
-- Relaying mail or choosing a From address the key does not own
+- Relaying mail or choosing a From address the key does not own, over the API or SMTP submission
 - Script execution in the dashboard through a message
 - Requests to private addresses through webhooks or push subscriptions
 - Forged provider callbacks

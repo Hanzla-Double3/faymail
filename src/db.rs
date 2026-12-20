@@ -23,7 +23,7 @@ fn options(key: &str) -> Result<PgConnectOptions> {
 
 pub async fn runtime() -> Result<PgPool> {
     let pool = PgPool::connect_with(options("DATABASE_URL")?).await?;
-    let safe: bool = sqlx::query_scalar("SELECT bool_and(row_security_active(tbl)) FROM unnest(ARRAY['tenants','domains','mailboxes','api_keys','relay_settings','audit_events','mail','mail_events','sends','send_events','suppressions','callback_settings','webhook_endpoints','push_subscriptions','notification_jobs','sessions']) tbl")
+    let safe: bool = sqlx::query_scalar("SELECT bool_and(row_security_active(tbl)) FROM unnest(ARRAY['tenants','domains','mailboxes','api_keys','relay_settings','audit_events','mail','mail_events','sends','send_events','suppressions','callback_settings','webhook_endpoints','push_subscriptions','notification_jobs','sessions','send_notices']) tbl")
         .fetch_one(&pool).await?;
     ensure!(
         safe,
@@ -101,7 +101,7 @@ pub async fn migrate() -> Result<()> {
         GRANT SELECT,INSERT,UPDATE ON domains,mailboxes,api_keys,relay_settings TO {role};
         GRANT SELECT,INSERT ON audit_events,mail_events TO {role};
         GRANT SELECT,INSERT,DELETE,UPDATE(state,email_id,flags,modseq) ON mail TO {role};
-        GRANT EXECUTE ON FUNCTION fay_route(text),fay_promote(uuid,uuid,uuid),fay_claim_send(),fay_claim_notification(),
+        GRANT EXECUTE ON FUNCTION fay_route(text),fay_promote(uuid,uuid,uuid),fay_claim_send(),fay_claim_notification(),fay_pending_notices(),
             fay_platform_auth(uuid,bytea),fay_platform_session(uuid,bytea,boolean),fay_platform_settings(),
             fay_platform_configure(jsonb),fay_platform_tenants(),fay_platform_update(uuid,jsonb),
             fay_email_token(text,bytea,text),fay_sign_up(bytea,uuid,text),fay_sign_in(bytea) TO {role};
@@ -109,7 +109,8 @@ pub async fn migrate() -> Result<()> {
         GRANT SELECT,INSERT ON send_events TO {role};
         GRANT SELECT,INSERT,DELETE ON suppressions TO {role};
         GRANT SELECT,INSERT,UPDATE,DELETE ON webhook_endpoints,push_subscriptions,sessions TO {role};
-        GRANT SELECT,INSERT,UPDATE ON notification_jobs TO {role};"
+        GRANT SELECT,INSERT,UPDATE ON notification_jobs TO {role};
+        GRANT SELECT,INSERT,DELETE ON send_notices TO {role};"
     ))
     .execute(&pool)
     .await?;

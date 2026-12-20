@@ -156,4 +156,18 @@
 
 **Operational limits** — IMAP has only the INBOX. APPEND, COPY, MOVE, folders and custom keywords are refused, so clients cannot save sent copies or drafts on the server. Expunged mail is gone, but the API cursor never moves back. There is no billing. Paid plans are custom plans set by the operator.
 
+## Phase 9 · Sending from mail apps · Complete locally
+
+- Added SMTP submission to the mail-app service: port 465 with TLS from the start and 587 with STARTTLS. AUTH PLAIN and LOGIN take the mailbox address and a mail-app password, and are offered only after TLS outside loopback.
+- Mail-app passwords now send unless made with `"can_send":false`. Passwords made earlier stay read-only.
+- A message from an app becomes the same content the API stores and goes through the same queue, limits and suppressions. The From header must be the mailbox address. Envelope recipients missing from To and Cc become Bcc, which never appears in the sent headers. Inline images stay inline and the app's Message-ID is kept.
+- A failed or bounced message from an app comes back as a "Not delivered" notice in the sender's inbox, threaded under the original.
+- The mailbox page shows incoming and outgoing server settings and creates full or read-only passwords.
+
+**Evidence** — The [IMAP suite](tests/imap.py), with local and S3-compatible storage, signs in over TLS, STARTTLS and loopback, refuses wrong and read-only passwords and other senders, queues one job for a repeated Message-ID, rejects a reused Message-ID with other recipients and a Cc missing from the envelope, checks To, Cc and Bcc, the inline image and the kept Message-ID, and receives notices for a failure and a bounce. Unit tests cover the parsing and the MIME the relay receives.
+
+**Not yet verified live** — Real mail apps through a real provider.
+
+**Operational limits** — Sent copies are not stored yet: apps that save to a Sent folder get a refusal. FayMail does not scan outgoing mail for spam.
+
 See the [architecture](ARCHITECTURE.md) for release gates and the [setup guide](SETUP.md#9-repeatable-checks) for verification commands.

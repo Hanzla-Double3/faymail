@@ -93,6 +93,27 @@ class Site:
         return self.call(key, "POST", "mail/sync", {"last_email_id": cursor, "limit": 50})["emails"]
 
 
+def smtp_login(site, number, password, starttls):
+    """Sign in for sending, checking the certificate for the public name."""
+    if starttls:
+        client = smtplib.SMTP(timeout=10)
+        client._host = HOST
+        client.connect("127.0.0.1", number)
+        client.ehlo("app.test")
+        assert "auth" not in client.esmtp_features
+        client.starttls(context=site.tls())
+    else:
+        client = smtplib.SMTP_SSL(timeout=10, context=site.tls())
+        client._host = HOST
+        client.sock = site.tls().wrap_socket(socket.create_connection(("127.0.0.1", number), 10),
+                                             server_hostname=HOST)
+        client.file = None
+        assert client.getreply()[0] == 220
+    client.ehlo("app.test")
+    client.login(ALICE, password)
+    client.quit()
+
+
 def imap_count(site, number, password):
     """Messages in the inbox, over TLS with a check of the certificate for the public name."""
     class Imap(imaplib.IMAP4_SSL):
@@ -298,6 +319,7 @@ def own_edge():
             shutil.copy(f"own/caddy/certificates/local/{HOST}/{HOST}.{kind}", f".local/tls/mail.{kind}")
         number = port()
         Path(".env").write_text(settings + f"FAY_ACCESS=api,imap\nFAY_IMAP_PORT={number}\n"
+                                "FAY_SMTP_ADDR=off\nFAY_SUBMISSION_ADDR=off\n"
                                 "FAY_IMAP_TLS_CERT=.local/tls/mail.crt\nFAY_IMAP_TLS_KEY=.local/tls/mail.key\n")
         deploy("up")
         site.call(admin, "PUT", "admin/mailboxes/" + box, {"active": True, "imap": True})
@@ -396,13 +418,16 @@ def checks(database):
         if database:
             site.call(key, "PUT", "admin/mailboxes/" + box, {"active": True, "imap": True})
             password = site.call(key, "POST", "admin/keys", {"mailbox_id": box, "scope": "mail:imap"})["token"]
-            assert site.call(key, "GET", "admin")["access"]["imap"] == {"host": HOST, "port": 993, "tls": True}
+            assert site.call(key, "GET", "admin")["access"]["imap"] == {
+                "host": HOST, "port": 993, "tls": True, "smtp": {"tls_port": 465, "starttls_port": 587}}
 
             assert imap_count(site, 993, password) == b"1"
             found = json.loads(sp.check_output(["docker", "inspect", container("imap")]))[0]
             assert [c.removeprefix("CAP_") for c in found["HostConfig"]["CapAdd"]] == ["NET_BIND_SERVICE"] and found["HostConfig"]["ReadonlyRootfs"]
             assert found["Config"]["User"] != "0:0" and "MIGRATION_DATABASE_URL" not in json.dumps(found["Config"]["Env"])
-            print("PASS IMAP over TLS on port 993 with Caddy's certificate, as an unprivileged user")
+            smtp_login(site, 465, password, starttls=False)
+            smtp_login(site, 587, password, starttls=True)
+            print("PASS IMAP on 993 and sending on 465 and 587 with Caddy's certificate, as an unprivileged user")
         else:
             assert deploy("compose", "ps", "-q", "imap").strip() == ""
             print("PASS no IMAP service unless FAY_ACCESS offers it")

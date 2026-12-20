@@ -6,6 +6,7 @@ mod platform;
 mod send;
 mod session;
 mod signup;
+pub mod submission;
 use crate::db::{self, Tx};
 use axum::{
     Json, Router,
@@ -46,6 +47,8 @@ struct Site {
     system_key: Option<String>,
     /// IMAP host, port and TLS, when IMAP is offered.
     imap: Option<(String, u16, bool)>,
+    /// Ports where mail apps send: TLS from the start, then STARTTLS.
+    smtp: (Option<u16>, Option<u16>),
 }
 
 impl Site {
@@ -84,12 +87,24 @@ impl Site {
             public_url,
             system_key,
             imap: crate::imap::public()?,
+            smtp: match crate::imap::enabled()? {
+                true => crate::imap::submission_ports()?,
+                false => (None, None),
+            },
         })
     }
 
+    /// Settings for mail apps, when this installation offers them.
+    fn mail_apps(&self) -> Value {
+        let (tls, starttls) = self.smtp;
+        json!(self.imap.as_ref().map(|(host, port, imap_tls)| json!({
+            "host":host,"port":port,"tls":imap_tls,
+            "smtp":{"tls_port":tls,"starttls_port":starttls},
+        })))
+    }
+
     fn access(&self) -> Value {
-        json!({"mode":if self.saas {"saas"} else {"self-hosted"},
-            "imap":self.imap.as_ref().map(|(host, port, tls)| json!({"host":host,"port":port,"tls":tls}))})
+        json!({"mode":if self.saas {"saas"} else {"self-hosted"},"imap":self.mail_apps()})
     }
 }
 

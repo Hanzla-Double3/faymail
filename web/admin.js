@@ -5,7 +5,7 @@ import {
 
 const MB = 1048576;
 const live = (k) => !k.revoked_at && (!k.expires_at || new Date(k.expires_at) > new Date());
-const access = (k) => k.scope === "admin" ? "Admin" : k.scope === "mail:send" ? "Send" : k.scope === "mail:imap" ? "IMAP" : k.push_register ? "Read and push" : "Read";
+const access = (k) => k.scope === "admin" ? "Admin" : k.scope === "mail:send" ? "Send" : k.scope === "mail:imap" ? (k.can_send ? "Mail app" : "Mail app, read only") : k.push_register ? "Read and push" : "Read";
 const PLANS = { trial: "Trial", free: "Free", custom: "Custom" };
 const modes = { off: "Off", push: "Push", webhook: "Webhook" };
 /** Keep the exact byte count unless someone edits the rounded number. */
@@ -182,29 +182,42 @@ function mailbox(key, box, d, { base, call, change, signIn }) {
   ) };
 }
 
-/** Mail clients sign in with the address and a key made for IMAP only. */
+/** Mail apps sign in with the address and a password made for mail apps only. */
 function imapSection(box, d, { call, change, settings }) {
   const server = d.access.imap;
+  const smtp = server.smtp || {};
   const shown = h("div", {});
   const row = (label, value, copy) => h("div", { class: "flex flex-wrap items-center gap-x-3 gap-y-1 py-2" },
     h("dt", { class: "w-28 text-muted" }, label), h("dd", { class: "code min-w-0 flex-1" }, value), copy && copyButton(value));
-  if (!box.imap) return section("IMAP", "Let mail clients such as Thunderbird or Apple Mail read this mailbox. Reading over the API keeps working.",
-    button("Turn on IMAP", () => change("IMAP turned on", ...settings(box.active, box.quota_bytes, true)), "btn-primary"));
-  return section("IMAP", "Mail clients see one INBOX. Deleting a message there removes it for every client and the API.",
-    h("dl", { class: "max-w-xl divide-y divide-line border-y border-line" },
-      row("Server", server.host, true), row("Port", String(server.port)),
-      row("Security", server.tls ? "SSL/TLS" : "None. Loopback only"), row("Username", box.address, true),
-      row("Password", "An IMAP key from below")),
-    h("p", { class: "hint max-w-xl" }, "In your client, set deleted messages to be removed at once. FayMail has no Trash, Sent or other folders, and does not store messages a client uploads."),
+  const list = (...rows) => h("dl", { class: "max-w-xl divide-y divide-line border-y border-line" }, ...rows);
+  if (!box.imap) return section("Mail apps", "Let apps such as Outlook, Apple Mail or Thunderbird, and phones, read and send mail for this mailbox. The API keeps working.",
+    button("Turn on mail apps", () => change("Mail apps turned on", ...settings(box.active, box.quota_bytes, true)), "btn-primary"));
+  const security = (tls) => tls ? "SSL/TLS" : "None. Loopback only";
+  const outgoing = smtp.tls_port ? [row("Port", String(smtp.tls_port)), row("Security", security(server.tls)),
+    ...(smtp.starttls_port && server.tls ? [row("Or", `Port ${smtp.starttls_port} with STARTTLS`)] : [])]
+    : smtp.starttls_port ? [row("Port", String(smtp.starttls_port)), row("Security", server.tls ? "STARTTLS" : security(false))] : null;
+  const create = (canSend) => async () => {
+    const key = await call("POST", "/keys", { mailbox_id: box.mailbox_id, scope: "mail:imap", can_send: canSend });
+    shown.replaceChildren(secret({ title: "Mail app password", value: key.token,
+      text: canSend
+        ? "Enter it as the password for both incoming and outgoing mail in your app now. It is not shown again, and it works only in mail apps for this mailbox."
+        : "Enter it as the password in your app now. It is not shown again. It can read this mailbox but not send." }));
+  };
+  return section("Mail apps", "Apps see one INBOX. Deleting a message there removes it for every app and the API.",
+    h("h3", { class: "text-[13px] font-medium" }, "Incoming mail (IMAP)"),
+    list(row("Server", server.host, true), row("Port", String(server.port)), row("Security", security(server.tls))),
+    outgoing && h("h3", { class: "text-[13px] font-medium" }, "Outgoing mail (SMTP)"),
+    outgoing && list(row("Server", server.host, true), ...outgoing),
+    list(row("Username", box.address, true), row("Password", "A mail app password from below")),
+    h("p", { class: "hint max-w-xl" }, outgoing
+      ? "In your app, set deleted messages to be removed at once. Sent mail follows this account's daily limit and suppression list, as it does over the API."
+      : "In your app, set deleted messages to be removed at once. This server does not offer sending from mail apps."),
     h("div", { class: "flex flex-wrap gap-2" },
-      button("Create IMAP key", async () => {
-        const key = await call("POST", "/keys", { mailbox_id: box.mailbox_id, scope: "mail:imap" });
-        shown.replaceChildren(secret({ title: "IMAP password", value: key.token,
-          text: "Enter it as the password in your mail client now. It is not shown again, and it works only for IMAP on this mailbox." }));
-      }, "btn-primary"),
-      button("Turn off IMAP", async () => {
-        if (await confirm({ title: "Turn off IMAP?", text: "Mail clients are disconnected within a minute. IMAP keys stay, and work again if you turn IMAP back on.", action: "Turn off IMAP", danger: true }))
-          await change("IMAP turned off", ...settings(box.active, box.quota_bytes, false));
+      button("Create password", create(true), "btn-primary"),
+      button("Create read-only password", create(false)),
+      button("Turn off mail apps", async () => {
+        if (await confirm({ title: "Turn off mail apps?", text: "Apps are disconnected within a minute. Their passwords stay, and work again if you turn mail apps back on.", action: "Turn off mail apps", danger: true }))
+          await change("Mail apps turned off", ...settings(box.active, box.quota_bytes, false));
       }, "btn-danger")),
     shown);
 }

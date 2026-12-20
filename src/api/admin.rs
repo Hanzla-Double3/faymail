@@ -229,6 +229,8 @@ pub(super) struct Key {
     push_register: bool,
     expires_in_seconds: Option<i32>,
     from_name: Option<String>,
+    /// Only for mail:imap: whether mail apps may also send with it.
+    can_send: Option<bool>,
 }
 pub(super) async fn issue(
     Admin(mut g): Admin,
@@ -241,6 +243,7 @@ pub(super) async fn issue(
     if !matches!(req.scope.as_str(), "mail:read" | "mail:send" | "mail:imap")
         || req.expires_in_seconds.is_some_and(|n| n < 1)
         || (req.push_register && req.scope != "mail:read")
+        || (req.can_send.is_some() && req.scope != "mail:imap")
         || req.from_name.as_deref().is_some_and(|name| {
             req.scope != "mail:send" || name.chars().count() > 100 || !super::send::plain(name)
         })
@@ -261,6 +264,17 @@ pub(super) async fn issue(
         req.expires_in_seconds,
     )
     .await?;
+    // New mail-app passwords send unless asked not to.
+    if req.scope == "mail:imap" {
+        let can_send = req.can_send.unwrap_or(true);
+        sqlx::query("UPDATE api_keys SET can_send=$3 WHERE tenant_id=$1 AND key_id=$2::uuid")
+            .bind(g.tenant)
+            .bind(key["key_id"].as_str())
+            .bind(can_send)
+            .execute(&mut *g.tx)
+            .await?;
+        key["can_send"] = can_send.into();
+    }
     if let Some(name) = req.from_name.as_deref().map(str::trim) {
         sqlx::query("UPDATE api_keys SET from_name=$3 WHERE tenant_id=$1 AND key_id=$2::uuid")
             .bind(g.tenant)
