@@ -1,6 +1,6 @@
 # Working on FayMail
 
-FayMail is a multi-tenant Rust mail API built on stock Maddy. **Phases 1–7 are complete locally.** Live checks for sending, browser push and a public server are still open. Read [PHASES.md](PHASES.md) for verified scope, [ARCHITECTURE.md](ARCHITECTURE.md) for design decisions and [SETUP.md](SETUP.md) for commands and API examples.
+FayMail is a multi-tenant Rust mail API built on stock Maddy. **Phases 1–8 are complete locally.** Live checks for sending, browser push and a public server are still open. Read [PHASES.md](PHASES.md) for verified scope, [ARCHITECTURE.md](ARCHITECTURE.md) for design decisions and [SETUP.md](SETUP.md) for commands and API examples.
 
 ## Code map
 
@@ -19,6 +19,9 @@ FayMail is a multi-tenant Rust mail API built on stock Maddy. **Phases 1–7 are
 | Notification modes, subscriptions, history and replay | [src/api/notifications.rs](src/api/notifications.rs) |
 | Notification worker, Web Push and destination checks | [src/notify.rs](src/notify.rs), [src/push.rs](src/push.rs), [src/guard.rs](src/guard.rs) |
 | Dashboard sessions | [src/api/session.rs](src/api/session.rs) |
+| IMAP server, parser and MIME structure | [src/imap](src/imap) |
+| Hosted mode, sign-up and email sign-in | [src/api/signup.rs](src/api/signup.rs), [web/landing.html](web/landing.html) |
+| Platform operator console and plans | [src/api/platform.rs](src/api/platform.rs), [migrations/0010_saas.sql](migrations/0010_saas.sql), [web/platform.js](web/platform.js) |
 | Dashboard pages and their response headers | [web](web), [src/web.rs](src/web.rs), [DESIGN.md](DESIGN.md), [PRODUCT.md](PRODUCT.md) |
 | Retention, restore steps and integrity checks | [src/maintain.rs](src/maintain.rs) |
 | Request limit | [src/limit.rs](src/limit.rs) |
@@ -28,7 +31,9 @@ FayMail is a multi-tenant Rust mail API built on stock Maddy. **Phases 1–7 are
 
 ## Working rules
 
-- Keep all mail access API-based. Preserve separate mailbox read and send keys. Derive tenant, mailbox and From address from authenticated grants.
+- Keep the API as the primary mail access. IMAP is optional, per mailbox, and uses its own `mail:imap` key, which must never open an HTTP route or session. Preserve separate mailbox read, send and IMAP keys. Derive tenant, mailbox and From address from authenticated grants.
+- Keep platform tables out of the runtime role's grants. Reach them only through the `fay_platform_*` and sign-up functions. Plan tenants must not change their own limits.
+- IMAP deletes go through the `removing` state: return quota in the tenant transaction, delete the object after commit, then mark it `removed`. Never reuse a UID.
 - Use the restricted runtime role and transaction-local tenant context. Keep the owner URL for operator commands. Add new numbered migrations for schema changes and update grants and row-security checks in `src/db.rs`.
 - Keep the tenant-before-mailbox lock order. Publish a cursor, quota charge and event atomically. Perform object storage and provider requests outside that transaction.
 - Never resend automatically once `data_at` is committed. Maddy 0.9.8 reports a lost provider response as 450 or 554, so `outbound.rs` matches its synthetic messages and records `unknown`. Recheck those strings when upgrading Maddy.
@@ -60,6 +65,8 @@ python3 tests/inbox.py
 python3 tests/sending.py
 python3 tests/notify.py
 python3 tests/dashboard.py
+python3 tests/imap.py
+python3 tests/saas.py
 python3 tests/deploy.py
 ```
 
@@ -67,6 +74,6 @@ python3 tests/deploy.py
 
 ## Next implementation
 
-Phase 8 is planned: IMAP access and an optional SaaS mode with a product page, sign-up and operator settings for trials and free allowances. Agree on the design with the owner first. Until then mail access stays API-based. Before relying on FayMail in production, run the [live-provider checks](PHASES.md#phase-4--sending--complete-locally) with controlled accounts.
+No phase is planned after Phase 8. Agree on new work with the owner first. Before relying on FayMail in production, run the [live-provider checks](PHASES.md#phase-4--sending--complete-locally) with controlled accounts.
 
 When a phase changes, update [PHASES.md](PHASES.md), the architecture status and relevant setup examples together.

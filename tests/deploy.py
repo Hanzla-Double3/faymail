@@ -5,6 +5,7 @@ come from Caddy's local authority. Sender checks need working DNS.
 """
 import base64
 import http.client
+import imaplib
 import json
 import os
 from pathlib import Path
@@ -185,6 +186,10 @@ def checks(database):
         if not database:
             deploy("init", HOST)
             deploy("init", HOST, ok=False)
+        else:
+            # IMAP on its real, privileged port proves the capability setup.
+            with open(".env", "a") as env:
+                env.write("FAY_ACCESS=api,imap\n")
         site.up()
         admin = json.loads(deploy("tenant-create", "One", "5000000").splitlines()[-1])
         key = admin["token"]
@@ -238,6 +243,36 @@ def checks(database):
         deploy("compose", "up", "-d", "--wait", "api")
         deploy("compose", "up", "-d", "send-worker")
         print("PASS least privilege, loopback-only services and clean shutdown")
+
+        if database:
+            site.call(key, "PUT", "admin/mailboxes/" + box, {"active": True, "imap": True})
+            password = site.call(key, "POST", "admin/keys", {"mailbox_id": box, "scope": "mail:imap"})["token"]
+            assert site.call(key, "GET", "admin")["access"]["imap"] == {"host": HOST, "port": 993, "tls": True}
+
+            class Imap(imaplib.IMAP4_SSL):
+                """Connects on loopback and checks the certificate for the public name."""
+                def _create_socket(self, timeout):
+                    sock = socket.create_connection(("127.0.0.1", 993), timeout)
+                    return site.tls().wrap_socket(sock, server_hostname=HOST)
+
+            def imap_ready():
+                try:
+                    Imap(HOST, 993, timeout=10).logout()
+                    return True
+                except (OSError, ssl.SSLError, imaplib.IMAP4.error):
+                    return False
+            wait_for(imap_ready, 90)
+            client = Imap(HOST, 993, timeout=10)
+            client.login(ALICE, password)
+            assert client.select("INBOX")[1] == [b"1"]
+            client.logout()
+            found = json.loads(sp.check_output(["docker", "inspect", container("imap")]))[0]
+            assert [c.removeprefix("CAP_") for c in found["HostConfig"]["CapAdd"]] == ["NET_BIND_SERVICE"] and found["HostConfig"]["ReadonlyRootfs"]
+            assert found["Config"]["User"] != "0:0" and "MIGRATION_DATABASE_URL" not in json.dumps(found["Config"]["Env"])
+            print("PASS IMAP over TLS on port 993 with Caddy's certificate, as an unprivileged user")
+        else:
+            assert deploy("compose", "ps", "-q", "imap").strip() == ""
+            print("PASS no IMAP service unless FAY_ACCESS offers it")
 
         restore_drill(site, key, reader, sender, name)
         # No worker may pick up the synthetic queued send.

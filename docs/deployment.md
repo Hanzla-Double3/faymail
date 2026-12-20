@@ -7,7 +7,7 @@ This guide runs the API, dashboard, workers, inbound mail and HTTPS on one serve
 ## Before you start
 
 - A Linux server with Docker, Compose v2.24 or later, Python 3 and a public IPv4 address. Running needs at least 1 GB of memory. Building the image needs about 2 GB of memory and 5 GB of disk.
-- Inbound ports 25, 80 and 443. Some hosting companies block port 25 until you ask.
+- Inbound ports 25, 80 and 443, and 993 to offer IMAP. Some hosting companies block port 25 until you ask.
 - A hostname for the server, such as `mail.example.org`, with an A record. FayMail uses it for the dashboard, API and inbound mail. Add an AAAA record only if all three ports work over IPv6.
 - Run `deploy` as an ordinary user who can use Docker. The containers run under that user's ID.
 
@@ -24,6 +24,22 @@ cd faymail
 `init` writes `.env` with new random secrets and a local PostgreSQL 17. **Copy `FAY_MASTER_KEY` to a password manager now.** Without it, a backup's provider credentials and webhook secrets cannot be read.
 
 `tenant-create` prints an admin key once. The number is the tenant's storage limit in bytes. Open `https://mail.example.org`, sign in with the key and follow the pages to claim a domain, create a mailbox and issue keys.
+
+### Offer IMAP
+
+Add `FAY_ACCESS=api,imap` to `.env`, open port 993 and run `./deploy up`. The IMAP service uses Caddy's certificate for `FAY_HOSTNAME`. Admins then turn IMAP on for each mailbox and issue an IMAP key from its page. Set `FAY_IMAP_HOST` if clients should use another name that the certificate covers.
+
+### Run it as a hosted service
+
+Add these to `.env` and run `./deploy up`:
+
+```sh
+FAY_MODE=saas
+FAY_PUBLIC_URL=https://mail.example.org
+FAY_PRODUCT_NAME=Example Mail
+```
+
+Create a tenant for yourself, a mailbox such as `hello@example.org` and a send key for it, then add `FAY_SYSTEM_SEND_KEY=` with that key and run `./deploy up` again. Sign-up and sign-in emails come from that mailbox. Run `./deploy platform-key`, sign in with the key at `https://mail.example.org/app` and open sign-up on the Platform settings page. Sign-up stays closed until you do.
 
 ### Use your own PostgreSQL
 
@@ -59,11 +75,12 @@ Run it again whenever a tenant changes its provider settings. Register the deliv
 | Follow logs | `./deploy compose logs -f api maddy` |
 | Check stored mail and secrets | `./deploy verify` |
 | Issue another admin key | `./deploy admin-key TENANT_UUID` |
+| Issue or revoke the operator's platform key | `./deploy platform-key`, `./deploy platform-key revoke KEY_ID` |
 | Stop everything | `./deploy compose down` |
 
 Migrations only go forward. To return to an older version, restore the backup made before the upgrade. Stopping can take a few minutes while the send worker waits for a provider's answer. `compose down -v` deletes the local database.
 
-The `maintain` service updates the recipient list every minute and cleans up once a day. It deletes finished sends, their idempotency keys and finished notification jobs after 90 days. Change this with `FAY_RETENTION_DAYS`, or keep everything with 0. Sends with an unknown outcome and received mail are never deleted.
+The `maintain` service updates the recipient list every minute and cleans up once a day. It also ends expired trials. It deletes finished sends, their idempotency keys and finished notification jobs after 90 days. Change this with `FAY_RETENTION_DAYS`, or keep everything with 0. Sends with an unknown outcome are never deleted. Received mail is deleted only when an IMAP client expunges it.
 
 Watch these things with your own monitoring:
 
@@ -100,8 +117,8 @@ Keys or suppressions changed after the backup return to their old state. **Revok
 
 ## What protects the server
 
-- Only Caddy (80 and 443) and Maddy (25) accept outside connections. The API and local database listen on loopback.
-- Containers run as your user with a read-only file system and no extra privileges. Only `maintain` and commands you start hold the database owner login.
+- Only Caddy (80 and 443), Maddy (25) and, if offered, IMAP (993) accept outside connections. The API and local database listen on loopback.
+- Containers run as your user with a read-only file system and no extra privileges. Caddy and the IMAP service keep one capability, to bind their ports. Only `maintain` and commands you start hold the database owner login.
 - Each client address gets 600 HTTP requests per minute, set by `FAY_RATE_LIMIT`. An IPv6 /64 counts as one client. Add no other proxy or CDN in front of Caddy, since all its visitors would share one limit.
 - Maddy limits connections and messages, accepts only active mailboxes and never relays. It refuses senders whose domain cannot receive mail, and mail that a domain's DMARC policy says to reject.
 - Suspicious mail that is not refused is delivered normally. FayMail has no spam filter, virus scanner or junk folder. The `Authentication-Results` header in the raw message holds the SPF, DKIM and DMARC results.

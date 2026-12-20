@@ -301,10 +301,59 @@ pub(super) async fn submit(State(app): State<App>, request: Request) -> Accepted
     }
     .map_err(|_| INVALID)?;
     let digest = Sha256::digest(&canonical).to_vec();
-    let attached: usize = files.iter().map(Vec::len).sum();
-
     // The key may have been revoked during the upload.
-    let mut g = Grant::from_request_parts(&mut parts, &app).await?;
+    let g = Grant::from_request_parts(&mut parts, &app).await?;
+    let validated = Validated {
+        recipients,
+        cc,
+        content,
+        files,
+    };
+    enqueue(g, key, digest, validated).await
+}
+
+/// Queues mail from FayMail itself, such as sign-up links, through the send
+/// key in `FAY_SYSTEM_SEND_KEY`. The usual limits and suppressions apply.
+pub(super) async fn system(
+    app: &App,
+    to: &str,
+    subject: &str,
+    text: &str,
+    key: String,
+) -> Result<(), Error> {
+    const UNAVAILABLE: Error = Error(StatusCode::SERVICE_UNAVAILABLE, "system_mail_unavailable");
+    let unavailable = UNAVAILABLE;
+    let token = app.site.system_key.as_deref().ok_or(unavailable)?;
+    let body = serde_json::to_vec(&json!({"to":[to],"subject":subject,"text":text}))
+        .map_err(|_| INVALID)?;
+    let message: Message = serde_json::from_slice(&body).map_err(|_| INVALID)?;
+    let validated = message.validate()?;
+    let canonical =
+        serde_json::to_vec(&(&validated.recipients, &validated.content)).map_err(|_| INVALID)?;
+    let digest = Sha256::digest(&canonical).to_vec();
+    let g = Grant::open(&app.pool, "fm_", token, None)
+        .await
+        .map_err(|_| UNAVAILABLE)?;
+    match enqueue(g, key, digest, validated).await {
+        Ok(_) => Ok(()),
+        Err(Error(StatusCode::UNPROCESSABLE_ENTITY, e)) => {
+            Err(Error(StatusCode::UNPROCESSABLE_ENTITY, e))
+        }
+        Err(Error(code, e)) => {
+            eprintln!("System mail not queued: {code} {e}");
+            Err(UNAVAILABLE)
+        }
+    }
+}
+
+async fn enqueue(mut g: Grant, key: String, digest: Vec<u8>, validated: Validated) -> Accepted {
+    let Validated {
+        recipients,
+        cc,
+        content,
+        files,
+    } = validated;
+    let attached: usize = files.iter().map(Vec::len).sum();
     let mailbox = g.outbox()?;
     let spent: i32 = sqlx::query_scalar(
         "SELECT CASE WHEN sent_on=(clock_timestamp() AT TIME ZONE 'UTC')::date THEN sent_recipients ELSE 0 END

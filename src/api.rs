@@ -2,8 +2,10 @@ mod admin;
 mod callbacks;
 mod mail;
 mod notifications;
+mod platform;
 mod send;
 mod session;
+mod signup;
 use crate::db::{self, Tx};
 use axum::{
     Json, Router,
@@ -27,6 +29,64 @@ struct App {
     sns: Arc<callbacks::Sns>,
     guard: Arc<crate::guard::Guard>,
     vapid: Arc<Option<crate::push::Vapid>>,
+    site: Arc<Site>,
+}
+
+/// How this installation presents itself.
+struct Site {
+    saas: bool,
+    name: String,
+    /// Base for links in email, without a trailing slash.
+    public_url: Option<String>,
+    /// A mailbox send key for sign-up and sign-in mail.
+    system_key: Option<String>,
+    /// IMAP host, port and TLS, when IMAP is offered.
+    imap: Option<(String, u16, bool)>,
+}
+
+impl Site {
+    fn configured() -> anyhow::Result<Self> {
+        let saas = match env::var("FAY_MODE").as_deref() {
+            Err(_) | Ok("" | "self-hosted") => false,
+            Ok("saas") => true,
+            Ok(other) => anyhow::bail!("FAY_MODE must be self-hosted or saas, not {other}"),
+        };
+        let public_url = env::var("FAY_PUBLIC_URL")
+            .ok()
+            .filter(|v| !v.is_empty())
+            .map(|v| v.trim_end_matches('/').to_string());
+        if let Some(url) = &public_url {
+            anyhow::ensure!(
+                url.starts_with("https://")
+                    || url.starts_with("http://localhost")
+                    || url.starts_with("http://127.0.0.1"),
+                "FAY_PUBLIC_URL must use https"
+            );
+        }
+        let system_key = env::var("FAY_SYSTEM_SEND_KEY")
+            .ok()
+            .filter(|v| !v.is_empty());
+        if saas {
+            anyhow::ensure!(public_url.is_some(), "FAY_MODE=saas needs FAY_PUBLIC_URL");
+            if system_key.is_none() {
+                eprintln!(
+                    "FAY_SYSTEM_SEND_KEY is not set, so sign-up and sign-in links cannot be sent"
+                );
+            }
+        }
+        Ok(Self {
+            saas,
+            name: env::var("FAY_PRODUCT_NAME").unwrap_or_else(|_| "FayMail".into()),
+            public_url,
+            system_key,
+            imap: crate::imap::public()?,
+        })
+    }
+
+    fn access(&self) -> Value {
+        json!({"mode":if self.saas {"saas"} else {"self-hosted"},
+            "imap":self.imap.as_ref().map(|(host, port, tls)| json!({"host":host,"port":port,"tls":tls}))})
+    }
 }
 
 struct Error(StatusCode, &'static str);
@@ -43,6 +103,8 @@ impl From<sqlx::Error> for Error {
                 Error(StatusCode::CONFLICT, "already_exists")
             }
             sqlx::Error::Database(e) if e.is_check_violation() => INVALID,
+            // Data exceptions, such as a time that does not parse.
+            sqlx::Error::Database(e) if e.code().is_some_and(|c| c.starts_with("22")) => INVALID,
             other => {
                 eprintln!(
                     "database error: {:?}",
@@ -58,6 +120,7 @@ const MISSING: Error = Error(StatusCode::NOT_FOUND, "not_found");
 const DENIED: Error = Error(StatusCode::FORBIDDEN, "insufficient_scope");
 const SEALING: Error = Error(StatusCode::INTERNAL_SERVER_ERROR, "encryption_failed");
 const UNAUTHORIZED: Error = Error(StatusCode::UNAUTHORIZED, "invalid_key");
+const SUSPENDED: Error = Error(StatusCode::FORBIDDEN, "account_suspended");
 type Reply = Result<Json<Value>, Error>;
 
 struct Grant {
@@ -107,14 +170,19 @@ impl Grant {
             return Err(UNAUTHORIZED);
         }
         let mut tx = db::begin(pool, tenant).await?;
-        let (key,mailbox,scope,push)=sqlx::query_as::<_,(Uuid,Option<Uuid>,String,bool)>(
+        let (key,mailbox,scope,push,suspended)=sqlx::query_as::<_,(Uuid,Option<Uuid>,String,bool,bool)>(
             "UPDATE api_keys k SET last_used_at=now() WHERE tenant_id=$1
             AND CASE WHEN $3::uuid IS NULL THEN digest=$2 ELSE key_id=$3 AND EXISTS(SELECT 1 FROM sessions s
                 WHERE s.tenant_id=k.tenant_id AND s.key_id=k.key_id AND s.digest=$2 AND s.expires_at>now()) END
             AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at>now())
             AND (mailbox_id IS NULL OR EXISTS(SELECT 1 FROM mailboxes m WHERE m.tenant_id=k.tenant_id AND m.mailbox_id=k.mailbox_id AND active))
-            RETURNING key_id,mailbox_id,scope,push_register")
+            RETURNING key_id,mailbox_id,scope,push_register,
+                (SELECT suspended_at IS NOT NULL FROM tenants t WHERE t.tenant_id=k.tenant_id)")
             .bind(tenant).bind(Sha256::digest(token.as_bytes()).to_vec()).bind(session).fetch_optional(&mut *tx).await?.ok_or(UNAUTHORIZED)?;
+        // A suspended account keeps receiving mail but can do nothing else.
+        if suspended {
+            return Err(SUSPENDED);
+        }
         Ok(Self {
             tx,
             tenant,
@@ -201,7 +269,9 @@ pub async fn run() -> anyhow::Result<()> {
         master: Arc::new(master),
         guard: Arc::new(crate::guard::Guard::configured()?),
         sns: Arc::new(callbacks::Sns::new()?),
+        site: Arc::new(Site::configured()?),
     };
+    let saas = state.site.saas;
     let router = Router::new()
         .route("/healthz", get(healthz))
         .route("/v1/me", get(me))
@@ -253,6 +323,21 @@ pub async fn run() -> anyhow::Result<()> {
         // Reads its own larger body after checking the key.
         .route("/v1/send", post(send::submit).get(send::list))
         .route("/v1/send/{id}", get(send::status))
+        .route("/v1/info", get(signup::info))
+        .route("/v1/signup", post(signup::sign_up))
+        .route("/v1/signup/complete", post(signup::join))
+        .route("/v1/signin/email", post(signup::sign_in))
+        .route("/v1/signin/email/complete", post(signup::enter))
+        .route(
+            "/v1/platform/session",
+            post(platform::open).delete(platform::close),
+        )
+        .route(
+            "/v1/platform/settings",
+            get(platform::settings).put(platform::configure),
+        )
+        .route("/v1/platform/tenants", get(platform::tenants))
+        .route("/v1/platform/tenants/{id}", put(platform::update))
         .route(
             "/v1/callbacks/resend/{tenant}",
             post(callbacks::resend).layer(DefaultBodyLimit::max(524288)),
@@ -272,7 +357,7 @@ pub async fn run() -> anyhow::Result<()> {
             },
         ))
         .with_state(state)
-        .merge(crate::web::router())
+        .merge(crate::web::router(saas))
         .layer(axum::middleware::from_fn_with_state(
             crate::limit::Limit::configured()?,
             crate::limit::enforce,

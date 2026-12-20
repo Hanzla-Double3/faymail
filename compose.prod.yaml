@@ -2,7 +2,8 @@
 # database when .env was generated for one.
 #
 # FayMail services use the host network so that the API and database stay on
-# loopback. Only Caddy (80, 443) and Maddy (25) accept outside connections.
+# loopback. Only Caddy (80, 443), Maddy (25) and, when FAY_ACCESS includes
+# imap, the IMAP service (993) accept outside connections.
 x-faymail: &faymail
   image: ${FAY_IMAGE:-faymail:local}
   user: "${FAY_UID:?use ./deploy}:${FAY_GID:?use ./deploy}"
@@ -30,6 +31,14 @@ services:
       FAY_RATE_LIMIT:
       FAY_VAPID_SUBJECT:
       FAY_NOTIFY_PRIVATE_HOSTS:
+      FAY_ACCESS:
+      FAY_IMAP_HOST: ${FAY_IMAP_HOST:-${FAY_HOSTNAME:-}}
+      FAY_IMAP_PUBLIC_PORT: ${FAY_IMAP_PORT:-993}
+      FAY_IMAP_PUBLIC_TLS: "true"
+      FAY_MODE:
+      FAY_PUBLIC_URL:
+      FAY_PRODUCT_NAME:
+      FAY_SYSTEM_SEND_KEY:
       FAY_STORAGE: &storage ${FAY_STORAGE:-local}
       S3_BUCKET:
       S3_REGION:
@@ -81,6 +90,36 @@ services:
       FAY_VAPID_SUBJECT:
       FAY_NOTIFY_PRIVATE_HOSTS:
       FAY_NOTIFY_RETRY_SECONDS:
+
+  # IMAP for mail clients. Started by ./deploy only when FAY_ACCESS includes
+  # imap. The faymail-imap copy of the binary carries the capability to bind
+  # port 993, which no-new-privileges would block. It keeps no other privilege.
+  imap:
+    <<: *faymail
+    profiles: [imap]
+    entrypoint: [faymail-imap]
+    command: [imap]
+    security_opt: []
+    cap_add: [NET_BIND_SERVICE]
+    stop_grace_period: 10s
+    environment:
+      DATABASE_URL:
+      FAY_ACCESS:
+      FAY_IMAP_ADDR: 0.0.0.0:${FAY_IMAP_PORT:-993}
+      FAY_IMAP_MAX_CONNECTIONS:
+      FAY_IMAP_TLS_CERT: /certs/caddy/certificates/${FAY_CERT_ISSUER:-acme-v02.api.letsencrypt.org-directory}/${FAY_HOSTNAME}/${FAY_HOSTNAME}.crt
+      FAY_IMAP_TLS_KEY: /certs/caddy/certificates/${FAY_CERT_ISSUER:-acme-v02.api.letsencrypt.org-directory}/${FAY_HOSTNAME}/${FAY_HOSTNAME}.key
+      FAY_STORAGE: *storage
+      S3_BUCKET:
+      S3_REGION:
+      S3_ACCESS_KEY:
+      S3_SECRET_KEY:
+      S3_SESSION_TOKEN:
+      S3_ENDPOINT:
+      S3_PATH_STYLE:
+    volumes:
+      - ./.local:/app/.local
+      - ./.local/caddy:/certs:ro
 
   # The only long-running service with the database owner login. It accepts no
   # connections and reads no mail content.

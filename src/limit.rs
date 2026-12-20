@@ -30,6 +30,11 @@ struct Window {
 }
 
 /// One IPv6 customer normally controls a whole /64.
+/// The client address Caddy reports, as the rate limit groups it.
+pub fn client_ip(headers: &axum::http::HeaderMap) -> Option<IpAddr> {
+    client(headers.get("x-forwarded-for")?.to_str().ok()?)
+}
+
 fn client(forwarded: &str) -> Option<IpAddr> {
     let last = forwarded.rsplit(',').next()?.trim();
     Some(match last.parse::<IpAddr>().ok()?.to_canonical() {

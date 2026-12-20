@@ -30,6 +30,10 @@ System fonts at 14px, with 13px for hints and table headings. Page titles are 20
 - **Toasts** — One at a time, for results that need no action.
 - **Dialogs** — Only to confirm something that is hard to undo, and for the phone menu.
 
+## Product page
+
+Hosted mode shows a product page at `/`. It uses the dashboard's tokens and type at a larger scale: a hero with the sign-up form beside a real `curl` example, three steps about separate keys, a features grid and plan cards filled from `/v1/info`. No stock imagery and no invented numbers. The IMAP feature appears only when the server offers it.
+
 ## Writing
 
 Name things the way users do. Say what happened and what to do next. Show uncertainty plainly: an unknown send says that it may have arrived. Never show a raw error code when a sentence exists in `ui.js`.

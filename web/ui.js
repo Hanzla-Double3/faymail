@@ -54,7 +54,15 @@ export function icon(name) {
 }
 
 const ERRORS = {
+  account_suspended: "This account is suspended. Mail still arrives, but nothing else works until the service lifts the suspension.",
   already_exists: "That already exists.",
+  imap_not_enabled: "IMAP is not offered on this server. An operator can turn it on with FAY_ACCESS=api,imap.",
+  link_expired: "This link has expired or was already used. Ask for a new one.",
+  managed_by_platform: "Your plan sets this limit. Ask the service for a change.",
+  plan_limit_reached: "Your plan does not allow more of these. Ask the service for a higher limit.",
+  signups_closed: "Sign-ups are closed right now.",
+  system_mail_unavailable: "This server cannot send email right now. Try again later.",
+  too_many_links: "Too many links were requested. Try again in an hour.",
   attachment_backlog_full: "Too many attachments are still waiting to be sent. Wait for earlier messages, or ask an admin to settle those marked unknown.",
   content_too_large: "The message is too large. The limits are 1 MB of text and 10 MB of attachments.",
   daily_recipient_limit: "This tenant has reached its daily recipient limit. It resets at midnight UTC.",

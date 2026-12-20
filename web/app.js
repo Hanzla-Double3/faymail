@@ -1,7 +1,8 @@
 // Sign-in, navigation and the page frame.
 import { adminViews } from "./admin.js";
 import { mailViews, onPush } from "./mail.js";
-import { ApiError, bones, button, confirm, field, form, h, icon, page, request, session, toast } from "./ui.js";
+import { platformViews } from "./platform.js";
+import { ApiError, bones, button, confirm, field, form, h, icon, page, request, secret, session, toast } from "./ui.js";
 
 const root = document.getElementById("app");
 const SECTIONS = [
@@ -22,9 +23,14 @@ function mailboxes() {
   }
   return [...found.values()].sort((a, b) => a.address.localeCompare(b.address));
 }
+const PLATFORM = [["tenants", "Tenants", "list"], ["settings", "Settings", "key"]];
+/** Public facts about this server: hosted or self-hosted, and IMAP. */
+let info = { mode: "self-hosted", name: "FayMail" };
+const platforms = () => session.keys.filter((k) => k.scope === "platform");
 const tenants = () => [...new Map(session.keys.filter((k) => k.scope === "admin").map((k) => [k.tenant_id, k])).values()];
 
 function landing(key) {
+  if (key?.scope === "platform") return `#/platform/${key.key_id}/tenants`;
   if (key?.scope === "admin") return `#/admin/${key.tenant_id}/overview`;
   if (key) return `#/mail/${key.mailbox_id}/${key.scope === "mail:send" ? "sent" : "inbox"}`;
   return "#/signin";
@@ -35,7 +41,9 @@ async function reload() {
 }
 
 export async function signIn(token) {
-  const key = await request(null, "POST", "session", { headers: { Authorization: "Bearer " + token.trim() } });
+  // Platform keys open the console and have their own session route.
+  const path = token.trim().startsWith("fp_") ? "platform/session" : "session";
+  const key = await request(null, "POST", path, { headers: { Authorization: "Bearer " + token.trim() } });
   await reload();
   return key;
 }
@@ -61,24 +69,82 @@ function go(hash) {
   else location.hash = hash;
 }
 
+/** Hosted mode: a link by email instead of a key. */
+function emailForm() {
+  const done = h("div", { class: "notice", role: "status", hidden: true });
+  const node = form({ wide: true, action: "Email me a link",
+    fields: [field({ label: "Account email", name: "email", type: "email", required: true, autocomplete: "email",
+      hint: "For accounts created by signing up. The link signs you in as the account admin for 12 hours." })],
+    save: async ({ email }) => {
+      await request(null, "POST", "signin/email", { body: { email: email.trim() } });
+      node.hidden = true;
+      done.hidden = false;
+      done.textContent = `If ${email.trim()} has an account, a sign-in link is on its way. It works once, within an hour.`;
+    } });
+  return h("div", { class: "space-y-4" }, node, done);
+}
+
 function signInView() {
   const first = !session.keys.length;
   const body = form({
     wide: true,
     action: first ? "Sign in" : "Add key",
     fields: [field({ label: "API key", name: "token", type: "password", required: true, autocomplete: "off", spellcheck: "false",
-      placeholder: "fm_…", hint: "An admin key opens tenant settings. Mailbox keys open the inbox or sending." })],
+      placeholder: "fm_…", hint: "An admin key opens tenant settings. Mailbox keys open the inbox or sending. A platform key opens the console." })],
     save: async ({ token }) => {
       const key = await signIn(token);
       go(landing(key));
     },
   });
   if (!first) return page("Add another key", h("div", { class: "max-w-md" }, body));
+  const hosted = info.mode === "saas";
+  const or = (text) => h("div", { class: "my-6 flex items-center gap-3 text-[13px] text-muted" },
+    h("span", { class: "h-px flex-1 bg-line" }), text, h("span", { class: "h-px flex-1 bg-line" }));
   return h("main", { class: "grid min-h-dvh place-items-center px-5 py-10" }, h("div", { class: "w-full max-w-sm" },
     h("div", { class: "mb-6 flex items-center gap-2.5" }, h("img", { src: "/icon.svg", alt: "", class: "size-7" }),
-      h("h1", { tabindex: "-1" }, "Sign in to FayMail")),
+      h("h1", { tabindex: "-1" }, `Sign in to ${info.name}`)),
+    hosted && emailForm(), hosted && or("or use a key"),
     body,
+    hosted && info.signups_open && h("p", { class: "mt-6" }, "No account yet? ", h("a", { href: "/" }, "Sign up")),
     h("p", { class: "hint mt-6" }, "The key is exchanged for a 12-hour session and is not stored in this browser. Ask your admin for a key if you do not have one.")));
+}
+
+/** The link from a sign-up email: name the account, then show its admin key once. */
+function joinView(token) {
+  const out = h("div", { class: "w-full max-w-sm" },
+    h("div", { class: "mb-6 flex items-center gap-2.5" }, h("img", { src: "/icon.svg", alt: "", class: "size-7" }),
+      h("h1", { tabindex: "-1" }, "Name your account")),
+    h("p", { class: "mb-6 text-muted" }, "Your email is confirmed. Choose a name for the account. You can use your company or project name."));
+  const body = form({ wide: true, action: "Create account",
+    fields: [field({ label: "Account name", name: "name", required: true, maxlength: "120", autocomplete: "organization" })],
+    save: async ({ name }) => {
+      const key = await request(null, "POST", "signup/complete", { body: { token, name: name.trim() } });
+      history.replaceState(null, "", "#/welcome");
+      await reload();
+      out.replaceChildren(
+        h("div", { class: "mb-6 flex items-center gap-2.5" }, h("img", { src: "/icon.svg", alt: "", class: "size-7" }),
+          h("h1", { tabindex: "-1" }, "Your account is ready")),
+        secret({ title: "Admin key", value: key.token,
+          text: "This key manages domains, mailboxes and other keys. Save it in a password manager now. It is not shown again. You can also sign in later with an email link." }),
+        h("div", { class: "mt-6" }, h("button", { class: "btn btn-primary", onclick: () => go(landing(key)) }, "Continue to setup")));
+      out.querySelector("h1").focus();
+    } });
+  out.append(body);
+  return h("main", { class: "grid min-h-dvh place-items-center px-5 py-10" }, out);
+}
+
+/** The link from a sign-in email. Used at once, then removed from the address bar. */
+async function enter(token) {
+  history.replaceState(null, "", "#/");
+  try {
+    const key = await request(null, "POST", "signin/email/complete", { body: { token } });
+    await reload();
+    go(landing(key));
+  } catch (e) {
+    root.replaceChildren(h("main", { class: "grid min-h-dvh place-items-center px-5 py-10" }, h("div", { class: "w-full max-w-sm space-y-4" },
+      h("h1", { tabindex: "-1" }, "This link did not work"), h("p", { class: "text-muted" }, e.message),
+      h("a", { class: "btn", href: "#/signin" }, "Ask for a new link"))));
+  }
 }
 
 function sidebar(path) {
@@ -93,9 +159,11 @@ function sidebar(path) {
   ].filter(Boolean)));
   const admin = tenants().map((key) =>
     group(key.tenant, SECTIONS.map(([id, label, name]) => link(`#/admin/${key.tenant_id}/${id}`, label, name))));
+  const consoles = platforms().slice(0, 1).map((key) =>
+    group("Platform", PLATFORM.map(([id, label, name]) => link(`#/platform/${key.key_id}/${id}`, label, name))));
   return h("div", { class: "flex h-full flex-col overflow-y-auto px-3 py-4" },
-    h("div", { class: "flex items-center gap-2 px-2.5 font-semibold" }, h("img", { src: "/icon.svg", alt: "", class: "size-5" }), "FayMail"),
-    h("nav", { "aria-label": "Main", class: "flex-1" }, boxes, admin),
+    h("div", { class: "flex items-center gap-2 px-2.5 font-semibold" }, h("img", { src: "/icon.svg", alt: "", class: "size-5" }), info.name),
+    h("nav", { "aria-label": "Main", class: "flex-1" }, consoles, boxes, admin),
     h("div", { class: "mt-5 space-y-0.5 border-t border-line pt-3" },
       link("#/signin", "Add another key", "plus"),
       h("button", { class: "nav w-full", onclick: async () => {
@@ -117,7 +185,7 @@ function frame(path, content) {
   root.replaceChildren(h("div", { class: "flex h-dvh flex-col md:flex-row" },
     h("aside", { class: "hidden w-60 shrink-0 border-r border-line bg-side md:block" }, sidebar(path)),
     h("header", { class: "flex h-12 shrink-0 items-center gap-1 border-b border-line bg-side px-2 md:hidden" }, menu,
-      h("span", { class: "font-semibold" }, "FayMail")),
+      h("span", { class: "font-semibold" }, info.name)),
     h("main", { class: "min-h-0 min-w-0 flex-1 overflow-y-auto" }, content)));
 }
 
@@ -125,10 +193,20 @@ async function render() {
   const mine = ++turn;
   const path = location.hash || landing(session.keys[0]);
   const [, area, owner, name, ...rest] = path.split("/").map(decodeURIComponent);
+  if (area === "join" && owner) {
+    current?.stop?.();
+    current = null;
+    const node = joinView(owner);
+    root.replaceChildren(node);
+    document.title = `Create your account · ${info.name}`;
+    return node.querySelector("input").focus();
+  }
+  if (area === "enter" && owner) return enter(owner);
   const box = area === "mail" && mailboxes().find((b) => b.id === owner);
   const key = area === "admin" && tenants().find((k) => k.tenant_id === owner);
+  const platform = area === "platform" && platforms().find((k) => k.key_id === owner);
   const opens = box && (name === "inbox" ? box.read : box.send);
-  const view = opens ? mailViews[name] : key ? adminViews[name] : null;
+  const view = opens ? mailViews[name] : key ? adminViews[name] : platform ? platformViews[name] : null;
 
   // Moving within a view keeps its scroll position and loaded data.
   const id = `${area}/${owner}/${name}`;
@@ -140,13 +218,13 @@ async function render() {
     if (area !== "signin" && session.keys.length) return go(landing(session.keys[0]));
     const node = signInView();
     if (session.keys.length) frame(path, node); else root.replaceChildren(node);
-    document.title = "Sign in · FayMail";
+    document.title = `Sign in · ${info.name}`;
     return node.querySelector("input").focus();
   }
   frame(path, bones());
   let result;
   try {
-    result = await view(opens ? box : key, rest, { reload: render, signIn: async (token) => go(landing(await signIn(token))) });
+    result = await view(opens ? box : key || platform, rest, { reload: render, info, signIn: async (token) => go(landing(await signIn(token))) });
   } catch (e) {
     if (!(e instanceof ApiError)) console.error(e);
     result = { node: page("This page could not load", h("p", { class: "mb-4 text-muted" }, e.message), button("Try again", render)) };
@@ -155,7 +233,7 @@ async function render() {
   current = { id, ...result };
   root.querySelector("main").replaceChildren(result.node);
   const title = result.node.querySelector("h1");
-  document.title = `${title?.textContent ?? "FayMail"} · ${box?.address ?? key.tenant}`;
+  document.title = `${title?.textContent ?? info.name} · ${box?.address ?? (key || platform).tenant}`;
   title?.focus({ preventScroll: true });
 }
 
@@ -163,6 +241,7 @@ addEventListener("hashchange", render);
 navigator.serviceWorker?.addEventListener("message", ({ data }) => data.open ? go(data.open) : onPush(data));
 
 try {
+  info = await fetch("/v1/info").then((r) => r.json()).catch(() => info);
   await reload();
   render();
 } catch (e) {

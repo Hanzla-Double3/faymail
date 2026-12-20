@@ -293,6 +293,28 @@ npm ci
 npm run build
 ```
 
+### IMAP
+
+Set `FAY_ACCESS=api,imap` for the API and run `faymail imap` with the same database and storage settings. Without a certificate it listens on `127.0.0.1:1143`. Set `FAY_IMAP_ADDR`, `FAY_IMAP_TLS_CERT` and `FAY_IMAP_TLS_KEY` to listen elsewhere, which requires TLS.
+
+```sh
+curl -sS -X PUT "$API/v1/admin/mailboxes/$MAILBOX_ID" -H "Authorization: Bearer $ADMIN_KEY" \
+  -H 'Content-Type: application/json' -d '{"active":true,"imap":true}'
+curl -sS "$API/v1/admin/keys" -H "Authorization: Bearer $ADMIN_KEY" \
+  -H 'Content-Type: application/json' -d "{\"mailbox_id\":\"$MAILBOX_ID\",\"scope\":\"mail:imap\"}"
+```
+
+Log in with the mailbox address as the username and the returned token as the password. The mailbox page in the dashboard shows the server details.
+
+### Hosted mode
+
+```sh
+FAY_MODE=saas FAY_PUBLIC_URL=http://localhost:8080 FAY_SYSTEM_SEND_KEY=fs_... faymail api
+faymail platform-key
+```
+
+`FAY_PUBLIC_URL` is the address put into emailed links. `FAY_SYSTEM_SEND_KEY` is an ordinary send key for the mailbox that sends sign-up and sign-in mail. `platform-key` prints the operator's key once. Sign in with it at `/app` to open sign-up and set trial and free allowances. Revoke it with `faymail platform-key revoke KEY_ID`. `FAY_PRODUCT_NAME` renames the product page.
+
 ## 9. Repeatable checks
 
 ```sh
@@ -305,6 +327,8 @@ python3 tests/inbox.py
 python3 tests/sending.py
 python3 tests/notify.py
 python3 tests/dashboard.py
+python3 tests/imap.py
+python3 tests/saas.py
 python3 tests/deploy.py
 ```
 

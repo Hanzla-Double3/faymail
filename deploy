@@ -24,6 +24,8 @@ die() { say "$*"; exit 1; }
 has() { grep -q "^$1" .env; }
 
 dc() {
+    # IMAP runs only when .env offers it.
+    if grep -q '^FAY_ACCESS=.*imap' .env 2>/dev/null; then export COMPOSE_PROFILES=imap; fi
     set -- -f compose.prod.yaml "$@"
     if has FAY_OWNER_PASSWORD=.; then set -- -f compose.db.yaml "$@"; fi
     docker compose -p "${FAY_PROJECT:-faymail}" "$@"

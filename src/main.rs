@@ -1,6 +1,7 @@
 mod api;
 mod db;
 mod guard;
+mod imap;
 mod inbox;
 mod limit;
 mod maintain;
@@ -171,8 +172,11 @@ fn main() -> Result<()> {
                     [cmd] if cmd=="after-restore" => maintain::after_restore().await,
                     [cmd] if cmd=="health" => api::health_check().await,
                     [cmd] if cmd=="api" => api::run().await,
+                    [cmd] if cmd=="imap" => imap::run().await,
+                    [cmd] if cmd=="platform-key" => db::platform_key(None).await,
+                    [cmd,action,id] if cmd=="platform-key" && action=="revoke" => db::platform_key(Some(id.parse()?)).await,
                     [cmd] if cmd=="storage-check" => storage::check().await,
-                    _ => bail!("usage: faymail routes [file.toml] | serve | migrate | tenant-create NAME BYTES | admin-key TENANT_ID | routes-db | receive | relays | send-worker | notify-worker | cleanup | maintain | verify | after-restore | api | health | storage-check"),
+                    _ => bail!("usage: faymail routes [file.toml] | serve | migrate | tenant-create NAME BYTES | admin-key TENANT_ID | routes-db | receive | relays | send-worker | notify-worker | cleanup | maintain | verify | after-restore | api | imap | health | storage-check | platform-key [revoke ID]"),
                 }
             })
         }

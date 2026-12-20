@@ -28,12 +28,13 @@ impl Grant {
     }
 }
 
-pub(super) async fn overview(Admin(mut g): Admin) -> Reply {
+pub(super) async fn overview(Admin(mut g): Admin, State(app): State<App>) -> Reply {
     // RLS also filters the nested aggregates. Explicitly allowlist all credential fields.
-    let value: Value = sqlx::query_scalar(include_str!("overview.sql"))
+    let mut value: Value = sqlx::query_scalar(include_str!("overview.sql"))
         .bind(g.tenant)
         .fetch_one(&mut *g.tx)
         .await?;
+    value["access"] = app.site.access();
     g.finish(value).await
 }
 
@@ -42,7 +43,38 @@ pub(super) async fn overview(Admin(mut g): Admin) -> Reply {
 pub(super) struct Quota {
     quota_bytes: i64,
 }
+/// Tenants on a hosted plan get their limits from the platform.
+async fn self_managed(g: &mut Grant) -> Result<(), Error> {
+    let plan: Option<String> =
+        sqlx::query_scalar("SELECT plan FROM tenants WHERE tenant_id=$1 FOR UPDATE")
+            .bind(g.tenant)
+            .fetch_one(&mut *g.tx)
+            .await?;
+    match plan {
+        None => Ok(()),
+        Some(_) => Err(Error(StatusCode::FORBIDDEN, "managed_by_platform")),
+    }
+}
+
+/// Locks the tenant and checks a plan limit before adding a mailbox or domain.
+async fn within_plan(g: &mut Grant, what: &str) -> Result<(), Error> {
+    let (used, limit): (i64, Option<i32>) = sqlx::query_as(match what {
+        "mailboxes" => "SELECT (SELECT count(*) FROM mailboxes m WHERE m.tenant_id=t.tenant_id),max_mailboxes FROM tenants t WHERE tenant_id=$1 FOR UPDATE",
+        _ => "SELECT (SELECT count(*) FROM domains d WHERE d.tenant_id=t.tenant_id),max_domains FROM tenants t WHERE tenant_id=$1 FOR UPDATE",
+    })
+    .bind(g.tenant)
+    .fetch_one(&mut *g.tx)
+    .await?;
+    match limit {
+        Some(limit) if used >= limit as i64 => {
+            Err(Error(StatusCode::FORBIDDEN, "plan_limit_reached"))
+        }
+        _ => Ok(()),
+    }
+}
+
 pub(super) async fn quota(Admin(mut g): Admin, Json(req): Json<Quota>) -> Reply {
+    self_managed(&mut g).await?;
     sqlx::query("UPDATE tenants SET quota_bytes=$1 WHERE tenant_id=$2")
         .bind(req.quota_bytes)
         .bind(g.tenant)
@@ -67,6 +99,7 @@ pub(super) async fn domain(Admin(mut g): Admin, Json(req): Json<Domain>) -> Repl
     if name.len() > 244 || !crate::valid_address(&format!("a@{name}")) {
         return Err(INVALID);
     }
+    within_plan(&mut g, "domains").await?;
     let challenge = format!("faymail-verification={}", hex::encode(random::<[u8; 32]>()));
     sqlx::query("INSERT INTO domains(tenant_id,domain,challenge) VALUES($1,$2,$3)")
         .bind(g.tenant)
@@ -136,6 +169,7 @@ pub(super) async fn mailbox(Admin(mut g): Admin, Json(req): Json<Mailbox>) -> Re
         return Err(INVALID);
     }
     let domain = address.split_once('@').unwrap().1;
+    within_plan(&mut g, "mailboxes").await?;
     let id:Uuid=sqlx::query_scalar("INSERT INTO mailboxes(tenant_id,address,domain,quota_bytes)
         SELECT tenant_id,$2,domain,$4 FROM domains WHERE tenant_id=$1 AND domain=$3 AND verified_at IS NOT NULL RETURNING mailbox_id")
         .bind(g.tenant).bind(&address).bind(domain).bind(req.quota_bytes).fetch_optional(&mut *g.tx).await?
@@ -153,21 +187,38 @@ pub(super) async fn mailbox(Admin(mut g): Admin, Json(req): Json<Mailbox>) -> Re
 pub(super) struct Settings {
     active: bool,
     quota_bytes: Option<i64>,
+    /// Omitted keeps the current value.
+    imap: Option<bool>,
 }
 pub(super) async fn update(
     Admin(mut g): Admin,
+    State(app): State<App>,
     Path(id): Path<Uuid>,
     Json(req): Json<Settings>,
 ) -> Reply {
-    sqlx::query("UPDATE mailboxes SET active=$1,quota_bytes=$2 WHERE tenant_id=$3 AND mailbox_id=$4 RETURNING mailbox_id")
-        .bind(req.active).bind(req.quota_bytes).bind(g.tenant).bind(id).fetch_one(&mut *g.tx).await?;
+    if req.imap == Some(true) && app.site.imap.is_none() {
+        return Err(IMAP_OFF);
+    }
+    let imap: bool = sqlx::query_scalar(
+        "UPDATE mailboxes SET active=$1,quota_bytes=$2,imap=coalesce($5,imap)
+        WHERE tenant_id=$3 AND mailbox_id=$4 RETURNING imap",
+    )
+    .bind(req.active)
+    .bind(req.quota_bytes)
+    .bind(g.tenant)
+    .bind(id)
+    .bind(req.imap)
+    .fetch_one(&mut *g.tx)
+    .await?;
     g.change(
         "mailbox.updated",
         id.to_string(),
-        json!({"mailbox_id":id,"active":req.active,"quota_bytes":req.quota_bytes}),
+        json!({"mailbox_id":id,"active":req.active,"quota_bytes":req.quota_bytes,"imap":imap}),
     )
     .await
 }
+
+const IMAP_OFF: Error = Error(StatusCode::CONFLICT, "imap_not_enabled");
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -178,8 +229,15 @@ pub(super) struct Key {
     push_register: bool,
     expires_in_seconds: Option<i32>,
 }
-pub(super) async fn issue(Admin(mut g): Admin, Json(req): Json<Key>) -> Reply {
-    if !matches!(req.scope.as_str(), "mail:read" | "mail:send")
+pub(super) async fn issue(
+    Admin(mut g): Admin,
+    State(app): State<App>,
+    Json(req): Json<Key>,
+) -> Reply {
+    if req.scope == "mail:imap" && app.site.imap.is_none() {
+        return Err(IMAP_OFF);
+    }
+    if !matches!(req.scope.as_str(), "mail:read" | "mail:send" | "mail:imap")
         || req.expires_in_seconds.is_some_and(|n| n < 1)
         || (req.push_register && req.scope != "mail:read")
     {
@@ -261,6 +319,7 @@ pub(super) struct Sending {
     daily_recipients: i32,
 }
 pub(super) async fn sending(Admin(mut g): Admin, Json(req): Json<Sending>) -> Reply {
+    self_managed(&mut g).await?;
     sqlx::query("UPDATE tenants SET daily_recipients=$1 WHERE tenant_id=$2")
         .bind(req.daily_recipients)
         .bind(g.tenant)

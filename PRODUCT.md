@@ -17,6 +17,8 @@ Two equal audiences, confirmed by the owner:
 - **Developers and tenant admins** set up domains, mailboxes, keys, relays and webhooks, and look into failed deliveries.
 - **People reading mail** open a mailbox to read and send.
 
+In hosted mode two more audiences appear: **visitors** on the product page deciding whether to sign up, and the **platform operator**, who sets trials and free allowances and manages tenants.
+
 The key someone signs in with decides which area they see first.
 
 ## Product Purpose
@@ -25,11 +27,12 @@ FayMail gives each tenant API-based mailboxes on stock Maddy, sending through th
 
 ## Operating Context
 
-There are no user accounts. Admin, mailbox read and mailbox send keys are separate credentials. A person may hold several. The dashboard exchanges each key for a short server session, so page scripts never hold the key.
+There are no user accounts. In hosted mode an account owner's email address receives sign-up and sign-in links, and each link issues an admin key. Admin, mailbox read and mailbox send keys are separate credentials. A person may hold several. The dashboard exchanges each key for a short server session, so page scripts never hold the key.
 
 ## Capabilities and Constraints
 
-- An admin key cannot read mail. The interface must not hide or blur that boundary.
+- An admin key cannot read mail. A platform key cannot read mail or change a tenant's mailboxes.
+- An IMAP key is only a password for mail clients. It never signs in to the dashboard. The interface must not hide or blur that boundary.
 - Secrets appear once, at creation.
 - An `unknown` send may have reached the recipient. Never present it as failed or safe to repeat.
 - `accepted` means accepted by the provider, not delivered.

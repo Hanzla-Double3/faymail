@@ -1,0 +1,318 @@
+//! Hosted mode: sign-up and sign-in by email link. Links carry a random token
+//! in the URL fragment, so it never reaches server logs. The database keeps
+//! only its digest, for one hour and one use.
+use super::*;
+use crate::limit;
+use axum::http::HeaderMap;
+use std::{
+    collections::HashMap,
+    net::IpAddr,
+    sync::Mutex,
+    time::{Duration, Instant},
+};
+
+const LINKS_PER_ADDRESS_HOUR: u32 = 10;
+static REQUESTS: Mutex<Option<(Instant, HashMap<IpAddr, u32>)>> = Mutex::new(None);
+
+/// Ten link requests per client address and hour, on top of the database's
+/// three per email address.
+fn throttle(headers: &HeaderMap) -> Result<(), Error> {
+    let Some(ip) = limit::client_ip(headers) else {
+        return Ok(());
+    };
+    let mut guard = REQUESTS.lock().unwrap_or_else(|e| e.into_inner());
+    let (started, seen) = guard.get_or_insert_with(|| (Instant::now(), HashMap::new()));
+    if started.elapsed() > Duration::from_secs(3600) || seen.len() > 100_000 {
+        *started = Instant::now();
+        seen.clear();
+    }
+    let count = seen.entry(ip).or_default();
+    *count += 1;
+    if *count > LINKS_PER_ADDRESS_HOUR {
+        return Err(Error(StatusCode::TOO_MANY_REQUESTS, "too_many_links"));
+    }
+    Ok(())
+}
+
+/// A deliverable address in lowercase, or None.
+fn email(value: &str) -> Option<String> {
+    let value = value.trim().to_ascii_lowercase();
+    let (local, domain) = value.rsplit_once('@')?;
+    let ok = value.len() <= 254
+        && (1..=64).contains(&local.len())
+        && !local.starts_with('.')
+        && !local.ends_with('.')
+        && !local.contains("..")
+        && local
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+/=?^_`{|}~.-".contains(&b))
+        && crate::valid_address(&format!("a@{domain}"));
+    ok.then_some(value)
+}
+
+fn hosted(app: &App) -> Result<&str, Error> {
+    match (&app.site.saas, &app.site.public_url) {
+        (true, Some(url)) => Ok(url),
+        _ => Err(MISSING),
+    }
+}
+
+fn new_token() -> (String, Vec<u8>) {
+    let token = format!("fl_{}", hex::encode(rand::random::<[u8; 32]>()));
+    let digest = Sha256::digest(token.as_bytes()).to_vec();
+    (token, digest)
+}
+
+fn token_digest(token: &str) -> Result<Vec<u8>, Error> {
+    let secret = token.strip_prefix("fl_").ok_or(INVALID)?;
+    if secret.len() != 64 || !secret.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(INVALID);
+    }
+    Ok(Sha256::digest(token.as_bytes()).to_vec())
+}
+
+/// Public facts for the product page and the sign-in screen.
+pub(super) async fn info(State(app): State<App>) -> Reply {
+    let imap = app
+        .site
+        .imap
+        .as_ref()
+        .map(|(host, port, tls)| json!({"host":host,"port":port,"tls":tls}));
+    if !app.site.saas {
+        return Ok(Json(
+            json!({"mode":"self-hosted","name":app.site.name,"imap":imap}),
+        ));
+    }
+    let settings: Value = sqlx::query_scalar("SELECT fay_platform_settings()")
+        .fetch_one(&app.pool)
+        .await?;
+    let allowance = |prefix: &str| {
+        json!({"quota_bytes":settings[format!("{prefix}_quota_bytes")],
+            "daily_recipients":settings[format!("{prefix}_daily_recipients")],
+            "mailboxes":settings[format!("{prefix}_mailboxes")],
+            "domains":settings[format!("{prefix}_domains")]})
+    };
+    let trial_days = settings["trial_days"].as_i64().unwrap_or(0);
+    Ok(Json(json!({
+        "mode":"saas","name":app.site.name,"imap":imap,
+        "signups_open":settings["signups_open"],"trial_days":trial_days,
+        "trial":(trial_days > 0).then(|| allowance("trial")),
+        "free":settings["free_enabled"].as_bool().unwrap_or(false).then(|| allowance("free")),
+    })))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Address {
+    email: String,
+}
+
+/// Sends a sign-up link. The answer does not reveal whether an account exists.
+pub(super) async fn sign_up(
+    State(app): State<App>,
+    headers: HeaderMap,
+    Json(req): Json<Address>,
+) -> Accepted {
+    let url = hosted(&app)?.to_string();
+    let address = email(&req.email).ok_or(INVALID)?;
+    throttle(&headers)?;
+    let (token, digest) = new_token();
+    let status: String = sqlx::query_scalar("SELECT fay_email_token($1,$2,'signup')")
+        .bind(&address)
+        .bind(&digest)
+        .fetch_one(&app.pool)
+        .await?;
+    let name = &app.site.name;
+    let (subject, text) = match status.as_str() {
+        "closed" => return Err(Error(StatusCode::FORBIDDEN, "signups_closed")),
+        "throttled" => return Err(Error(StatusCode::TOO_MANY_REQUESTS, "too_many_links")),
+        "existing" => (
+            format!("Your {name} account"),
+            format!(
+                "Someone asked to create a {name} account for this address, which already has one.\n\n\
+                To sign in, open {url}/app#/signin and choose \"Email me a link\".\n\n\
+                If this was not you, you can ignore this message."
+            ),
+        ),
+        _ => (
+            format!("Confirm your email for {name}"),
+            format!(
+                "Open this link to finish creating your {name} account:\n\n{url}/app#/join/{token}\n\n\
+                The link works once, within one hour. If you did not ask for it, ignore this message."
+            ),
+        ),
+    };
+    let key = format!("faymail-signup-{}", hex::encode(&digest[..16]));
+    send::system(&app, &address, &subject, &text, key).await?;
+    Ok((StatusCode::ACCEPTED, Json(json!({"sent":true}))))
+}
+
+type Accepted = Result<(StatusCode, Json<Value>), Error>;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Join {
+    token: String,
+    name: String,
+}
+
+/// Uses a sign-up link: creates the tenant, its first admin key and a session.
+pub(super) async fn join(
+    State(app): State<App>,
+    Json(req): Json<Join>,
+) -> Result<impl IntoResponse, Error> {
+    hosted(&app)?;
+    let digest = token_digest(&req.token)?;
+    let name = req.name.trim();
+    if name.is_empty() || name.chars().count() > 120 || name.chars().any(char::is_control) {
+        return Err(INVALID);
+    }
+    let tenant = Uuid::new_v4();
+    let mut tx = db::begin(&app.pool, tenant).await?;
+    let owner: Option<String> = sqlx::query_scalar("SELECT fay_sign_up($1,$2,$3)")
+        .bind(&digest)
+        .bind(tenant)
+        .bind(name)
+        .fetch_one(&mut *tx)
+        .await?;
+    if owner.is_none() {
+        return Err(Error(StatusCode::GONE, "link_expired"));
+    }
+    let key = db::issue(&mut tx, tenant, None, "admin", false, None).await?;
+    let id: Uuid = key["key_id"]
+        .as_str()
+        .and_then(|k| k.parse().ok())
+        .ok_or(INVALID)?;
+    sqlx::query("INSERT INTO audit_events(tenant_id,actor,action,subject) VALUES($1,$2,'tenant.signed_up',$2::text)")
+        .bind(tenant)
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    let mut g = Grant {
+        tx,
+        tenant,
+        key: id,
+        mailbox: None,
+        scope: "admin".into(),
+        push: false,
+    };
+    let cookie = session::start(&mut g).await?;
+    let mut value = g.describe().await?;
+    value["token"] = key["token"].clone();
+    Ok(([cookie], g.finish(value).await?))
+}
+
+/// Sends a sign-in link to an account owner. Unknown addresses get nothing,
+/// and the answer is the same.
+pub(super) async fn sign_in(
+    State(app): State<App>,
+    headers: HeaderMap,
+    Json(req): Json<Address>,
+) -> Accepted {
+    let url = hosted(&app)?.to_string();
+    let address = email(&req.email).ok_or(INVALID)?;
+    throttle(&headers)?;
+    let (token, digest) = new_token();
+    let status: String = sqlx::query_scalar("SELECT fay_email_token($1,$2,'signin')")
+        .bind(&address)
+        .bind(&digest)
+        .fetch_one(&app.pool)
+        .await?;
+    match status.as_str() {
+        "throttled" => return Err(Error(StatusCode::TOO_MANY_REQUESTS, "too_many_links")),
+        "existing" => {
+            let name = &app.site.name;
+            let text = format!(
+                "Open this link to sign in to {name}:\n\n{url}/app#/enter/{token}\n\n\
+                The link works once, within one hour. If you did not ask for it, ignore this message."
+            );
+            let key = format!("faymail-signin-{}", hex::encode(&digest[..16]));
+            send::system(&app, &address, &format!("Sign in to {name}"), &text, key).await?;
+        }
+        _ => (),
+    }
+    Ok((StatusCode::ACCEPTED, Json(json!({"sent":true}))))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Link {
+    token: String,
+}
+
+/// Uses a sign-in link. The browser gets a session for a new admin key that
+/// expires with it, so the owner never handles a key.
+pub(super) async fn enter(
+    State(app): State<App>,
+    Json(req): Json<Link>,
+) -> Result<impl IntoResponse, Error> {
+    hosted(&app)?;
+    let digest = token_digest(&req.token)?;
+    // The tenant is unknown until the token is used.
+    let mut tx = app.pool.begin().await?;
+    let tenant: Option<Uuid> = sqlx::query_scalar("SELECT fay_sign_in($1)")
+        .bind(&digest)
+        .fetch_one(&mut *tx)
+        .await?;
+    let tenant = tenant.ok_or(Error(StatusCode::GONE, "link_expired"))?;
+    sqlx::query("SELECT set_config('fay.tenant',$1,true)")
+        .bind(tenant.to_string())
+        .execute(&mut *tx)
+        .await?;
+    let suspended: bool =
+        sqlx::query_scalar("SELECT suspended_at IS NOT NULL FROM tenants WHERE tenant_id=$1")
+            .bind(tenant)
+            .fetch_one(&mut *tx)
+            .await?;
+    if suspended {
+        return Err(SUSPENDED);
+    }
+    let key = db::issue(&mut tx, tenant, None, "admin", false, Some(12 * 3600)).await?;
+    let id: Uuid = key["key_id"]
+        .as_str()
+        .and_then(|k| k.parse().ok())
+        .ok_or(INVALID)?;
+    sqlx::query("INSERT INTO audit_events(tenant_id,actor,action,subject) VALUES($1,$2,'admin.email_sign_in',$2::text)")
+        .bind(tenant)
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    let mut g = Grant {
+        tx,
+        tenant,
+        key: id,
+        mailbox: None,
+        scope: "admin".into(),
+        push: false,
+    };
+    let cookie = session::start(&mut g).await?;
+    let value = g.describe().await?;
+    Ok(([cookie], g.finish(value).await?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn accepts_real_addresses_only() {
+        assert_eq!(
+            email(" Jane_Doe+x@Example.ORG ").as_deref(),
+            Some("jane_doe+x@example.org")
+        );
+        for bad in [
+            "a@b",
+            "@x.test",
+            "a b@x.test",
+            "a\n@x.test",
+            "a..b@x.test",
+            "a@-x.test",
+            "é@x.test",
+        ] {
+            assert_eq!(email(bad), None, "{bad}");
+        }
+        assert!(token_digest("fl_00").is_err());
+        let (token, digest) = new_token();
+        assert_eq!(token_digest(&token).ok(), Some(digest));
+    }
+}

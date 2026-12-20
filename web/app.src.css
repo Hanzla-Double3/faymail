@@ -1,6 +1,7 @@
 @import "tailwindcss" source(none);
 @source "./*.js";
 @source "./index.html";
+@source "./landing.html";
 
 @theme {
   --font-sans: system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans", sans-serif;
@@ -129,4 +130,28 @@
   .mail pre { @apply overflow-x-auto font-mono text-[13px]; }
   .mail td, .mail th { @apply pr-3 align-top text-left; }
   .mail h1, .mail h2, .mail h3, .mail h4 { @apply text-base font-semibold; }
+
+  /* Product page, hosted mode only. Same tokens, larger type. */
+  .landing { @apply text-[15px]; }
+  .eyebrow { @apply mb-4 text-[13px] font-medium text-accent; }
+  .hero-title {
+    @apply text-4xl font-semibold leading-[1.08] tracking-[-0.025em] text-balance md:text-[3.25rem];
+  }
+  .section-title { @apply text-2xl font-semibold tracking-tight md:text-[1.75rem]; }
+  .code-card { @apply overflow-hidden rounded-xl border border-line bg-raise shadow-[0_1px_2px_rgb(0_0_0/0.04),0_12px_32px_-12px_rgb(15_23_42/0.18)]; }
+  .code-card .dot { @apply size-2.5 rounded-full bg-line; }
+  .code-block { @apply overflow-x-auto px-5 py-4 font-mono text-[12.5px] leading-[1.7] text-ink; }
+  .c-mute { @apply text-muted select-none; }
+  .c-key { @apply text-accent; }
+  .c-str { @apply text-good; }
+  .step { @apply relative pl-12; }
+  .step-n {
+    @apply absolute left-0 top-0 inline-flex size-8 items-center justify-center rounded-full border border-line
+      bg-raise font-mono text-[13px] font-medium text-accent;
+  }
+  .step h3, .feature h3 { @apply text-[15px]; }
+  .step p, .feature p { @apply mt-1.5 leading-relaxed text-muted; }
+  .feature { @apply border-l-2 border-tint pl-5; }
+  .plan { @apply rounded-xl border border-line bg-raise p-6; }
+  .plan-primary { @apply border-accent/50 ring-1 ring-accent/20; }
 }

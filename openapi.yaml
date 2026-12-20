@@ -19,6 +19,8 @@ tags:
   - {name: push, description: "Browser push. Needs a mail:read key with push_register."}
   - {name: keys, description: Check a key or use it in a browser session.}
   - {name: admin, description: Tenant settings. Needs an admin key.}
+  - {name: hosted, description: "Product information, sign-up and email sign-in. Sign-up routes exist only with FAY_MODE=saas."}
+  - {name: platform, description: "The operator's console. Needs a platform key (fp_) from faymail platform-key, or its session."}
   - {name: callbacks, description: Signed provider events.}
   - {name: health}
 
@@ -333,6 +335,7 @@ paths:
               properties:
                 active: {type: boolean}
                 quota_bytes: {type: [integer, "null"], minimum: 1, description: Null removes the mailbox limit.}
+                imap: {type: boolean, description: "Allow IMAP for this mailbox. Omitted keeps the current value. 409 imap_not_enabled when the server offers no IMAP."}
       responses: *read
   /v1/admin/mailboxes/{id}/recover:
     parameters: *uuid
@@ -389,7 +392,7 @@ paths:
               required: [mailbox_id, scope]
               properties:
                 mailbox_id: {type: string, format: uuid}
-                scope: {enum: ["mail:read", "mail:send"]}
+                scope: {enum: ["mail:read", "mail:send", "mail:imap"], description: "mail:imap is an IMAP password for this mailbox. It opens no HTTP route or browser session. 409 imap_not_enabled when the server offers no IMAP."}
                 push_register: {type: boolean, default: false, description: Only for mail:read.}
                 expires_in_seconds: {type: [integer, "null"], minimum: 1}
       responses: *read
@@ -487,6 +490,149 @@ paths:
               properties: {action: {enum: [retry, accepted, failed]}}
       responses: *read
 
+  /v1/info:
+    get:
+      tags: [hosted]
+      summary: Describe this server for the product page and sign-in screen
+      description: Mode, product name and IMAP connection details. Hosted mode adds sign-up state and the trial and free allowances.
+      security: []
+      responses: *read
+  /v1/signup:
+    post:
+      tags: [hosted]
+      summary: Email a sign-up link
+      description: |
+        Always 202 for a valid address, so the answer does not reveal whether an account exists.
+        An existing owner gets a notice instead of a link. Three links per address and hour,
+        ten requests per client address and hour.
+      security: []
+      requestBody: &email
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [email]
+              properties:
+                email: {type: string, format: email}
+      responses: &accepted
+        "202": {$ref: "#/components/responses/Done"}
+        default: {$ref: "#/components/responses/Error"}
+  /v1/signup/complete:
+    post:
+      tags: [hosted]
+      summary: Use a sign-up link and create the account
+      description: Returns the first admin key once and sets a session cookie. 410 link_expired when the link is used or old.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [token, name]
+              properties:
+                token: {type: string, pattern: "^fl_[0-9a-f]{64}$", writeOnly: true}
+                name: {type: string, minLength: 1, maxLength: 120}
+      responses: *read
+  /v1/signin/email:
+    post:
+      tags: [hosted]
+      summary: Email a sign-in link to an account owner
+      description: Always 202. Unknown addresses get no mail.
+      security: []
+      requestBody: *email
+      responses: *accepted
+  /v1/signin/email/complete:
+    post:
+      tags: [hosted]
+      summary: Use a sign-in link
+      description: Issues an admin key that expires in 12 hours and sets its session cookie. The key itself is not returned.
+      security: []
+      requestBody: &link
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [token]
+              properties:
+                token: {type: string, pattern: "^fl_[0-9a-f]{64}$", writeOnly: true}
+      responses: *read
+  /v1/platform/session:
+    post:
+      tags: [platform]
+      summary: Exchange a platform key for a 12-hour HttpOnly cookie
+      responses: *read
+    delete:
+      tags: [platform]
+      summary: End the platform session named in X-FayMail-Key
+      security: [{session: []}]
+      responses: *read
+  /v1/platform/settings:
+    get:
+      tags: [platform]
+      summary: Read sign-up settings and the trial and free allowances
+      security: [{key: []}, {session: []}]
+      responses: *read
+    put:
+      tags: [platform]
+      summary: Change any subset of the settings
+      security: [{key: []}, {session: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                signups_open: {type: boolean}
+                trial_days: {type: integer, minimum: 0, maximum: 365, description: "0 starts new accounts on the free allowance."}
+                trial_quota_bytes: {type: integer, minimum: 1}
+                trial_daily_recipients: {type: integer, minimum: 0}
+                trial_mailboxes: {type: integer, minimum: 0}
+                trial_domains: {type: integer, minimum: 0}
+                free_enabled: {type: boolean, description: "When false, accounts are suspended when their trial ends."}
+                free_quota_bytes: {type: integer, minimum: 1}
+                free_daily_recipients: {type: integer, minimum: 0}
+                free_mailboxes: {type: integer, minimum: 0}
+                free_domains: {type: integer, minimum: 0}
+      responses: *read
+  /v1/platform/tenants:
+    get:
+      tags: [platform]
+      summary: List every tenant with its plan and usage
+      description: No credentials, mailbox addresses or mail.
+      security: [{key: []}, {session: []}]
+      responses: *read
+  /v1/platform/tenants/{id}:
+    parameters: *uuid
+    put:
+      tags: [platform]
+      summary: Change a tenant's plan, limits, trial end or suspension
+      description: Moving to trial or free applies that allowance. A suspended tenant's keys, sessions and IMAP stop working; mail still arrives.
+      security: [{key: []}, {session: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              minProperties: 1
+              properties:
+                plan: {enum: [trial, free, custom]}
+                trial_ends_at: {type: string, format: date-time, description: Trial plans only.}
+                quota_bytes: {type: integer, minimum: 1}
+                daily_recipients: {type: integer, minimum: 0}
+                max_mailboxes: {type: [integer, "null"], minimum: 0, description: Null removes the limit.}
+                max_domains: {type: [integer, "null"], minimum: 0, description: Null removes the limit.}
+                suspended: {type: boolean}
+      responses: *read
   /v1/callbacks/resend/{tenant}:
     parameters: &tenant
       - {name: tenant, in: path, required: true, schema: {type: string, format: uuid}}

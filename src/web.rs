@@ -25,15 +25,30 @@ macro_rules! file {
     };
 }
 
-pub fn router() -> Router {
+/// The dashboard lives at /app. In hosted mode the root shows the product
+/// page; otherwise it is the dashboard too.
+pub fn router(saas: bool) -> Router {
+    let root = match saas {
+        true => file!("landing.html", "text/html; charset=utf-8"),
+        false => file!("index.html", "text/html; charset=utf-8"),
+    };
     Router::new()
-        .route("/", file!("index.html", "text/html; charset=utf-8"))
+        .route("/", root)
+        .route("/app", file!("index.html", "text/html; charset=utf-8"))
+        .route(
+            "/landing.js",
+            file!("landing.js", "text/javascript; charset=utf-8"),
+        )
         .route("/app.css", file!("app.css", "text/css; charset=utf-8"))
         .route("/app.js", file!("app.js", "text/javascript; charset=utf-8"))
         .route("/ui.js", file!("ui.js", "text/javascript; charset=utf-8"))
         .route(
             "/admin.js",
             file!("admin.js", "text/javascript; charset=utf-8"),
+        )
+        .route(
+            "/platform.js",
+            file!("platform.js", "text/javascript; charset=utf-8"),
         )
         .route(
             "/mail.js",
