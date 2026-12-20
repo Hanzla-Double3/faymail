@@ -9,6 +9,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess as sp
+import time
 import urllib.error
 
 from cryptography.hazmat.primitives import serialization
@@ -235,16 +236,22 @@ def push(page, view, a, box, base):
     cdp, found = page.context.new_cdp_session(page), []
     cdp.on("ServiceWorker.workerRegistrationUpdated", lambda e: found.extend(e["registrations"]))
     cdp.send("ServiceWorker.enable")
-    wait_for(lambda: page.evaluate("1") and found)
+    # The list can also name a replaced worker, which receives nothing.
+    live = lambda: [r for r in found if not r.get("isDeleted")]
+    wait_for(lambda: page.evaluate("1") and live())
     deliver(b"From: pushed@outside.test\r\nSubject: Pushed here\r\n\r\nhi\r\n")
-    cdp.send("ServiceWorker.deliverPushMessage", {
-        "origin": base.rstrip("/"), "registrationId": found[0]["registrationId"],
-        "data": json.dumps({"type": "mail.received", "mailbox_id": box, "email_id": "4"})})
-    expect(page.locator(".row").first).to_contain_text("Pushed here")
-    # The worker tells open pages first and shows the notice afterwards.
     notices = """async () => (await (await navigator.serviceWorker.ready).getNotifications())
         .map((n) => [n.title, n.body, n.data.email_id])"""
-    wait_for(lambda: page.evaluate(notices))
+
+    def pushed():
+        # A later notice for the same mailbox replaces the earlier one, so pushing again is safe.
+        cdp.send("ServiceWorker.deliverPushMessage", {
+            "origin": base.rstrip("/"), "registrationId": live()[-1]["registrationId"],
+            "data": json.dumps({"type": "mail.received", "mailbox_id": box, "email_id": "4"})})
+        time.sleep(1)
+        return page.evaluate(notices)
+    wait_for(pushed, 40)
+    expect(page.locator(".row").first).to_contain_text("Pushed here")
     shown = page.evaluate(notices)
     assert shown == [["New mail", "Open FayMail to read it.", "4"]], shown
     page.get_by_role("button", name="Stop notifying").click()
