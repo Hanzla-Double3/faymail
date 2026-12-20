@@ -1,6 +1,6 @@
 # FayMail architecture and delivery plan
 
-**Phases 1–9 complete locally · Live checks open**
+**Phases 1–10 complete locally · Live checks open**
 
 [Phase history and test evidence](PHASES.md) · [Setup and API examples](SETUP.md) · [Agent guide](agent.md)
 
@@ -61,7 +61,7 @@ An operator runs `tenant-create` to set a tenant name and byte limit and issue i
 | Mailbox read key | Sync, message detail, raw mail and attachments. Browser push registration with the optional `push_register` grant | None |
 | Mailbox send key | Send from the bound mailbox, with Cc, Reply-To and attachments, and inspect its submissions | None |
 | Mailbox IMAP key | The IMAP password for one mailbox, when the operator offers IMAP and the admin turned it on for that mailbox. It opens no HTTP route | None |
-| Platform key | The operator's console: sign-up, trial and free allowances, and each tenant's plan, limits and suspension. It cannot read mail or tenant settings | None |
+| Platform key | The operator's console: sign-up, trial and free allowances, the product page's plan cards and footer links, and each tenant's plan, limits and suspension. It cannot read mail or tenant settings | None |
 
 The API accepts bearer keys. It returns the secret once and retains a digest, prefix, scope, expiry, last use and revocation state. Requests use a restricted database role and transaction-local tenant context under PostgreSQL row-level security. Mail reads check the mailbox binding too. Tenants configure their own relay credentials. FayMail encrypts them using a separate master key and returns only configuration metadata. Live provider verification remains pending.
 
@@ -79,7 +79,7 @@ The IMAP server is part of FayMail rather than Maddy, so it reads the same rows 
 
 **Hosted mode.** `FAY_MODE=saas` serves a product page at `/` and the dashboard at `/app`. A visitor asks for a sign-up link by email. The link creates a tenant on a 14-day trial with an admin key. Owners sign in later with an emailed link, which issues a 12-hour admin key. Links last an hour and work once. Each address gets three links an hour and each client address ten requests. The answer never shows whether an address has an account. System emails go through an ordinary FayMail send key named by `FAY_SYSTEM_SEND_KEY`.
 
-**Plans.** A tenant is self-managed, on a trial, on the free allowance or on a custom plan. Plan tenants cannot change their own storage or sending limits, and their mailbox and domain counts are capped. `maintain` ends expired trials. The operator's settings and tenant table live in tables the runtime role cannot read. The API reaches them only through `SECURITY DEFINER` functions that check the platform key or session.
+**Plans.** A tenant is self-managed, on a trial, on the free allowance or on a custom plan. Plan tenants cannot change their own storage or sending limits, and their mailbox and domain counts are capped. Sending can also have a limit per UTC calendar month, kept beside the daily count in the same row update. `maintain` ends expired trials. The operator's settings and tenant table live in tables the runtime role cannot read. The API reaches them only through `SECURITY DEFINER` functions that check the platform key or session.
 
 ## 3. Receiving and durable storage
 
@@ -168,7 +168,7 @@ The [setup guide](SETUP.md) lists the administration and key routes. Invalid key
 | POST /v1/signup, /v1/signup/complete | Email a sign-up link, then use it to create the account |
 | POST /v1/signin/email, /v1/signin/email/complete | Email a sign-in link, then use it |
 | POST, DELETE /v1/platform/session | Start or end the operator's console session |
-| GET, PUT /v1/platform/settings | Sign-up switch, trial and free allowances |
+| GET, PUT /v1/platform/settings | Sign-up switch, trial and free allowances, plan cards, footer links |
 | GET /v1/platform/tenants, PUT /v1/platform/tenants/{id} | List tenants and change a plan, limits, trial end or suspension |
 
 ## 5. Notifications
@@ -268,6 +268,6 @@ The receiver holds over-quota copies and deliveries to disabled addresses separa
 - Finished sends, with their idempotency keys, and finished notification jobs are deleted after 90 days. `FAY_RETENTION_DAYS` changes this. Unknown sends are never deleted.
 - Received mail stays until an IMAP client expunges it. The API has no delete route.
 - The API is always on. IMAP is optional for the installation and for each mailbox, with its own key.
-- Hosted mode has trials and a free allowance but no billing. Paid plans are custom plans set by the operator.
+- Hosted mode has trials, a free allowance and plan cards on the product page but no billing. Paid plans are custom plans set by the operator.
 
 Defaults are 1,000 recipients per tenant and day, 64 MiB of recovery space per tenant and 600 requests per client address and minute. The operator chooses each tenant's storage limit.

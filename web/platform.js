@@ -51,6 +51,9 @@ function tenant(t, call, base, reload) {
   const limits = [
     field({ label: "Storage in MB", name: "mb", type: "number", min: "0.01", step: "any", required: true, value: toMb(t.quota_bytes) }),
     field({ label: "Recipients per day", name: "daily", type: "number", min: "0", step: "1", required: true, value: String(t.daily_recipients) }),
+    field({ label: "Recipients per month", name: "monthly", type: "number", min: "0", step: "1",
+      value: t.monthly_recipients == null ? "" : String(t.monthly_recipients),
+      hint: `Leave empty for no limit. ${t.sent_this_month.toLocaleString()} sent this month (UTC).` }),
     field({ label: "Mailboxes", name: "mailboxes", type: "number", min: "0", step: "1", value: t.max_mailboxes == null ? "" : String(t.max_mailboxes), hint: "Leave empty for no limit." }),
     field({ label: "Domains", name: "domains", type: "number", min: "0", step: "1", value: t.max_domains == null ? "" : String(t.max_domains), hint: "Leave empty for no limit." }),
   ];
@@ -64,12 +67,12 @@ function tenant(t, call, base, reload) {
       h("span", {}, `${t.mailboxes} ${t.mailboxes === 1 ? "mailbox" : "mailboxes"}, ${t.domains} ${t.domains === 1 ? "domain" : "domains"}`)),
     section("Plan and limits", t.plan ? null : "This tenant was created by an operator and manages its own storage and sending limits. Giving it a plan hands them to you.",
       form({ action: "Save", fields: [plan, trialEnd, ...limits],
-        save: async ({ plan: next, trial_ends_at, mb, daily, mailboxes, domains }) => {
+        save: async ({ plan: next, trial_ends_at, mb, daily, monthly, mailboxes, domains }) => {
           const changes = {};
           if (next && next !== t.plan) changes.plan = next;
           // A new trial or free plan brings its own allowance.
           if (!["trial", "free"].includes(changes.plan)) Object.assign(changes, {
-            quota_bytes: Math.round(Number(mb) * MB), daily_recipients: Number(daily),
+            quota_bytes: Math.round(Number(mb) * MB), daily_recipients: Number(daily), monthly_recipients: count(monthly),
             max_mailboxes: count(mailboxes), max_domains: count(domains) });
           if ((changes.plan ?? t.plan) === "trial" && !changes.plan && trial_ends_at) changes.trial_ends_at = new Date(trial_ends_at).toISOString();
           await save(changes, "Tenant saved");
@@ -90,7 +93,66 @@ function allowance(prefix, s) {
     field({ label: "Recipients per day", name: prefix + "_daily_recipients", type: "number", min: "0", step: "1", required: true, value: String(s[prefix + "_daily_recipients"]) }),
     field({ label: "Mailboxes", name: prefix + "_mailboxes", type: "number", min: "0", step: "1", required: true, value: String(s[prefix + "_mailboxes"]) }),
     field({ label: "Domains", name: prefix + "_domains", type: "number", min: "0", step: "1", required: true, value: String(s[prefix + "_domains"]) }),
+    field({ label: "Recipients per month", name: prefix + "_monthly_recipients", type: "number", min: "0", step: "1",
+      value: s[prefix + "_monthly_recipients"] == null ? "" : String(s[prefix + "_monthly_recipients"]), hint: "Empty means no monthly limit." }),
   ];
+}
+
+const SLOTS = 4;
+
+/** One plan card. A card without a name is left off the page. */
+function planSlot(i, p = {}) {
+  const n = (name) => `plan${i}_${name}`;
+  return h("details", { class: "rounded-md border border-line p-4", open: Boolean(p.name) },
+    h("summary", { class: "cursor-pointer font-medium" }, p.name ? `Plan ${i + 1}: ${p.name}` : `Plan ${i + 1} (not shown)`),
+    h("div", { class: "mt-4 grid gap-4 md:grid-cols-2" },
+      field({ label: "Name", name: n("name"), maxlength: "40", value: p.name ?? "", hint: "Leave empty to hide this card." }),
+      field({ label: "Price", name: n("price"), maxlength: "20", value: p.price ?? "", placeholder: "$3" }),
+      field({ label: "Period", name: n("period"), maxlength: "30", value: p.period ?? "", placeholder: "a month" }),
+      field({ label: "Button text", name: n("button"), maxlength: "30", value: p.button ?? "", placeholder: "Get started" }),
+      h("div", { class: "md:col-span-2" }, field({ label: "Summary", name: n("summary"), maxlength: "160", value: p.summary ?? "" })),
+      h("div", { class: "md:col-span-2" }, field({ label: "Features", name: n("features"), rows: 5, value: (p.features ?? []).join("\n"),
+        hint: "One per line, up to 10." })),
+      h("div", { class: "md:col-span-2" }, field({ label: "Button link", name: n("url"), maxlength: "500", value: p.url ?? "",
+        hint: "An https:// address or a path. Empty leads to the sign-up form." })),
+      h("div", { class: "md:col-span-2" }, toggle(n("highlight"), "Highlight this plan", "Draws attention to it on the page.", Boolean(p.highlight)))));
+}
+
+function readPlans(v) {
+  const plans = [];
+  for (let i = 0; i < SLOTS; i++) {
+    const get = (name) => (v[`plan${i}_${name}`] ?? "").trim();
+    if (!get("name")) continue;
+    const card = { name: get("name"), price: get("price"), highlight: v[`plan${i}_highlight`] === "on",
+      features: get("features").split("\n").map((f) => f.trim()).filter(Boolean) };
+    for (const key of ["period", "summary", "button", "url"]) if (get(key)) card[key] = get(key);
+    plans.push(card);
+  }
+  return plans;
+}
+
+function readLinks(text) {
+  return text.split("\n").map((line) => line.trim()).filter(Boolean).map((line) => {
+    const at = line.lastIndexOf("|");
+    if (at < 1) throw new Error(`Write each link as Label | URL: "${line}"`);
+    return { label: line.slice(0, at).trim(), url: line.slice(at + 1).trim() };
+  });
+}
+
+function productPage(key, s, reload) {
+  return section("Product page", "Plan cards and footer links on the public page. Prices are display text only: FayMail does not charge. Set each customer's limits on their tenant.",
+    form({ action: "Save product page", wide: true, fields: [h("div", { class: "max-w-3xl space-y-4" },
+      ...Array.from({ length: SLOTS }, (_, i) => planSlot(i, s.plans[i])),
+      field({ label: "Note under the plans", name: "plans_note", maxlength: "300", value: s.plans_note ?? "",
+        hint: "For example: Each recipient counts as one send." }),
+      field({ label: "Footer links", name: "legal_links", rows: 4, value: s.legal_links.map((l) => `${l.label} | ${l.url}`).join("\n"),
+        hint: "One per line, as Label | URL. For example: Terms | https://example.com/terms" }))],
+    save: async (v) => {
+      const body = { plans: readPlans(v), plans_note: v.plans_note.trim() || null, legal_links: readLinks(v.legal_links) };
+      await request(key, "PUT", "platform/settings", { body });
+      toast("Product page saved");
+      reload();
+    } }));
 }
 
 function toggle(name, label, text, checked) {
@@ -120,12 +182,14 @@ async function settings(key, _, { reload, info }) {
       if (hosted) body.signups_open = v.signups_open === "on";
       for (const p of ["trial", "free"]) Object.assign(body, {
         [p + "_quota_bytes"]: Math.round(Number(v[p + "_mb"]) * MB), [p + "_daily_recipients"]: Number(v[p + "_daily_recipients"]),
-        [p + "_mailboxes"]: Number(v[p + "_mailboxes"]), [p + "_domains"]: Number(v[p + "_domains"]) });
+        [p + "_mailboxes"]: Number(v[p + "_mailboxes"]), [p + "_domains"]: Number(v[p + "_domains"]),
+        [p + "_monthly_recipients"]: v[p + "_monthly_recipients"] === "" ? null : Number(v[p + "_monthly_recipients"]) });
       await request(key, "PUT", "platform/settings", { body });
       toast("Settings saved");
       reload();
     } }),
-    h("p", { class: "hint mt-8" }, "Last changed ", when(s.updated_at, true), ". Changes apply to new trials and plan moves, not to accounts already on a plan.")) };
+    h("p", { class: "hint mt-8" }, "Last changed ", when(s.updated_at, true), ". Changes apply to new trials and plan moves, not to accounts already on a plan."),
+    hosted && h("div", { class: "mt-12" }, productPage(key, s, reload))) };
 }
 
 export const platformViews = { tenants, settings };

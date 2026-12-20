@@ -622,6 +622,37 @@ paths:
                 free_daily_recipients: {type: integer, minimum: 0}
                 free_mailboxes: {type: integer, minimum: 0}
                 free_domains: {type: integer, minimum: 0}
+                trial_monthly_recipients: {type: [integer, "null"], minimum: 0, description: Null means no monthly limit.}
+                free_monthly_recipients: {type: [integer, "null"], minimum: 0, description: Null means no monthly limit.}
+                plans:
+                  type: array
+                  maxItems: 4
+                  description: Cards on the product page, in order. Display text only. Empty shows the trial and free allowances instead.
+                  items:
+                    type: object
+                    additionalProperties: false
+                    required: [name, price]
+                    properties:
+                      name: {type: string, maxLength: 40}
+                      price: {type: string, maxLength: 20, examples: ["$3"]}
+                      period: {type: string, maxLength: 30, examples: ["a month"]}
+                      summary: {type: string, maxLength: 160}
+                      features: {type: array, maxItems: 10, items: {type: string, maxLength: 80}}
+                      button: {type: string, maxLength: 30, description: Defaults to the sign-up action.}
+                      url: {type: string, maxLength: 500, description: "https:// or a path. Without it the button leads to the sign-up form."}
+                      highlight: {type: boolean, default: false}
+                plans_note: {type: [string, "null"], maxLength: 300, description: Shown under the plans heading.}
+                legal_links:
+                  type: array
+                  maxItems: 8
+                  description: Footer links, such as terms and privacy.
+                  items:
+                    type: object
+                    additionalProperties: false
+                    required: [label, url]
+                    properties:
+                      label: {type: string, maxLength: 40}
+                      url: {type: string, maxLength: 500, description: "https:// or a path."}
       responses: *read
   /v1/platform/tenants:
     get:
@@ -650,6 +681,7 @@ paths:
                 trial_ends_at: {type: string, format: date-time, description: Trial plans only.}
                 quota_bytes: {type: integer, minimum: 1}
                 daily_recipients: {type: integer, minimum: 0}
+                monthly_recipients: {type: [integer, "null"], minimum: 0, description: "Recipients per calendar month, UTC. Null removes the limit."}
                 max_mailboxes: {type: [integer, "null"], minimum: 0, description: Null removes the limit.}
                 max_domains: {type: [integer, "null"], minimum: 0, description: Null removes the limit.}
                 suspended: {type: boolean}

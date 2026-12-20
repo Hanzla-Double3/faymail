@@ -433,8 +433,10 @@ pub(super) async fn enqueue(
     } = validated;
     let attached: usize = files.iter().map(Vec::len).sum();
     let mailbox = g.outbox()?;
-    let spent: i32 = sqlx::query_scalar(
-        "SELECT CASE WHEN sent_on=(clock_timestamp() AT TIME ZONE 'UTC')::date THEN sent_recipients ELSE 0 END
+    let (spent, month_spent, monthly): (i32, i32, Option<i32>) = sqlx::query_as(
+        "SELECT CASE WHEN sent_on=(clock_timestamp() AT TIME ZONE 'UTC')::date THEN sent_recipients ELSE 0 END,
+        CASE WHEN sent_month=date_trunc('month',clock_timestamp() AT TIME ZONE 'UTC')::date THEN month_recipients ELSE 0 END,
+        monthly_recipients
         FROM tenants WHERE tenant_id=$1 FOR UPDATE",
     )
     .bind(g.tenant)
@@ -488,6 +490,12 @@ pub(super) async fn enqueue(
             "daily_recipient_limit",
         ));
     }
+    if monthly.is_some_and(|m| month_spent as usize + count > m as usize) {
+        return Err(Error(
+            StatusCode::TOO_MANY_REQUESTS,
+            "monthly_recipient_limit",
+        ));
+    }
     if attached > 0 && waiting + attached as i64 > MAX_WAITING {
         return Err(Error(
             StatusCode::TOO_MANY_REQUESTS,
@@ -495,10 +503,12 @@ pub(super) async fn enqueue(
         ));
     }
     sqlx::query(
-        "UPDATE tenants SET sent_on=(clock_timestamp() AT TIME ZONE 'UTC')::date,sent_recipients=$2 WHERE tenant_id=$1",
+        "UPDATE tenants SET sent_on=(clock_timestamp() AT TIME ZONE 'UTC')::date,sent_recipients=$2,
+        sent_month=date_trunc('month',clock_timestamp() AT TIME ZONE 'UTC')::date,month_recipients=$3 WHERE tenant_id=$1",
     )
     .bind(g.tenant)
     .bind(spent + count as i32)
+    .bind(month_spent + count as i32)
     .execute(&mut *g.tx)
     .await?;
     let id: Uuid = sqlx::query_scalar(

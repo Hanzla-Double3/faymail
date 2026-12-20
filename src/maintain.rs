@@ -106,6 +106,7 @@ pub async fn end_trials() -> Result<()> {
             trial_ends_at=CASE WHEN s.free_enabled THEN NULL ELSE t.trial_ends_at END,
             quota_bytes=CASE WHEN s.free_enabled THEN s.free_quota_bytes ELSE t.quota_bytes END,
             daily_recipients=CASE WHEN s.free_enabled THEN s.free_daily_recipients ELSE t.daily_recipients END,
+            monthly_recipients=CASE WHEN s.free_enabled THEN s.free_monthly_recipients ELSE t.monthly_recipients END,
             max_mailboxes=CASE WHEN s.free_enabled THEN s.free_mailboxes ELSE t.max_mailboxes END,
             max_domains=CASE WHEN s.free_enabled THEN s.free_domains ELSE t.max_domains END,
             suspended_at=CASE WHEN s.free_enabled THEN t.suspended_at ELSE coalesce(t.suspended_at,now()) END

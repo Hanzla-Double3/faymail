@@ -548,6 +548,20 @@ def exercise(worker, sns_paths):
     settled(bob, submit(bob, "tomorrow", to=["a@c.test"]), "accepted")
     print("PASS daily recipient limit under concurrent requests and reset")
 
+    tenant = call(b, "GET", "admin")["tenant"]
+    call(b, "PUT", "admin/sending", {"daily_recipients": 1000})
+    month = int(sql(f"SELECT month_recipients FROM tenants WHERE tenant_id='{tenant['tenant_id']}'"))
+    assert month >= 1 and sql(f"SELECT sent_month = date_trunc('month', now() AT TIME ZONE 'UTC')::date FROM tenants WHERE tenant_id='{tenant['tenant_id']}'") == "t"
+    sql(f"UPDATE tenants SET monthly_recipients={month + 1} WHERE tenant_id='{tenant['tenant_id']}'")
+    submit(bob, "month", 429, "monthly_recipient_limit", to=["a@c.test", "b@c.test"])
+    settled(bob, submit(bob, "month-one", to=["a@c.test"]), "accepted")
+    submit(bob, "month-full", 429, "monthly_recipient_limit", to=["a@c.test"])
+    sql(f"UPDATE tenants SET sent_month = sent_month - interval '1 month' WHERE tenant_id='{tenant['tenant_id']}'")
+    settled(bob, submit(bob, "next-month", to=["a@c.test"]), "accepted")
+    assert sql(f"SELECT month_recipients FROM tenants WHERE tenant_id='{tenant['tenant_id']}'") == "1"
+    sql(f"UPDATE tenants SET monthly_recipients=NULL WHERE tenant_id='{tenant['tenant_id']}'")
+    print("PASS monthly recipient limit and its reset at the start of a month")
+
 
 class Worker:
     def start(self):

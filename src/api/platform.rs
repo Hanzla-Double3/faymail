@@ -139,6 +139,93 @@ pub(super) struct Settings {
     free_mailboxes: Option<i32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     free_domains: Option<i32>,
+    #[serde(
+        default,
+        deserialize_with = "double",
+        skip_serializing_if = "Option::is_none"
+    )]
+    trial_monthly_recipients: Option<Option<i32>>,
+    #[serde(
+        default,
+        deserialize_with = "double",
+        skip_serializing_if = "Option::is_none"
+    )]
+    free_monthly_recipients: Option<Option<i32>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    plans: Option<Vec<PlanCard>>,
+    #[serde(
+        default,
+        deserialize_with = "double",
+        skip_serializing_if = "Option::is_none"
+    )]
+    plans_note: Option<Option<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    legal_links: Option<Vec<Link>>,
+}
+
+/// A plan as the product page shows it. Display text only: FayMail does not
+/// charge, and limits are set per tenant.
+#[derive(Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct PlanCard {
+    name: String,
+    price: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    period: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    summary: Option<String>,
+    #[serde(default)]
+    features: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    button: Option<String>,
+    /// Where the button leads. Without one it leads to the sign-up form.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    url: Option<String>,
+    #[serde(default)]
+    highlight: bool,
+}
+
+#[derive(Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Link {
+    label: String,
+    url: String,
+}
+
+fn text(value: &str, max: usize) -> bool {
+    let value = value.trim();
+    !value.is_empty() && value.chars().count() <= max && !value.chars().any(char::is_control)
+}
+
+fn link(url: &str) -> bool {
+    url.len() <= 500
+        && (url.starts_with("https://") || url.starts_with('/'))
+        && !url.starts_with("//")
+        && !url.chars().any(|c| c.is_control() || c.is_whitespace())
+}
+
+impl Settings {
+    fn valid(&self) -> bool {
+        let plans = self.plans.as_deref().unwrap_or_default();
+        let links = self.legal_links.as_deref().unwrap_or_default();
+        plans.len() <= 4
+            && plans.iter().all(|p| {
+                text(&p.name, 40)
+                    && text(&p.price, 20)
+                    && p.period.as_deref().is_none_or(|v| text(v, 30))
+                    && p.summary.as_deref().is_none_or(|v| text(v, 160))
+                    && p.button.as_deref().is_none_or(|v| text(v, 30))
+                    && p.url.as_deref().is_none_or(link)
+                    && p.features.len() <= 10
+                    && p.features.iter().all(|f| text(f, 80))
+            })
+            && links.len() <= 8
+            && links.iter().all(|l| text(&l.label, 40) && link(&l.url))
+            && self
+                .plans_note
+                .as_ref()
+                .is_none_or(|n| n.as_deref().is_none_or(|v| text(v, 300)))
+    }
 }
 
 pub(super) async fn configure(
@@ -146,6 +233,9 @@ pub(super) async fn configure(
     _: Platform,
     Json(req): Json<Settings>,
 ) -> Reply {
+    if !req.valid() {
+        return Err(INVALID);
+    }
     let changes = serde_json::to_value(&req).map_err(|_| INVALID)?;
     let value: Value = sqlx::query_scalar("SELECT fay_platform_configure($1)")
         .bind(changes)
@@ -180,6 +270,12 @@ pub(super) struct Change {
     quota_bytes: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     daily_recipients: Option<i32>,
+    #[serde(
+        default,
+        deserialize_with = "double",
+        skip_serializing_if = "Option::is_none"
+    )]
+    monthly_recipients: Option<Option<i32>>,
     #[serde(
         default,
         deserialize_with = "double",

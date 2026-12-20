@@ -170,4 +170,15 @@
 
 **Operational limits** — Sent copies are not stored yet: apps that save to a Sent folder get a refusal. FayMail does not scan outgoing mail for spam.
 
+## Phase 10 · Plans on the product page · Complete locally
+
+- The operator writes up to four plan cards for the product page in the platform console: name, price, period, summary, features, button text and link, and whether to highlight it. A card without a link leads to the sign-up form. A note goes under the cards. Without cards the page keeps showing the trial and free allowances.
+- The operator adds footer links such as terms and privacy. Links must be `https://` addresses or paths on the same site.
+- Tenants can have a monthly recipient limit beside the daily one, counted per UTC calendar month. Trial and free allowances can set one, and the operator can set one for any tenant. API sends over it get `429 monthly_recipient_limit`; mail apps get a permanent refusal.
+- The dashboard overview shows recipients this month when a limit is set. The tenant list in the console shows each tenant's count.
+
+**Evidence** — The [SaaS suite](tests/saas.py) refuses unsafe links, empty names, too many cards or features, unknown fields and negative limits, and checks the cards, note, links and monthly allowances on `/v1/info`, the free allowance's monthly limit after a trial ends and the tenant list's count. The [sending suite](tests/sending.py) fills a monthly limit, is refused at it and sends again once the month changes.
+
+**Operational limits** — Prices are display text. FayMail does not charge; the operator sets each paying tenant's limits.
+
 See the [architecture](ARCHITECTURE.md) for release gates and the [setup guide](SETUP.md#9-repeatable-checks) for verification commands.
