@@ -1,0 +1,28 @@
+<!doctype html>
+<!-- Source of docs/images/social-preview.png. Render: chromium --headless --hide-scrollbars --window-size=1280,640 --screenshot=docs/images/social-preview.png docs/social/card.html -->
+<html lang="en"><head><meta charset="utf-8"><title>FayMail social preview</title>
+<style>
+  * { box-sizing: border-box; margin: 0; }
+  body { width: 1280px; height: 640px; overflow: hidden; background: #f5f6f8; color: #16191d;
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans", sans-serif; position: relative; }
+  .copy { position: absolute; left: 72px; top: 0; bottom: 0; width: 560px; display: flex; flex-direction: column; justify-content: center; gap: 28px; }
+  .brand { display: flex; align-items: center; gap: 14px; font-size: 30px; font-weight: 650; letter-spacing: -0.01em; }
+  .brand img { width: 48px; height: 48px; }
+  h1 { font-size: 52px; line-height: 1.08; font-weight: 700; letter-spacing: -0.025em; }
+  h1 span { color: #2350c8; }
+  p { font-size: 24px; line-height: 1.4; color: #57606b; }
+  .chips { display: flex; gap: 10px; flex-wrap: wrap; }
+  .chips span { font-size: 18px; font-weight: 600; padding: 8px 14px; border-radius: 999px; background: #e8eefc; color: #1b41a8; }
+  .shot { position: absolute; left: 690px; top: 70px; width: 900px; border-radius: 14px; overflow: hidden;
+    border: 1px solid #e1e4e9; box-shadow: 0 30px 70px -20px rgb(22 25 29 / 0.28), 0 8px 20px -8px rgb(22 25 29 / 0.12); }
+  .shot img { display: block; width: 100%; }
+</style></head>
+<body>
+  <div class="copy">
+    <div class="brand"><img src="../../web/icon.svg" alt="">FayMail</div>
+    <h1>Self-hosted alternative to <span>Mailgun and Resend</span></h1>
+    <p>Receive and send email on your own domain, with an API, mail apps and AI (MCP) built in.</p>
+    <div class="chips"><span>Open source · MIT</span><span>IMAP + SMTP</span><span>MCP</span><span>Rust</span></div>
+  </div>
+  <div class="shot"><img src="../images/inbox.png" alt=""></div>
+</body></html>
