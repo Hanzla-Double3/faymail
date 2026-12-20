@@ -331,7 +331,27 @@ faymail platform-key
 
 `FAY_PUBLIC_URL` is the address put into emailed links. `FAY_SYSTEM_SEND_KEY` is an ordinary send key for the mailbox that sends sign-up and sign-in mail. `platform-key` prints the operator's key once. Sign in with it at `/app` to open sign-up, set trial and free allowances, and write the product page's plan cards and footer links. Revoke it with `faymail platform-key revoke KEY_ID`. `FAY_PRODUCT_NAME` renames the product page.
 
-## 9. Repeatable checks
+## 9. AI assistants (MCP)
+
+FayMail serves the [Model Context Protocol](https://modelcontextprotocol.io) at `/mcp` over streamable HTTP. Point an assistant at `https://mail.example.org/mcp` and give it a FayMail key as a Bearer token. The key's scope decides the tools:
+
+| Key | Tools |
+| --- | --- |
+| admin | `list_domains`, `add_domain`, `verify_domain` (with the DNS records to add), `list_mailboxes`, `create_mailbox` (or a send-only address), `list_keys`, `create_key` (sensitive), `revoke_key` (destructive) |
+| mail:send | `send_email`, `send_status`, `list_sent` |
+| mail:read | `list_messages`, `read_message` |
+
+Every tool calls the matching REST route with the same key, so the same limits, suppressions and audit trail apply. Give an assistant the narrowest key that does the job, and prefer a send key for one address over an admin key. Browsers may call `/mcp` only from `FAY_PUBLIC_URL`.
+
+Desktop apps that start local MCP servers can use the bundled stdio bridge. It needs only the `faymail` binary and network access to the server:
+
+```json
+{"mcpServers": {"faymail": {"command": "faymail", "args": ["mcp", "--url", "https://mail.example.org"], "env": {"FAYMAIL_KEY": "fm_..."}}}}
+```
+
+The dashboard's **Copy for AI** button, on the Domains page and on the overview during setup, copies a prompt with the account's domains, the exact DNS records, the API and MCP addresses and short API notes. It never includes a key.
+
+## 10. Repeatable checks
 
 ```sh
 cargo test --locked
@@ -345,6 +365,7 @@ python3 tests/notify.py
 python3 tests/dashboard.py
 python3 tests/imap.py
 python3 tests/saas.py
+python3 tests/mcp.py
 python3 tests/deploy.py
 python3 tests/rollback.py
 ```

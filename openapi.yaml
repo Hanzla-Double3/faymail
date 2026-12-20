@@ -22,6 +22,7 @@ tags:
   - {name: hosted, description: "Product information, sign-up and email sign-in. Sign-up routes exist only with FAY_MODE=saas."}
   - {name: platform, description: "The operator's console. Needs a platform key (fp_) from faymail platform-key, or its session."}
   - {name: callbacks, description: Signed provider events.}
+  - {name: mcp, description: "Model Context Protocol for AI assistants, over streamable HTTP. Authenticate with any FayMail key; the tools offered depend on its scope."}
   - {name: health}
 
 paths:
@@ -33,6 +34,25 @@ paths:
       responses:
         "200": {$ref: "#/components/responses/Done"}
         "500": {$ref: "#/components/responses/Error"}
+  /mcp:
+    post:
+      tags: [mcp]
+      summary: Send one MCP JSON-RPC message
+      description: "Stateless: every request is answered in its own JSON response, and notifications get 202. Methods: initialize, ping, tools/list, tools/call. Admin keys get domain, mailbox and key tools; send keys send and check status; read keys list and read mail. Each tool calls the matching REST route with the same key, so the same limits apply. Browsers may call only from FAY_PUBLIC_URL."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {type: object, required: [jsonrpc], properties: {jsonrpc: {const: "2.0"}, id: {}, method: {type: string}, params: {type: object}}}
+      responses:
+        "200": {description: A JSON-RPC response, content: {application/json: {schema: {type: object}}}}
+        "202": {description: Notification accepted}
+        default: {$ref: "#/components/responses/Error"}
+    get:
+      tags: [mcp]
+      summary: Not offered; this server sends no event stream
+      responses:
+        "405": {description: Use POST}
   /v1/me:
     get:
       tags: [keys]

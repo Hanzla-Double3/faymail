@@ -192,4 +192,18 @@
 
 **Operational limits** — An address cannot change type after it is created. Replies to a send-only address bounce, so apps should set Reply-To when people may answer.
 
-See the [architecture](ARCHITECTURE.md) for release gates and the [setup guide](SETUP.md#9-repeatable-checks) for verification commands.
+
+## Phase 12 · AI assistants · Complete locally
+
+- `POST /mcp` serves the Model Context Protocol over streamable HTTP, stateless, with JSON answers and 202 for notifications. `GET /mcp` returns 405 because the server sends no event stream. It accepts protocol versions 2025-11-25, 2025-06-18 and 2025-03-26.
+- A FayMail key is the Bearer token. Admin keys get domain, mailbox and key tools; send keys send and check status; read keys list and read mail. `create_key` is marked sensitive and `revoke_key` destructive, so clients ask before running them. Each tool calls the REST route with the caller's key inside the process, so plan limits, suppressions, idempotency and the audit trail are the same as over HTTP. Sending makes an idempotency key when the assistant gives none.
+- Domain tools return the records to add: the `_faymail` TXT record while unverified and the MX record when `FAY_MX_HOST` is set. Messages come back as text without HTML, and the server's instructions tell the assistant to treat mail as data.
+- Requests with an `Origin` header must come from `FAY_PUBLIC_URL`. There is no CORS.
+- `faymail mcp --url URL` is a stdio bridge for desktop apps. It reads the key from `FAYMAIL_KEY`, forwards each message and stops when the key is refused.
+- The dashboard's **Copy for AI** button, on the Domains page and the setup checklist, copies a prompt with the account name, domains, exact DNS records, addresses, the API and MCP URLs and short API notes. It holds no keys. The Domains page now also shows the MX record.
+
+**Evidence** — The [MCP suite](tests/mcp.py) checks the handshake, version negotiation, the origin and key checks, tool lists per scope, annotations, adding and verifying a domain with its records, creating mailboxes, send-only addresses and keys, refusal through the REST rules, immediate effect of revoking a key, and the stdio bridge. A local browser check copied the prompt and confirmed that no key appears in it.
+
+**Operational limits** — Not yet tried with live assistant clients. Tool output is limited to 4 MiB. The bridge does not start sessions or streams; it relies on the server being stateless.
+
+See the [architecture](ARCHITECTURE.md) for release gates and the [setup guide](SETUP.md#10-repeatable-checks) for verification commands.
