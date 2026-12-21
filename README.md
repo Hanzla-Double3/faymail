@@ -19,7 +19,7 @@ On a Linux server with Docker, ports 25, 80 and 443 open, and a hostname pointin
 git clone https://github.com/Hanzla-Double3/faymail.git && cd faymail && ./deploy init mail.example.org && ./deploy up && ./deploy tenant-create "Example" 10737418240
 ```
 
-Open `https://mail.example.org` and sign in with the key the last step prints. The [deployment guide](docs/deployment.md) covers DNS and connecting SES or Resend.
+The last step prints the tenant's ID and an admin key for programs. Run `./deploy invite you@example.org --operator --tenant TENANT_ID --print`, open the printed link on `https://mail.example.org` and choose a password. The [deployment guide](docs/deployment.md) covers DNS and connecting SES or Resend.
 
 ## How it compares
 

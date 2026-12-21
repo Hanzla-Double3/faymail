@@ -232,4 +232,88 @@
 
 **Operational limits** — Accounts with relay settings need `./relay apply` afterwards to drop their relay block; `maintain` prints a reminder. Accounts paused before this release are warned on the next notice run; their date is at least 30 days later. Copies kept by object versioning or backups expire on their own schedule.
 
+## Phase 15 · Sending holds and new-account ramp · Complete locally
+
+- The operator can hold an account's sending when too many of its recipients bounce or complain. **Hold at hard bounces, %** and **Hold at spam complaints, %** are off until set. Each check counts recipients of sends from the last 7 days, or since the last release, once there are at least 50 (**Recipients before checking**). The complaint check also needs 2 complaints (**Complaints before checking**). Only permanent bounces count, and `not-spam` reports do not.
+- A hold stops sending only. The API and mail apps refuse new mail with `403 sending_held`, and queued mail waits. Receiving and reading keep working. The dashboard shows a banner with the numbers, and the owner is emailed. An automatic hold is also emailed to **Alert address**.
+- The tenant's page in the platform console shows its last 7 days, holds or releases sending, and lifts the ramp. Releasing restarts the count, so the same bounces cannot hold an account twice.
+- New accounts can ramp up. With **Ramp-up days** set, an account's daily limit starts at **First week's daily limit** (100 by default) and doubles every week until the ramp ends. The account's own daily limit still applies when lower. The overview shows the lower limit. Only accounts made after the ramp is turned on are covered, so existing accounts keep their limits.
+
+**Evidence** — The [SaaS suite](tests/saas.py) checks the ramp and lifting it; that nothing is held while off; the bounce threshold with soft bounces ignored; the `403` refusal; that queued mail is not claimed while held; both emails; the console's numbers; release restarting the count; the complaint threshold with `not-spam` ignored and the 2-complaint minimum; and that an operator hold emails only the owner.
+
+**Operational limits** — Holds run only in hosted mode (`FAY_MODE=saas`). Emails need the system send key. Rates depend on provider callbacks, so a tenant without them is never held for bounces. Sends older than `FAY_RETENTION_DAYS` are gone, so a retention under 7 days shortens the window. The numbers are FayMail's own and separate from any provider's enforcement.
+
+## Phase 16 · Platform sending through Amazon SES · Complete locally
+
+- An operator can let tenants without relay settings send through the operator's own SES account. Each FayMail tenant becomes an SES tenant with its own suppression list and reputation, so SES pauses one tenant instead of the whole account. See [the deployment guide](docs/deployment.md#send-for-your-tenants-through-your-own-amazon-ses) for the IAM policy and settings.
+- Each verified domain becomes an SES identity with Easy DKIM. The dashboard and AI assistants list its three DKIM records, and the domain shows **Sending: waiting for DKIM** until SES finds them. Until then sends get `409 sending_domain_pending` (`451 4.7.0` from mail apps). A domain that is already an SES identity outside FayMail is never used or removed.
+- Mail carries the SES tenant, the shared configuration set and message tags naming the send and the tenant. Events arrive on one SNS topic and are matched under that tenant like any other.
+- When SES pauses a tenant, FayMail holds its sending with reason `provider` and SES's cause, and emails the owner and **Alert address**. SES lifting the pause releases only that hold.
+- Deleting a domain or an account removes what FayMail made in SES.
+- The new-account ramp now starts when it is turned on, so it never covers accounts made before.
+
+**Evidence** — The [sending suite](tests/sending.py) runs a fake SES API and checks the SES tenant and its configuration set, the tagged identity, the DKIM records in the dashboard, `sending_domain_pending`, the platform login and headers through the real relay, platform events with topic pinning and tenant tags, a pause holding and its end releasing only itself, a foreign identity marked as a conflict and left alone, and cleanup after deleting a domain and an account. The [SaaS suite](tests/saas.py) checks that the ramp leaves older accounts alone.
+
+**Operational limits** — Not yet tested against a live SES account. Pauses are read every 10 minutes (`FAY_SES_STATUS_SECONDS`) and the sync runs every minute (`FAY_SES_SYNC_SECONDS`). Only one region and one configuration set are supported.
+
+## Phase 17 · Batch sending · Complete locally
+
+- `POST /v1/send/batch` queues up to 100 messages from the key's mailbox in one request, for reminders, reports and other mail that goes to many people one by one. Each message has the same fields and checks as a single send, except attachments.
+- The batch is queued whole or not at all. An error names the failing message, as in `{"error":"daily_recipient_limit","index":2}`, and limits count the whole batch.
+- Message `n` gets the idempotency key `{key}/{n}`. Repeating a batch returns the same jobs, and changing one message returns `409 idempotency_key_reused` with its index.
+
+**Evidence** — The [sending suite](tests/sending.py) checks the key and scope, empty, oversized and malformed batches, an invalid message and an attachment by index, delivery of each message with its own Cc, HTML and Reply-To, replay, per-message keys, a changed message, and that a suppression or the daily limit in the last message queues nothing and spends nothing.
+
+**Operational limits** — A batch body may be 3 MiB. Messages are queued in order in one transaction, so a batch holds the tenant's sending lock for its length.
+
+## Phase 18 · Operator-managed sending · Complete locally
+
+- In hosted mode the operator owns sending providers. A tenant's Sending page shows who sends its mail (the service, or a provider the service set up for it) and keeps its limits and blocked addresses. Changing the provider or its delivery reports returns `403 managed_by_operator`.
+- The console's tenant page shows the tenant's provider, gives it its own Resend or SES account, replaces its credentials, moves it back to the service's sending, and saves its delivery reports. Each change is audited with the operator as actor. Activate provider changes with `./deploy relay`.
+- Limits belong to the operator too: in hosted mode a tenant's storage and daily limits are read-only, and changing them returns `403 managed_by_operator`, also for tenants the operator made. The operator sets them on the tenant's console page.
+- The operator can change an account's owner email from its console page. The address is stored in lower case, must be unused, and the change shows in the account's Activity.
+- Platform settings starts with a **Server** card: the mode, where mail is stored, and whether platform sending, its delivery reports and automatic domain setup are on.
+- Self-hosted servers are unchanged: the admin sets the provider as before.
+
+**Evidence** — The [SaaS suite](tests/saas.py) checks the refusals and the overview flags, key and tenant checks on the console routes, a provider set, removed and set again, callbacks with their registration path, that no credential comes back, the audit trail, owner email changes, and the server card. The [dashboard suite](tests/dashboard.py) covers the self-hosted Sending page.
+
 See the [architecture](ARCHITECTURE.md) for release gates and the [setup guide](SETUP.md#10-repeatable-checks) for verification commands.
+
+## Phase 19 · Self-hosted Server page · Complete locally
+
+- On a self-hosted server each tenant's dashboard has a **Server** page: where mail is stored, whether mail apps and platform sending are on, the tenant's own provider, and the commands that apply changes (`./deploy relay`, `./relay apply`, `./deploy up`). It points the admin to the operator console for server-wide settings.
+- The Sending page shows whether the saved provider is running: **Waiting for relay restart** until `./relay apply` or `./deploy relay` starts the relay with the current credentials. The API reports this as `relay_active` in `GET /v1/admin` and in `GET /v1/admin/server`.
+- In hosted mode the page is hidden and `GET /v1/admin/server` returns `403 managed_by_operator`, because it shows the operator's setup.
+- Signing in to the operator console still uses the platform key with **Add another key**; both stay signed in together.
+
+**Evidence** — The [sending suite](tests/sending.py) checks the server summary before any provider, `relay_active` false after saving and true once `./relay apply` runs, that no credential comes back, and that a mailbox key is refused. The [SaaS suite](tests/saas.py) checks the hosted refusal. The [dashboard suite](tests/dashboard.py) renders the page at desktop and phone widths.
+
+## Phase 20 · Password sign-in · Complete locally
+
+The first of four steps that replace pasted keys as the way people sign in. API keys stay for programs.
+
+- People sign in with an email address and password. One sign-in opens every tenant the person runs and, for operators, the console, side by side as before.
+- `faymail invite EMAIL [--operator] [--tenant ID]... [--print]` adds a person and emails (or prints) a link to choose a password. It works once, within 7 days.
+- Passwords have 12 to 128 characters. The 10,000 most common passwords of that length are refused, and so are passwords containing the address. They are stored as argon2id hashes.
+- **Forgot password?** emails a one-hour link. A new password ends the person's other sessions.
+- Ten wrong passwords in 15 minutes lock the sign-in for 15 minutes. Each client address gets 60 attempts an hour. Failures are logged for fail2ban without the address.
+- The console lists who signs in and when they last did; a tenant's Activity names the person instead of a key prefix.
+- `FAY_KEY_SIGNIN=off` turns off pasting keys into the sign-in page. It stays on until everyone has a password.
+
+Next: mailbox users with the same password for mail apps (L2), email-code two-step sign-in (L3), and hosted sign-up with a password (L4).
+
+**Evidence** — The [SaaS suite](tests/saas.py) checks invitations, link use and reuse, every password rule, sign-in for both a tenant and the console, case-insensitive addresses, that the bound keys stay out of the key list and cannot be revoked as keys, lockout, reset by email, sessions ending on a new password, and `FAY_KEY_SIGNIN=off`. The [dashboard suite](tests/dashboard.py) signs in with a password in the browser, chooses a password from a link and checks the sign-in, key and reset pages at desktop and phone widths. Unit tests cover the password rules and hashing.
+
+## Phase 21 · People and mailbox users · Complete locally
+
+Step two of the login rework.
+
+- A **People** page lists who signs in to a tenant. Admins add other admins by email, and mailbox users who sign in as a mailbox's address.
+- A mailbox user's password also signs in IMAP and SMTP for that mailbox. Wrong passwords there count toward the same lock as the dashboard. Mail-app keys never open a browser session.
+- New people get a link to choose a password. It is emailed to the recovery address, or the sign-in address without one. When the server cannot send mail and the person signs in nowhere else, the link is shown to the admin once instead. **Send password link** only ever emails.
+- **Forgot password?** for a mailbox goes to its recovery address.
+- **Your account** changes the person's password (which signs them out everywhere) and recovery address (which needs the password and tells the old address).
+- Removing a person takes away their access to this tenant only.
+- Also fixed: link requests cleaned up every link older than a day, which would have cut invitation links short.
+
+**Evidence** — The [IMAP suite](tests/imap.py) signs in to IMAP and SMTP with a mailbox user's password, refuses it for another mailbox and after removal, and adds the person back without a new link. The [SaaS suite](tests/saas.py) covers adding admins and mailbox users, links at recovery addresses, refusals, removing others but not oneself, account settings with the current password, the notice to the old recovery address, and a password change ending sessions. The [dashboard suite](tests/dashboard.py) adds a mailbox user and changes a recovery address in the browser, and renders both pages at both widths.

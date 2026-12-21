@@ -18,6 +18,7 @@ tags:
   - {name: send, description: "Send mail. Needs a mail:send key."}
   - {name: push, description: "Browser push. Needs a mail:read key with push_register."}
   - {name: keys, description: Check a key or use it in a browser session.}
+  - {name: accounts, description: "Dashboard sign-in with an email address and password. API keys stay for programs."}
   - {name: admin, description: Tenant settings. Needs an admin key.}
   - {name: hosted, description: "Product information, sign-up and email sign-in. Sign-up routes exist only with FAY_MODE=saas."}
   - {name: platform, description: "The operator's console. Needs a platform key (fp_) from faymail platform-key, or its session."}
@@ -57,7 +58,7 @@ paths:
     get:
       tags: [keys]
       summary: Describe the key in use
-      description: "`paused` is null, or the pause's start, the end of reading (`reading_until`), whether reading still works, the upgrade link and when the account will be deleted (`deletes_at`, null when it will not). Session lists carry the same field per key."
+      description: "`paused` is null, or the pause's start, the end of reading (`reading_until`), whether reading still works, the upgrade link and when the account will be deleted (`deletes_at`, null when it will not). `sending_held` is null, or why sending is held: `reason` (bounces, complaints or operator), `since` and, for automatic holds, the 7-day `recipients`, `bounces` and `complaints`. Session lists carry the same fields per key."
       responses: &read
         "200": {$ref: "#/components/responses/Done"}
         default: {$ref: "#/components/responses/Error"}
@@ -81,6 +82,7 @@ paths:
     post:
       tags: [keys]
       summary: Exchange a key for a 12-hour HttpOnly cookie
+      description: "403 key_sign_in_off when the server sets FAY_KEY_SIGNIN=off. The key still works as a bearer token."
       responses: *read
     get:
       tags: [keys]
@@ -185,7 +187,7 @@ paths:
         required: true
         content:
           application/json:
-            schema:
+            schema: &message
               type: object
               additionalProperties: false
               required: [to, subject]
@@ -236,7 +238,7 @@ paths:
           description: Queued, or the existing job
           content:
             application/json:
-              schema:
+              schema: &job
                 type: object
                 required: [id, status, message_id]
                 properties:
@@ -250,6 +252,41 @@ paths:
       parameters: &before
         - {name: before, in: query, description: Return entries older than this one., schema: {type: string, format: uuid}}
       responses: *read
+  /v1/send/batch:
+    post:
+      tags: [send]
+      summary: Queue up to 100 messages at once
+      description: |
+        Each message is checked and limited like a single send, and all come from the key's mailbox.
+        The batch is queued whole or not at all. An error names the failing message by its position,
+        as in `{"error":"recipient_suppressed","index":2}`. Each message's idempotency key is the
+        batch key with `/` and its position added (`orders-42/0`, `orders-42/1`, …), so repeating
+        the batch returns the same jobs. Attachments are not allowed, and the body may be 3 MiB.
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema: {type: string, minLength: 1, maxLength: 250}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: array
+              minItems: 1
+              maxItems: 100
+              items: *message
+      responses:
+        "202":
+          description: Queued, or the existing jobs, in the order sent
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: {type: array, items: *job}
+        default: {$ref: "#/components/responses/Error"}
   /v1/send/{id}:
     parameters: *uuid
     get:
@@ -298,11 +335,51 @@ paths:
     get:
       tags: [admin]
       summary: Get all tenant settings, usage and recent activity
+      description: "With platform sending, each domain has `ses_state` (null, pending, verified or conflict) and `ses_dkim`, the tokens of its three DKIM CNAME records: `TOKEN._domainkey.DOMAIN` pointing to `TOKEN.dkim.amazonses.com`. `members` lists who signs in to this tenant with a password, one entry per person (`identity_id`, `email`, `recovery_email`, `admin`, `mailbox_id`, `password_set`, `last_sign_in_at`, `key_ids`); their keys are not in `keys`. `people` is the same per key, kept for older dashboards. `relay_active` is null without an own provider, false until `./relay apply` starts the saved settings, then true."
+      responses: *read
+  /v1/admin/people:
+    post:
+      tags: [admin]
+      summary: Let a person sign in to this tenant
+      description: "Send `email` to add an admin, or `mailbox_id` to let someone sign in as that mailbox's address; its password also signs in IMAP and SMTP. `recovery_email` is where password links go (required in the dashboard for mailbox users; 400 recovery_is_sign_in when it is the sign-in itself). A new person, or one without a password, gets a set-password link that works once within 7 days: `password_link` is `{emailed_to}`, or `{link}` when this server cannot send mail and the person signs in nowhere else. Someone who already has a password just gains the access. 409 already_exists."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                email: {type: string, maxLength: 254}
+                mailbox_id: {type: string, format: uuid}
+                recovery_email: {type: string, maxLength: 254}
+      responses: *read
+  /v1/admin/people/{id}:
+    parameters: &person
+      - {name: id, in: path, required: true, schema: {type: string, format: uuid}, description: The person's identity_id from `members` in GET /v1/admin.}
+    delete:
+      tags: [admin]
+      summary: Take away a person's access to this tenant
+      description: Their sign-in stays for any other tenant. 409 cannot_remove_self.
+      responses: *read
+  /v1/admin/people/{id}/link:
+    parameters: *person
+    post:
+      tags: [admin]
+      summary: Email a person a new set-password link
+      description: "Goes to their recovery address, or their sign-in address without one; it is never returned to the admin. 503 system_mail_unavailable when this server cannot send mail. 429 too_many_links after three in an hour."
+      responses: *read
+  /v1/admin/server:
+    get:
+      tags: [admin]
+      summary: See what this self-hosted server runs
+      description: "Self-hosted only; 403 managed_by_operator in hosted mode. The mail storage, mail-app access, platform sending, and this tenant's own provider with `active` (false until `./relay apply` starts it). Secrets are never returned."
       responses: *read
   /v1/admin/quota:
     put:
       tags: [admin]
       summary: Set the tenant's storage limit
+      description: Self-hosted tenants without a plan only. 403 managed_by_platform on a plan; 403 managed_by_operator in hosted mode, where the operator sets limits.
       requestBody:
         required: true
         content:
@@ -445,12 +522,12 @@ paths:
     put:
       tags: [admin]
       summary: Save the provider used for sending
-      description: An operator activates changes with ./deploy relay.
+      description: An operator activates changes with ./deploy relay. In hosted mode only the operator sets providers, so this returns 403 managed_by_operator.
       requestBody:
         required: true
         content:
           application/json:
-            schema:
+            schema: &relay
               type: object
               additionalProperties: false
               required: [provider, password]
@@ -468,6 +545,7 @@ paths:
     put:
       tags: [admin]
       summary: Set the daily recipient limit
+      description: Self-hosted tenants without a plan only. 403 managed_by_platform on a plan; 403 managed_by_operator in hosted mode, where the operator sets limits.
       requestBody:
         required: true
         content:
@@ -482,11 +560,12 @@ paths:
     put:
       tags: [admin]
       summary: Save a Resend signing secret or an SNS topic
+      description: In hosted mode only the operator sets these, so this returns 403 managed_by_operator.
       requestBody:
         required: true
         content:
           application/json:
-            schema:
+            schema: &callback
               type: object
               additionalProperties: false
               required: [provider]
@@ -605,10 +684,113 @@ paths:
               properties:
                 token: {type: string, pattern: "^fl_[0-9a-f]{64}$", writeOnly: true}
       responses: *read
+  /v1/signin:
+    post:
+      tags: [accounts]
+      summary: Sign in with an email address and password
+      description: "Sets a 12-hour HttpOnly session cookie for every account the person can open: each tenant they run and, for operators, the platform console. Returns them as `keys`, like GET /v1/session. 401 wrong_password for unknown addresses and wrong passwords alike; 429 account_locked for 15 minutes after ten wrong passwords in 15 minutes; 429 too_many_attempts after 60 attempts from one client address in an hour; 403 no_access when nothing is left to open. Failures are logged as `Failed sign-in: service=web ip=...` without the address."
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [email, password]
+              properties:
+                email: {type: string, maxLength: 254}
+                password: {type: string, writeOnly: true}
+      responses: *read
+  /v1/password/link:
+    post:
+      tags: [accounts]
+      summary: Check a set-password link
+      description: Returns the `email` the link is for. 410 link_expired once it is used or after it expires.
+      security: []
+      requestBody: *link
+      responses: *read
+  /v1/password:
+    post:
+      tags: [accounts]
+      summary: Use a set-password link
+      description: "Sets the password, ends every session the person had, and signs this browser in like POST /v1/signin. Passwords have 12 to 128 characters without line breaks; 400 password_too_short, password_invalid, password_has_email (contains the address or its part before @) or password_too_common (one of the 10,000 most common passwords that long)."
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [token, password]
+              properties:
+                token: {type: string, pattern: "^fl_[0-9a-f]{64}$", writeOnly: true}
+                password: {type: string, minLength: 12, maxLength: 128, writeOnly: true}
+      responses: *read
+  /v1/password/forgot:
+    post:
+      tags: [accounts]
+      summary: Email a link to choose a new password
+      description: "Always 202 for valid addresses; unknown ones get no mail. Links work once, within an hour; three per address and hour. 503 reset_unavailable without FAY_PUBLIC_URL, 503 system_mail_unavailable without FAY_SYSTEM_SEND_KEY."
+      security: []
+      requestBody: *email
+      responses: *accepted
+  /v1/account:
+    get:
+      tags: [accounts]
+      summary: See the signed-in person's own settings
+      description: "`email`, `recovery_email` and `password_set_at` for the person behind the session named in X-FayMail-Key. 404 not_a_person for a session from a pasted key."
+      security: [{session: []}]
+      responses: *read
+  /v1/account/password:
+    put:
+      tags: [accounts]
+      summary: Change your password
+      description: "Needs the current password (403 wrong_password, counted toward the lock). The same rules as POST /v1/password. Ends every session, then signs this browser in again and returns `keys`. For a mailbox user it is also the mail-app password."
+      security: [{session: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [current, password]
+              properties:
+                current: {type: string, writeOnly: true}
+                password: {type: string, minLength: 12, maxLength: 128, writeOnly: true}
+      responses: *read
+  /v1/account/recovery:
+    put:
+      tags: [accounts]
+      summary: Change where password reset links go
+      description: "Needs the current password. `null` removes the recovery address, so links go to the sign-in address. 400 recovery_is_sign_in when it equals the sign-in. The previous recovery address is emailed about the change when the server can send mail."
+      security: [{session: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [password]
+              properties:
+                password: {type: string, writeOnly: true}
+                recovery_email: {type: [string, "null"], maxLength: 254}
+      responses: *read
+  /v1/platform/identities:
+    get:
+      tags: [platform]
+      summary: List the people who sign in with a password
+      description: "Each with `email`, `password_set` and `last_sign_in_at`. Add people with `faymail invite`."
+      security: [{key: []}, {session: []}]
+      responses: *read
   /v1/platform/session:
     post:
       tags: [platform]
       summary: Exchange a platform key for a 12-hour HttpOnly cookie
+      description: "403 key_sign_in_off when the server sets FAY_KEY_SIGNIN=off."
       responses: *read
     delete:
       tags: [platform]
@@ -650,6 +832,13 @@ paths:
                 pause_grace_days: {type: integer, minimum: 0, maximum: 365, description: "Days a paused account can still read its mail. After that, reading stops and new mail is refused for now."}
                 upgrade_url: {type: [string, "null"], maxLength: 500, description: "An https or site-relative link for the dashboard's Upgrade button. ?tenant= and the account's ID are added."}
                 delete_paused_days: {type: [integer, "null"], minimum: 31, maximum: 3650, description: "Days after pausing that an unpaid trial account is deleted with its mail. Owners are emailed 30, 7 and 1 day before, and the date never moves earlier once announced. Null, the default, keeps paused accounts."}
+                hold_bounce_percent: {type: [number, "null"], minimum: 0.01, maximum: 100, description: "Hold an account's sending when hard bounces pass this share of its recipients over the last 7 days. Null, the default, turns the check off. Hosted mode only."}
+                hold_complaint_percent: {type: [number, "null"], minimum: 0.001, maximum: 100, description: "The same for spam complaints. Null, the default, turns the check off."}
+                hold_min_recipients: {type: integer, minimum: 1, maximum: 1000000, default: 50, description: "Fewer recipients than this in the window never cause a hold."}
+                hold_min_complaints: {type: integer, minimum: 1, maximum: 1000, default: 2, description: "Complaints needed before the complaint check applies."}
+                alert_email: {type: [string, "null"], maxLength: 320, description: "Told by email about every automatic hold, through the system send key."}
+                ramp_days: {type: [integer, "null"], minimum: 1, maximum: 365, description: "Days after an account is created that its daily limit ramps up. Only accounts created after the ramp is turned on are covered; `ramp_since` reports when that was. Null, the default, turns the ramp off."}
+                ramp_daily_recipients: {type: integer, minimum: 1, maximum: 1000000, default: 100, description: "The daily limit in the ramp's first week. It doubles every week, and the account's own daily limit applies when lower."}
                 plans:
                   type: array
                   maxItems: 4
@@ -684,7 +873,7 @@ paths:
     get:
       tags: [platform]
       summary: List every tenant with its plan and usage
-      description: No credentials, mailbox addresses or mail.
+      description: "No credentials, mailbox addresses or mail. Each tenant carries `daily_limit` (lower than `daily_recipients` during the ramp), `send_held_at`, `send_hold`, `ramp_lifted` and `sending`: recipients, hard bounces and complaints over the last 7 days or since sending was last released."
       security: [{key: []}, {session: []}]
       responses: *read
   /v1/platform/tenants/{id}:
@@ -713,6 +902,56 @@ paths:
                 max_domains: {type: [integer, "null"], minimum: 0, description: Null removes the limit.}
                 suspended: {type: boolean}
                 paused: {type: boolean, description: "True pauses the account. False ends a pause, as billing does after payment; refused for a trial that has ended, which needs a new plan or a later trial end. A new plan or a later trial end also ends a pause."}
+                send_held: {type: boolean, description: "True holds sending; queued mail waits. False releases any hold and restarts the 7-day count, so the same bounces cannot hold again."}
+                ramp_lifted: {type: boolean, description: "True gives a new account its full daily limit at once."}
+                owner_email: {type: string, format: email, maxLength: 254, description: "Where sign-in links and account emails go. Stored in lower case; 409 when another account uses it."}
+      responses: *read
+  /v1/platform/tenants/{id}/sending:
+    parameters: *uuid
+    get:
+      tags: [platform]
+      summary: See who sends a tenant's mail and its provider callbacks
+      description: "`relay` is the tenant's own provider, or null when it uses platform sending (`platform_sending`) or has none. Credentials are never returned. Each callback has the `path` to register with the provider."
+      security: [{key: []}, {session: []}]
+      responses: *read
+  /v1/platform/tenants/{id}/relay:
+    parameters: *uuid
+    put:
+      tags: [platform]
+      summary: Give a tenant its own sending provider
+      description: Same body as PUT /v1/admin/relay. Activate it with ./deploy relay.
+      security: [{key: []}, {session: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: *relay
+      responses: *read
+    delete:
+      tags: [platform]
+      summary: Move a tenant back to platform sending
+      description: 404 when the tenant has no provider of its own. Activate it with ./deploy relay.
+      security: [{key: []}, {session: []}]
+      responses: *read
+  /v1/platform/tenants/{id}/callbacks:
+    parameters: *uuid
+    put:
+      tags: [platform]
+      summary: Save a tenant's Resend signing secret or SNS topic
+      description: Same body as PUT /v1/admin/callbacks. Returns the `path` to register with the provider.
+      security: [{key: []}, {session: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: *callback
+      responses: *read
+  /v1/platform/server:
+    get:
+      tags: [platform]
+      summary: See what the server runs on
+      description: "The mode, mail storage, mail-app access and platform sending (`provider`, `region`, `configuration_set`, and whether delivery reports and automatic domain setup are on). Secrets are never returned."
+      security: [{key: []}, {session: []}]
       responses: *read
   /v1/callbacks/resend/{tenant}:
     parameters: &tenant
@@ -727,6 +966,13 @@ paths:
     post:
       tags: [callbacks]
       summary: Receive a signed SNS message about SES
+      security: []
+      responses: *read
+  /v1/callbacks/ses-platform:
+    post:
+      tags: [callbacks]
+      summary: Receive a signed SNS message about platform sending
+      description: "Events from the platform relay's configuration set, signed by the topic in FAY_PLATFORM_SES_TOPIC_ARN. The worker tags each message with its tenant, and events only match that tenant's sends. 404 when platform sending has no topic."
       security: []
       responses: *read
 
@@ -749,8 +995,10 @@ components:
       description: |
         400 invalid request, 401 invalid key, 402 account_paused (a paused
         account may sign in, look and, during its grace period, read mail, but
-        not send or change anything), 403 wrong scope, 404 not found or not
-        yours, 409 conflict, 422 suppressed recipient, 429 limit reached, 503 a
+        not send or change anything), 403 wrong scope or sending_held (too many
+        bounces or complaints, or held by the operator), 404 not found or not
+        yours, 409 conflict (sending_domain_pending until SES finds a platform
+        domain's DKIM records), 422 suppressed recipient, 429 limit reached, 503 a
         dependency is down.
       content:
         application/json:

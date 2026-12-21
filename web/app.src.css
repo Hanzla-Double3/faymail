@@ -111,6 +111,10 @@
 
   /* The page title already separates the first section. */
   .section ~ .section { @apply pt-10; }
+  /* Two sections side by side on wide screens, spaced like stacked ones. */
+  .columns { @apply grid gap-x-10 gap-y-10 lg:grid-cols-2; }
+  .section ~ .columns, .columns ~ .section { @apply pt-10; }
+  .columns > .section { @apply pt-0; }
 
   dialog.box {
     @apply m-auto w-[min(27rem,calc(100vw-2rem))] rounded-lg border border-line bg-raise p-5 text-ink shadow-xl;

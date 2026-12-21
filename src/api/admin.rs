@@ -35,6 +35,50 @@ pub(super) async fn overview(Admin(mut g): Admin, State(app): State<App>) -> Rep
         .fetch_one(&mut *g.tx)
         .await?;
     value["access"] = app.site.access();
+    // Hosted tenants see who sends for them but cannot change it.
+    value["sending_managed"] = json!(app.site.saas);
+    value["platform_sending"] = json!(app.platform.is_some());
+    value["relay_active"] = json!(relay_active(&mut g).await?);
+    value["members"] = super::people::members(&mut g).await?;
+    // People who sign in with a password. Their keys are not in `keys`.
+    value["people"] = sqlx::query_scalar("SELECT fay_tenant_people($1)")
+        .bind(g.tenant)
+        .fetch_one(&mut *g.tx)
+        .await?;
+    g.finish(value).await
+}
+
+/// Whether `./relay apply` has started this tenant's current relay. Saved
+/// provider settings only take effect once their socket exists.
+async fn relay_active(g: &mut Grant) -> Result<Option<bool>, Error> {
+    let version: Option<Uuid> =
+        sqlx::query_scalar("SELECT version FROM relay_settings WHERE tenant_id=$1")
+            .bind(g.tenant)
+            .fetch_optional(&mut *g.tx)
+            .await?;
+    Ok(version.map(|v| relay::socket(g.tenant, v).exists()))
+}
+
+/// What this self-hosted server runs, for the tenant admin who also runs it.
+/// Hosted tenants don't see the operator's setup.
+pub(super) async fn server(Admin(mut g): Admin, State(app): State<App>) -> Reply {
+    if app.site.saas {
+        return Err(OPERATOR);
+    }
+    let storage = std::env::var("FAY_STORAGE").unwrap_or_else(|_| "local".into());
+    let provider: Option<(String, Option<String>)> =
+        sqlx::query_as("SELECT provider,region FROM relay_settings WHERE tenant_id=$1")
+            .bind(g.tenant)
+            .fetch_optional(&mut *g.tx)
+            .await?;
+    let active = relay_active(&mut g).await?;
+    let value = json!({
+        "mode": "self-hosted",
+        "storage": {"backend": storage, "bucket": std::env::var("S3_BUCKET").ok().filter(|_| storage == "s3")},
+        "access": app.site.access(),
+        "platform_sending": (*app.platform).as_ref().map(|p| p.describe()),
+        "relay": provider.map(|(p, region)| json!({"provider": p, "region": region, "active": active == Some(true)})),
+    });
     g.finish(value).await
 }
 
@@ -44,7 +88,12 @@ pub(super) struct Quota {
     quota_bytes: i64,
 }
 /// Tenants on a hosted plan get their limits from the platform.
-async fn self_managed(g: &mut Grant) -> Result<(), Error> {
+/// Only self-hosted tenants without a plan set their own limits. In hosted
+/// mode the operator sets them from the console.
+async fn self_managed(g: &mut Grant, app: &App) -> Result<(), Error> {
+    if app.site.saas {
+        return Err(OPERATOR);
+    }
     let plan: Option<String> =
         sqlx::query_scalar("SELECT plan FROM tenants WHERE tenant_id=$1 FOR UPDATE")
             .bind(g.tenant)
@@ -74,8 +123,12 @@ async fn within_plan(g: &mut Grant, what: &str) -> Result<(), Error> {
     }
 }
 
-pub(super) async fn quota(Admin(mut g): Admin, Json(req): Json<Quota>) -> Reply {
-    self_managed(&mut g).await?;
+pub(super) async fn quota(
+    Admin(mut g): Admin,
+    State(app): State<App>,
+    Json(req): Json<Quota>,
+) -> Reply {
+    self_managed(&mut g, &app).await?;
     sqlx::query("UPDATE tenants SET quota_bytes=$1 WHERE tenant_id=$2")
         .bind(req.quota_bytes)
         .bind(g.tenant)
@@ -314,7 +367,7 @@ pub(super) async fn issue(
 }
 
 pub(super) async fn revoke(Admin(mut g): Admin, Path(id): Path<Uuid>) -> Reply {
-    sqlx::query("UPDATE api_keys SET revoked_at=coalesce(revoked_at,now()) WHERE tenant_id=$1 AND key_id=$2 RETURNING key_id")
+    sqlx::query("UPDATE api_keys SET revoked_at=coalesce(revoked_at,now()) WHERE tenant_id=$1 AND key_id=$2 AND identity_id IS NULL RETURNING key_id")
         .bind(g.tenant).bind(id).fetch_one(&mut *g.tx).await?;
     g.change("key.revoked", id.to_string(), json!({"revoked":true}))
         .await
@@ -364,19 +417,54 @@ fn credentials(req: &Relay) -> Result<Value, Error> {
     Ok(json!({"username":username,"password":req.password}))
 }
 
+/// In hosted mode the operator manages sending providers and their callbacks.
+pub(super) const OPERATOR: Error = Error(StatusCode::FORBIDDEN, "managed_by_operator");
+
 pub(super) async fn relay(
     Admin(mut g): Admin,
     State(app): State<App>,
     Json(req): Json<Relay>,
 ) -> Reply {
-    let context = relay::context(g.tenant, &req.provider, req.region.as_deref());
-    let secret = credentials(&req)?.to_string();
+    if app.site.saas {
+        return Err(OPERATOR);
+    }
+    save_relay(&mut g.tx, &app, g.tenant, Some(g.key), &req).await?;
+    g.finish(json!({"configured":true})).await
+}
+
+/// Seals and stores a tenant's own relay, with an audit row. A missing actor
+/// is the operator.
+pub(super) async fn save_relay(
+    tx: &mut sqlx::Transaction<'static, sqlx::Postgres>,
+    app: &App,
+    tenant: Uuid,
+    actor: Option<Uuid>,
+    req: &Relay,
+) -> Result<(), Error> {
+    let context = relay::context(tenant, &req.provider, req.region.as_deref());
+    let secret = credentials(req)?.to_string();
     let sealed = secrets::seal(&app.master, &context, secret.as_bytes()).map_err(|_| SEALING)?;
     sqlx::query("INSERT INTO relay_settings(tenant_id,provider,region,encrypted_credentials,configuration_set) VALUES($1,$2,$3,$4,$5)
         ON CONFLICT(tenant_id) DO UPDATE SET provider=$2,region=$3,encrypted_credentials=$4,configuration_set=$5,version=gen_random_uuid(),updated_at=now()")
-        .bind(g.tenant).bind(&req.provider).bind(&req.region).bind(sealed).bind(&req.configuration_set).execute(&mut *g.tx).await?;
-    g.change("relay.updated", req.provider, json!({"configured":true}))
-        .await
+        .bind(tenant).bind(&req.provider).bind(&req.region).bind(sealed).bind(&req.configuration_set).execute(&mut **tx).await?;
+    audit(tx, tenant, actor, "relay.updated", &req.provider).await
+}
+
+pub(super) async fn audit(
+    tx: &mut sqlx::Transaction<'static, sqlx::Postgres>,
+    tenant: Uuid,
+    actor: Option<Uuid>,
+    action: &str,
+    subject: &str,
+) -> Result<(), Error> {
+    sqlx::query("INSERT INTO audit_events(tenant_id,actor,action,subject) VALUES($1,$2,$3,$4)")
+        .bind(tenant)
+        .bind(actor)
+        .bind(action)
+        .bind(subject)
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
 }
 
 #[derive(Deserialize)]
@@ -384,8 +472,12 @@ pub(super) async fn relay(
 pub(super) struct Sending {
     daily_recipients: i32,
 }
-pub(super) async fn sending(Admin(mut g): Admin, Json(req): Json<Sending>) -> Reply {
-    self_managed(&mut g).await?;
+pub(super) async fn sending(
+    Admin(mut g): Admin,
+    State(app): State<App>,
+    Json(req): Json<Sending>,
+) -> Reply {
+    self_managed(&mut g, &app).await?;
     sqlx::query("UPDATE tenants SET daily_recipients=$1 WHERE tenant_id=$2")
         .bind(req.daily_recipients)
         .bind(g.tenant)
@@ -407,10 +499,26 @@ pub(super) async fn callbacks(
     State(app): State<App>,
     Json(req): Json<Callback>,
 ) -> Reply {
+    if app.site.saas {
+        return Err(OPERATOR);
+    }
+    let path = save_callback(&mut g.tx, &app, g.tenant, Some(g.key), req).await?;
+    g.finish(json!({"path":path})).await
+}
+
+/// Stores a tenant's provider callback settings and returns the URL path to
+/// register with the provider.
+pub(super) async fn save_callback(
+    tx: &mut sqlx::Transaction<'static, sqlx::Postgres>,
+    app: &App,
+    tenant: Uuid,
+    actor: Option<Uuid>,
+    req: Callback,
+) -> Result<String, Error> {
     let (provider, topic, sealed) = match req {
         Callback::Resend { signing_secret } => {
             let key = super::callbacks::signing_key(&signing_secret).ok_or(INVALID)?;
-            let context = super::callbacks::context(g.tenant);
+            let context = super::callbacks::context(tenant);
             let sealed = secrets::seal(&app.master, &context, &key).map_err(|_| SEALING)?;
             ("resend", None, Some(sealed))
         }
@@ -421,10 +529,9 @@ pub(super) async fn callbacks(
     };
     sqlx::query("INSERT INTO callback_settings(tenant_id,provider,topic_arn,encrypted_secret) VALUES($1,$2,$3,$4)
         ON CONFLICT(tenant_id,provider) DO UPDATE SET topic_arn=$3,encrypted_secret=$4,updated_at=now()")
-        .bind(g.tenant).bind(provider).bind(topic).bind(sealed).execute(&mut *g.tx).await?;
-    let path = format!("/v1/callbacks/{provider}/{}", g.tenant);
-    g.change("callback.updated", provider.into(), json!({"path":path}))
-        .await
+        .bind(tenant).bind(provider).bind(topic).bind(sealed).execute(&mut **tx).await?;
+    audit(tx, tenant, actor, "callback.updated", provider).await?;
+    Ok(format!("/v1/callbacks/{provider}/{tenant}"))
 }
 
 #[derive(Deserialize)]

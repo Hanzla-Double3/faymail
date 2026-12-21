@@ -2,13 +2,13 @@
 import { adminViews } from "./admin.js";
 import { mailViews, onPush } from "./mail.js";
 import { platformViews } from "./platform.js";
-import { ApiError, bones, button, confirm, field, form, h, icon, page, request, secret, session, toast } from "./ui.js";
+import { ApiError, bones, button, confirm, field, form, h, icon, page, request, secret, section, session, toast } from "./ui.js";
 
 const root = document.getElementById("app");
 const SECTIONS = [
   ["overview", "Overview", "home"], ["domains", "Domains", "globe"], ["mailboxes", "Mailboxes", "box"],
-  ["keys", "Keys", "key"], ["sending", "Sending", "send"], ["notifications", "Notifications", "bell"],
-  ["activity", "Activity", "list"],
+  ["keys", "Keys", "key"], ["people", "People", "users"], ["sending", "Sending", "send"], ["notifications", "Notifications", "bell"],
+  ["activity", "Activity", "list"], ["server", "Server", "server"],
 ];
 
 /** Read and send keys for the same mailbox appear as one mailbox. */
@@ -48,6 +48,13 @@ export async function signIn(token) {
   return key;
 }
 
+/** Signs in with an email and password: a session for each account it opens. */
+async function passwordSignIn(email, password) {
+  const { keys } = await request(null, "POST", "signin", { body: { email: email.trim(), password } });
+  await reload();
+  return keys[0];
+}
+
 async function signOut(keys) {
   for (const key of keys) await request(key, "DELETE", "session");
   await reload();
@@ -57,7 +64,7 @@ async function signOut(keys) {
 session.onEnd = (key) => {
   if (!session.keys.includes(key)) return;
   session.keys = session.keys.filter((k) => k !== key);
-  toast(`The session for ${key.address ?? key.tenant} has ended. Sign in again with a valid key.`);
+  toast(`The session for ${key.address ?? key.tenant} has ended. Sign in again.`);
   // Another key may still open this page. If none does, render moves on.
   current?.stop?.();
   current = null;
@@ -84,29 +91,139 @@ function emailForm() {
   return h("div", { class: "space-y-4" }, node, done);
 }
 
+const brand = (title) => h("div", { class: "mb-6 flex items-center gap-2.5" }, h("img", { src: "/icon.svg", alt: "", class: "size-7" }),
+  h("h1", { tabindex: "-1" }, title));
+const centered = (...children) => h("main", { class: "grid min-h-dvh place-items-center px-5 py-10" }, h("div", { class: "w-full max-w-sm" }, children));
+
+function passwordForm(action) {
+  return form({ wide: true, action,
+    fields: [
+      field({ label: "Email", name: "email", type: "email", required: true, autocomplete: "username", spellcheck: "false" }),
+      field({ label: "Password", name: "password", type: "password", required: true, autocomplete: "current-password" })],
+    extra: h("a", { class: "self-center px-1 text-[13px]", href: "#/forgot" }, "Forgot password?"),
+    save: async ({ email, password }) => go(landing(await passwordSignIn(email, password))) });
+}
+
+/** Pasting a key: for servers that still allow it, until everyone has a password. */
+function keyForm(first) {
+  return form({ wide: true, action: first ? "Sign in" : "Add key",
+    fields: [field({ label: "API key", name: "token", type: "password", required: true, autocomplete: "off", spellcheck: "false",
+      placeholder: "fm_…", hint: "An admin key opens tenant settings. Mailbox keys open the inbox or sending. A platform key opens the console. The key is exchanged for a 12-hour session and is not stored in this browser." })],
+    save: async ({ token }) => go(landing(await signIn(token))) });
+}
+
+/** A secondary way in, folded away under a link. */
+function other(label, body) {
+  const panel = h("div", { class: "mt-4", hidden: true }, body);
+  const toggle = h("button", { type: "button", class: "text-accent text-[13px]", "aria-expanded": "false", onclick: () => {
+    panel.hidden = !panel.hidden;
+    toggle.setAttribute("aria-expanded", String(!panel.hidden));
+    if (!panel.hidden) panel.querySelector("input")?.focus();
+  } }, label);
+  return h("div", { class: "mt-5" }, toggle, panel);
+}
+
 function signInView() {
   const first = !session.keys.length;
-  const body = form({
-    wide: true,
-    action: first ? "Sign in" : "Add key",
-    fields: [field({ label: "API key", name: "token", type: "password", required: true, autocomplete: "off", spellcheck: "false",
-      placeholder: "fm_…", hint: "An admin key opens tenant settings. Mailbox keys open the inbox or sending. A platform key opens the console." })],
-    save: async ({ token }) => {
-      const key = await signIn(token);
-      go(landing(key));
-    },
-  });
-  if (!first) return page("Add another key", h("div", { class: "max-w-md" }, body));
   const hosted = info.mode === "saas";
-  const or = (text) => h("div", { class: "my-6 flex items-center gap-3 text-[13px] text-muted" },
-    h("span", { class: "h-px flex-1 bg-line" }), text, h("span", { class: "h-px flex-1 bg-line" }));
-  return h("main", { class: "grid min-h-dvh place-items-center px-5 py-10" }, h("div", { class: "w-full max-w-sm" },
-    h("div", { class: "mb-6 flex items-center gap-2.5" }, h("img", { src: "/icon.svg", alt: "", class: "size-7" }),
-      h("h1", { tabindex: "-1" }, `Sign in to ${info.name}`)),
-    hosted && emailForm(), hosted && or("or use a key"),
-    body,
-    hosted && info.signups_open && h("p", { class: "mt-6" }, "No account yet? ", h("a", { href: "/" }, "Sign up")),
-    h("p", { class: "hint mt-6" }, "The key is exchanged for a 12-hour session and is not stored in this browser. Ask your admin for a key if you do not have one.")));
+  const keys = info.key_signin !== false;
+  if (!first) return page("Add another account", h("div", { class: "max-w-md space-y-2" },
+    h("p", { class: "mb-4 text-muted" }, "Sign in with another email to open its accounts here too. Both stay signed in."),
+    passwordForm("Add account"), keys && other("Use an API key instead", keyForm(false))));
+  return centered(brand(`Sign in to ${info.name}`),
+    passwordForm("Sign in"),
+    h("div", { class: "mt-6 border-t border-line pt-1" },
+      hosted && other("Email me a sign-in link instead", emailForm()),
+      keys && other("Sign in with an API key", keyForm(true))),
+    hosted && info.signups_open && h("p", { class: "mt-6" }, "No account yet? ", h("a", { href: "/" }, "Sign up")));
+}
+
+/** A set-password link from an invitation or a reset. */
+async function passwordView(token) {
+  let email;
+  try {
+    ({ email } = await request(null, "POST", "password/link", { body: { token } }));
+  } catch (e) {
+    return centered(brand("This link did not work"), h("p", { class: "mb-6 text-muted" }, e.message),
+      h("a", { class: "btn", href: "#/forgot" }, "Ask for a new link"));
+  }
+  return centered(brand("Choose a password"),
+    h("p", { class: "mb-6 text-muted" }, "For ", h("strong", { class: "font-medium text-ink" }, email), ". Choosing a password signs you out on other devices."),
+    form({ wide: true, action: "Save and sign in",
+      fields: [
+        h("input", { type: "email", name: "username", value: email, autocomplete: "username", hidden: true }),
+        field({ label: "New password", name: "password", type: "password", required: true, minlength: "12", maxlength: "128", autocomplete: "new-password",
+          hint: "At least 12 characters. A few unrelated words are easy to remember and hard to guess." }),
+        field({ label: "Repeat it", name: "again", type: "password", required: true, autocomplete: "new-password" })],
+      save: async ({ password, again }) => {
+        if (password !== again) throw new ApiError(400, "passwords_differ");
+        const { keys } = await request(null, "POST", "password", { body: { token, password } });
+        history.replaceState(null, "", "#/");
+        await reload();
+        toast("Password saved");
+        go(keys.length ? landing(session.keys[0]) : "#/signin");
+      } }));
+}
+
+function forgotView() {
+  const done = h("div", { class: "notice", role: "status", hidden: true });
+  const body = form({ wide: true, action: "Email me a link",
+    fields: [field({ label: "Email", name: "email", type: "email", required: true, autocomplete: "username" })],
+    save: async ({ email }) => {
+      await request(null, "POST", "password/forgot", { body: { email: email.trim() } });
+      body.hidden = true;
+      done.hidden = false;
+      done.textContent = `If ${email.trim()} can sign in here, a link to choose a new password is on its way. It works once, within an hour.`;
+    } });
+  return centered(brand("Reset your password"),
+    h("p", { class: "mb-6 text-muted" }, "We'll email you a link to choose a new password."),
+    body, done, h("p", { class: "mt-6 text-[13px]" }, h("a", { href: "#/signin" }, "Back to sign in")));
+}
+
+/** The signed-in person's own settings. Pasted keys have none. */
+async function accountView() {
+  let me, key;
+  for (const k of session.keys) {
+    try {
+      me = await request(k, "GET", "account");
+      key = k;
+      break;
+    } catch (e) {
+      if (e.code !== "not_a_person") throw e;
+    }
+  }
+  if (!me) return page("Your account", h("p", { class: "max-w-[68ch] text-muted" },
+    "You signed in with a pasted key, which has no account settings. Sign out and sign in with your email and password to change them."));
+  const mailbox = session.keys.some((k) => k.address === me.email);
+  return page("Your account",
+    h("p", { class: "-mt-5 mb-6 max-w-[68ch] text-muted" }, "Signed in as ", h("strong", { class: "font-medium text-ink" }, me.email),
+      me.password_set_at && `. Password last changed ${new Date(me.password_set_at).toLocaleDateString()}.`),
+    h("div", { class: "columns" },
+      section("Password", mailbox ? "This password also signs in mail apps for this mailbox. Changing it signs you out everywhere, mail apps included at their next sign-in." : "Changing it signs you out on other devices.",
+        form({ wide: true, action: "Change password", fields: [
+          h("input", { type: "email", name: "username", value: me.email, autocomplete: "username", hidden: true }),
+          field({ label: "Current password", name: "current", type: "password", required: true, autocomplete: "current-password" }),
+          field({ label: "New password", name: "password", type: "password", required: true, minlength: "12", maxlength: "128", autocomplete: "new-password",
+            hint: "At least 12 characters." }),
+          field({ label: "Repeat it", name: "again", type: "password", required: true, autocomplete: "new-password" })],
+        save: async ({ current, password, again }, node) => {
+          if (password !== again) throw new ApiError(400, "passwords_differ");
+          await request(key, "PUT", "account/password", { body: { current, password } });
+          node.reset();
+          await reload();
+          toast("Password changed. Other devices are signed out.");
+        } })),
+      section("Recovery address", "Password reset links go here instead of to your sign-in address. Changing it tells the old address.",
+        form({ wide: true, action: "Save recovery address", fields: [
+          field({ label: "Recovery address", name: "recovery", type: "email", value: me.recovery_email ?? "", autocomplete: "email",
+            hint: me.recovery_email ? "Leave empty to send reset links to your sign-in address." : "None yet, so reset links go to your sign-in address." }),
+          field({ label: "Current password", name: "password", type: "password", required: true, autocomplete: "current-password" })],
+        save: async ({ recovery, password }, node) => {
+          await request(key, "PUT", "account/recovery", { body: { password, recovery_email: recovery.trim() || null } });
+          node.querySelector("[name=password]").value = "";
+          toast("Recovery address saved");
+          render();
+        } }))));
 }
 
 /** The link from a sign-up email: name the account, then show its admin key once. */
@@ -158,14 +275,15 @@ function sidebar(path) {
     box.send && link(`#/mail/${box.id}/sent`, "Sent", "send"),
   ].filter(Boolean)));
   const admin = tenants().map((key) =>
-    group(key.tenant, SECTIONS.map(([id, label, name]) => link(`#/admin/${key.tenant_id}/${id}`, label, name))));
+    group(key.tenant, SECTIONS.filter(([id]) => id !== "server" || info.mode !== "saas").map(([id, label, name]) => link(`#/admin/${key.tenant_id}/${id}`, label, name))));
   const consoles = platforms().slice(0, 1).map((key) =>
     group("Platform", PLATFORM.map(([id, label, name]) => link(`#/platform/${key.key_id}/${id}`, label, name))));
   return h("div", { class: "flex h-full flex-col overflow-y-auto px-3 py-4" },
     h("div", { class: "flex items-center gap-2 px-2.5 font-semibold" }, h("img", { src: "/icon.svg", alt: "", class: "size-5" }), info.name),
     h("nav", { "aria-label": "Main", class: "flex-1" }, consoles, boxes, admin),
     h("div", { class: "mt-5 space-y-0.5 border-t border-line pt-3" },
-      link("#/signin", "Add another key", "plus"),
+      link("#/account", "Your account", "user"),
+      link("#/signin", "Add another account", "plus"),
       h("button", { class: "nav w-full", onclick: async () => {
         if (await confirm({ title: "Sign out?", text: "This ends the session for every key in this browser. The keys keep working.", action: "Sign out" }))
           signOut(session.keys).catch((e) => toast(e.message));
@@ -191,6 +309,21 @@ function pauseBanner(key) {
       p.upgrade_url
         ? h("a", { class: "btn btn-primary", href: p.upgrade_url, target: "_blank", rel: "noopener" }, "Upgrade")
         : h("span", { class: "text-muted" }, "Contact the service to upgrade.")));
+}
+
+/** Shown on every page while sending is held for bounces, complaints or by the operator. */
+function holdBanner(key) {
+  const held = key?.sending_held;
+  if (!held) return null;
+  const why = {
+    bounces: `${held.bounces} of the ${held.recipients} recipients in the last 7 days bounced.`,
+    complaints: `${held.complaints} of the ${held.recipients} recipients in the last 7 days marked your mail as spam.`,
+    provider: "Our sending provider paused mail from this account because of its delivery record.",
+  }[held.reason] ?? "The service has held sending for this account.";
+  return h("div", { class: "border-b border-line bg-bad-tint px-6 py-3 md:px-12", role: "status" },
+    h("p", { class: "max-w-5xl" },
+      h("span", { class: "block font-medium" }, "Sending is held. Mail keeps arriving and you can still read it."),
+      h("span", { class: "text-muted" }, `${why} Remove addresses that bounce, then contact the service to release sending.`)));
 }
 
 function frame(path, content, banner) {
@@ -221,6 +354,30 @@ async function render() {
     return node.querySelector("input").focus();
   }
   if (area === "enter" && owner) return enter(owner);
+  if ((area === "password" && owner) || area === "forgot") {
+    current?.stop?.();
+    current = null;
+    const node = area === "forgot" ? forgotView() : await passwordView(owner);
+    if (mine !== turn) return;
+    root.replaceChildren(node);
+    document.title = `${node.querySelector("h1").textContent} · ${info.name}`;
+    return (node.querySelector("input:not([hidden])") ?? node.querySelector("h1")).focus();
+  }
+  if (area === "account" && session.keys.length) {
+    current?.stop?.();
+    current = { id: "account" };
+    frame(path, bones());
+    let node;
+    try {
+      node = await accountView();
+    } catch (e) {
+      node = page("This page could not load", h("p", { class: "mb-4 text-muted" }, e.message), button("Try again", render));
+    }
+    if (mine !== turn) return;
+    root.querySelector("[data-page]").replaceChildren(node);
+    document.title = `Your account · ${info.name}`;
+    return node.querySelector("h1")?.focus({ preventScroll: true });
+  }
   const box = area === "mail" && mailboxes().find((b) => b.id === owner);
   const key = area === "admin" && tenants().find((k) => k.tenant_id === owner);
   const platform = area === "platform" && platforms().find((k) => k.key_id === owner);
@@ -240,7 +397,7 @@ async function render() {
     document.title = `Sign in · ${info.name}`;
     return node.querySelector("input").focus();
   }
-  frame(path, bones(), pauseBanner(opens || key));
+  frame(path, bones(), [pauseBanner(opens || key), holdBanner(opens || key)]);
   let result;
   try {
     result = await view(opens ? box : key || platform, rest, { reload: render, info, signIn: async (token) => go(landing(await signIn(token))) });

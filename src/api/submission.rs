@@ -54,17 +54,28 @@ const PAUSED_TEXT: &str = "This account is paused. Sign in to the dashboard to u
 pub async fn login(pool: &PgPool, user: &str, password: &str) -> Result<AppLogin, LoginError> {
     let user = user.trim().to_ascii_lowercase();
     let token = password.trim();
-    let tenant = token_tenant(token).ok_or(LoginError::Invalid)?;
     let failed = |_| LoginError::Refused("Temporary problem. Try again shortly");
+    // A mail-app key, or a mailbox user's own password.
+    let (tenant, person) = match token_tenant(token) {
+        Some(tenant) => (tenant, None),
+        None => match super::accounts::app_password(pool, &user, password)
+            .await
+            .map_err(failed)?
+        {
+            super::AppPassword::Found(tenant, key) => (tenant, Some(key)),
+            _ => return Err(LoginError::Invalid),
+        },
+    };
     let mut tx = db::begin(pool, tenant).await.map_err(failed)?;
     let row: Option<(Uuid, Uuid, String, bool, bool, bool, bool)> = sqlx::query_as(&format!(
         "UPDATE api_keys k SET last_used_at=now() FROM mailboxes m, tenants t
-        WHERE k.tenant_id=$1 AND k.digest=$2 AND {ALLOWED}
+        WHERE k.tenant_id=$1 AND CASE WHEN $3::uuid IS NULL THEN k.digest=$2 ELSE k.key_id=$3 END AND {ALLOWED}
         RETURNING k.key_id,m.mailbox_id,m.address,m.active AND m.imap,t.suspended_at IS NOT NULL,k.can_send,
             t.paused_at IS NOT NULL"
     ))
     .bind(tenant)
     .bind(Sha256::digest(token.as_bytes()).to_vec())
+    .bind(person)
     .fetch_optional(&mut *tx)
     .await
     .map_err(|_| LoginError::Refused("Temporary problem. Try again shortly"))?;
@@ -305,6 +316,11 @@ fn refusal(error: Error) -> Refusal {
             "4.3.1",
             "Too many large messages are waiting. Try again shortly",
         ),
+        "sending_domain_pending" => Refusal(
+            451,
+            "4.7.0",
+            "This domain cannot send yet. Add its DKIM records, then try again",
+        ),
         "relay_not_configured" => {
             Refusal(554, "5.7.0", "Sending is not set up for this account yet")
         }
@@ -317,6 +333,11 @@ fn refusal(error: Error) -> Refusal {
         "invalid_request" => Refusal(554, "5.6.0", "The message could not be sent as written"),
         "account_suspended" => Refusal(554, "5.7.1", "This account is suspended"),
         "account_paused" => Refusal(554, "5.7.1", PAUSED_TEXT),
+        "sending_held" => Refusal(
+            554,
+            "5.7.1",
+            "Sending is held for this account. Sign in to the dashboard to see why",
+        ),
         "invalid_key" | "insufficient_scope" | "not_found" => Refusal(
             554,
             "5.7.1",

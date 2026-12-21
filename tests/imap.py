@@ -3,6 +3,7 @@ import imaplib
 import json
 import smtplib
 import os
+import re
 from pathlib import Path
 import shutil
 import socket
@@ -198,6 +199,33 @@ def used(admin):
     return call(admin, "GET", "admin")["tenant"]["used_bytes"]
 
 
+def mailbox_user(admin, mailbox):
+    """A person signs in as the mailbox, and the same password opens mail apps."""
+    added = call(admin, "POST", "admin/people", {"mailbox_id": mailbox, "recovery_email": "alice.home@example.test"})
+    # This server sends no mail, so a brand-new person's link comes back to the admin.
+    token = re.search(r"#/password/(fl_[0-9a-f]{64})", added["password_link"]["link"]).group(1)
+    call(admin, "POST", "admin/people", {"mailbox_id": mailbox, "recovery_email": "alice.home@example.test"}, 409)
+    call("none", "POST", "password", {"token": token, "password": "river stone lantern"})
+    [person] = call(admin, "GET", "admin")["members"]
+    assert person["email"] == ALICE and person["mailbox_id"] == mailbox and not person["admin"], person
+    assert person["recovery_email"] == "alice.home@example.test" and person["password_set"]
+    c = client(ALICE, "river stone lantern")
+    assert c.select("INBOX")[0] == "OK"
+    c.logout()
+    submission("plain", ALICE, "river stone lantern").quit()
+    assert "AUTHENTICATIONFAILED" in refused(ALICE, "river stone lanterns")
+    # The password is ALICE's own, not a way into another mailbox.
+    assert "AUTHENTICATIONFAILED" in refused("bob@one.test", "river stone lantern")
+    call(admin, "DELETE", f"admin/people/{person['identity_id']}")
+    assert "AUTHENTICATIONFAILED" in refused(ALICE, "river stone lantern")
+    call(admin, "DELETE", f"admin/people/{person['identity_id']}", status=404)
+    # Added again, the person keeps their password and gets no new link.
+    again = call(admin, "POST", "admin/people", {"mailbox_id": mailbox})
+    assert "password_link" not in again and again["created"] is False
+    client(ALICE, "river stone lantern").logout()
+    print("PASS a mailbox user's password opens IMAP and SMTP for that mailbox only, until removed")
+
+
 def exercise():
     admin, mailbox, read, send = provision("one.test", ALICE)
     for raw in (PLAIN, MIXED, note(1)):
@@ -306,6 +334,8 @@ def exercise():
     deliver(note(6), expected=451)
     sql(f"UPDATE tenants SET paused_at=NULL,paused_until=NULL WHERE tenant_id='{tenant}'")
     print("PASS a paused account reads during its grace period, then IMAP stops and new mail is deferred")
+
+    mailbox_user(admin, mailbox)
 
     d = client(ALICE, key)
     d.select("INBOX")

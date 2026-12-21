@@ -79,6 +79,162 @@ def cookie_of(res):
     return value.split(";")[0]
 
 
+def signed_in(email, password):
+    keys, res = api("POST", "signin", {"email": email, "password": password})
+    return keys["keys"], "; ".join(c.split(";")[0] for c in res.headers.get_all("Set-Cookie"))
+
+
+def team(ops, tenant):
+    """Admins add people; each person manages their own password and recovery address."""
+    call(ops, "POST", "admin/people", {"email": "not an address"}, 400)
+    call(ops, "POST", "admin/people", {"email": "a@user.test", "mailbox_id": tenant}, 400)
+    added = call(ops, "POST", "admin/people", {"email": "Helper@User.test"})
+    assert added["password_link"] == {"emailed_to": "helper@user.test"} and added["created"], added
+    call(ops, "POST", "admin/people", {"email": "helper@user.test"}, 409)
+    api("POST", "password", {"token": link("helper@user.test", "password"), "password": "trusty blue kettle"})
+    keys, cookies = signed_in("helper@user.test", "trusty blue kettle")
+    assert [k["scope"] for k in keys] == ["admin"] and keys[0]["tenant_id"] == tenant
+    helper = {"Cookie": cookies, "X-FayMail-Key": keys[0]["key_id"]}
+    members = call(ops, "GET", "admin")["members"]
+    me = next(m for m in members if m["email"] == "helper@user.test")
+    assert me["admin"] and me["mailbox_id"] is None and me["recovery_email"] is None
+    assert api("DELETE", f"admin/people/{me['identity_id']}", headers=helper, status=409)[0]["error"] == "cannot_remove_self"
+    # A link the admin asks for goes to the person; it is never handed to the admin.
+    sent = call(ops, "POST", f"admin/people/{me['identity_id']}/link")
+    assert sent == {"emailed_to": "helper@user.test"}, sent
+    call(ops, "POST", "admin/people/" + "0" * 8 + "-0000-4000-8000-" + "0" * 12 + "/link", status=404)
+
+    box = sql("SELECT mailbox_id FROM mailboxes WHERE address='hello@one.test'")
+    call(ops, "POST", "admin/people", {"mailbox_id": box, "recovery_email": "hello@one.test"}, 400)
+    user = call(ops, "POST", "admin/people", {"mailbox_id": box, "recovery_email": "Home@User.test"})
+    assert user["password_link"] == {"emailed_to": "home@user.test"}, user
+    api("POST", "password", {"token": link("home@user.test", "password"), "password": "mailbox person secret"})
+    keys, cookies = signed_in("hello@one.test", "mailbox person secret")
+    assert sorted(k["scope"] for k in keys) == ["mail:read", "mail:send"], keys
+    assert all(k["mailbox_id"] == box for k in keys)
+    mine = {"Cookie": cookies, "X-FayMail-Key": keys[0]["key_id"]}
+    # Reset links for a mailbox go to its recovery address.
+    api("POST", "password/forgot", {"email": "hello@one.test"}, 202)
+    assert "choose a new" in last_mail("home@user.test")[0]
+
+    account = api("GET", "account", headers=mine)[0]
+    assert account == {"email": "hello@one.test", "recovery_email": "home@user.test",
+                       "password_set_at": account["password_set_at"]} and account["password_set_at"], account
+    api("GET", "account", headers={"Cookie": cookie_of(api("POST", "session", headers={"Authorization": "Bearer " + ops})[1]),
+                                   "X-FayMail-Key": call(ops, "GET", "me")["key_id"]}, status=404)
+    api("PUT", "account/recovery", {"password": "a wrong guess here", "recovery_email": "new.home@user.test"}, 403, mine)
+    api("PUT", "account/recovery", {"password": "mailbox person secret", "recovery_email": "hello@one.test"}, 400, mine)
+    _, told = last_mail("home@user.test")
+    changed = api("PUT", "account/recovery", {"password": "mailbox person secret", "recovery_email": "New.Home@user.test"}, 200, mine)[0]
+    assert changed == {"recovery_email": "new.home@user.test"}
+    text, count = last_mail("home@user.test")
+    assert count == told + 1 and "was changed to new.home@user.test" in text, text
+    api("PUT", "account/password", {"current": "a wrong guess here", "password": "another long secret"}, 403, mine)
+    api("PUT", "account/password", {"current": "mailbox person secret", "password": "short"}, 400, mine)
+    renewed, res = api("PUT", "account/password", {"current": "mailbox person secret", "password": "another long secret"}, 200, mine)
+    assert len(renewed["keys"]) == 2 and len(res.headers.get_all("Set-Cookie")) == 2
+    api("GET", "account", headers=mine, status=401)
+    signed_in("hello@one.test", "another long secret")
+    assert "people" in call(ops, "GET", "admin") and "person.added" in [a["action"] for a in call(ops, "GET", "admin")["audit"]]
+
+    call(ops, "DELETE", f"admin/people/{me['identity_id']}")
+    api("POST", "signin", {"email": "helper@user.test", "password": "trusty blue kettle"}, 403)
+    api("GET", "admin", headers=helper, status=401)
+    print("PASS admins add and remove people, mailbox users get links at their recovery address, and people change their own settings")
+
+
+def invite(*args, env=None):
+    return sp.run([BIN, "invite", *args], env={**os.environ, **(env or {})}, capture_output=True, text=True)
+
+
+def passwords(ops, system):
+    """Email and password sign-in for an operator who also runs a tenant."""
+    tenant = sql("SELECT tenant_id FROM tenants WHERE name='Operator'")
+    mailing = {"FAY_PUBLIC_URL": PUBLIC, "FAY_SYSTEM_SEND_KEY": system}
+    assert invite("not-an-address", "--operator").returncode
+    assert "Name --operator" in invite("owner@user.test").stderr
+    assert "no tenant" in invite("owner@user.test", "--tenant", "0" * 8 + "-0000-4000-8000-" + "0" * 12).stderr
+    printed = invite("someone@user.test", "--tenant", tenant, "--print")
+    assert printed.returncode == 0 and "/app#/password/fl_" in printed.stdout and last_mail("someone@user.test")[1] == 0
+    made = invite("Owner@User.test", "--operator", "--tenant", tenant, env=mailing)
+    assert made.returncode == 0 and "Emailed a set-password link to owner@user.test" in made.stdout, made
+    proc = start(**mailing)
+    try:
+        token = link("owner@user.test", "password")
+        api("POST", "signin", {"email": "owner@user.test", "password": "anything at all"}, 401)
+        assert api("POST", "password/link", {"token": token})[0] == {"email": "owner@user.test"}
+        api("POST", "password/link", {"token": "fl_" + "0" * 64}, 410)
+        api("POST", "password/link", {"token": "nonsense"}, 400)
+        for weak, reason in (("short", "password_too_short"), ("q1w2e3r4t5y6", "password_too_common"),
+                             ("owner-likes-long-walks", "password_has_email"), ("x" * 129, "password_invalid")):
+            assert api("POST", "password", {"token": token, "password": weak}, 400)[0]["error"] == reason
+        chosen, res = api("POST", "password", {"token": token, "password": "correct horse battery staple"})
+        assert sorted(k["scope"] for k in chosen["keys"]) == ["admin", "platform"], chosen
+        assert len(res.headers.get_all("Set-Cookie")) == 2
+        assert sql("SELECT last_sign_in_at IS NOT NULL FROM identities WHERE email='owner@user.test'") == "t"
+        api("POST", "password", {"token": token, "password": "another fine password"}, 410)
+        print("PASS invitations, set-password links and password rules")
+
+        api("POST", "signin", {"email": "owner@user.test", "password": "correct horse battery stapler"}, 401)
+        api("POST", "signin", {"email": "nobody@user.test", "password": "correct horse battery staple"}, 401)
+        api("POST", "signin", {"email": "not an address", "password": "x"}, 401)
+        signed, res = api("POST", "signin", {"email": " OWNER@user.test", "password": "correct horse battery staple"})
+        cookies = "; ".join(c.split(";")[0] for c in res.headers.get_all("Set-Cookie"))
+        admin = next(k for k in signed["keys"] if k["scope"] == "admin")
+        platform = next(k for k in signed["keys"] if k["scope"] == "platform")
+        as_admin = {"Cookie": cookies, "X-FayMail-Key": admin["key_id"]}
+        overview = api("GET", "admin", headers=as_admin)[0]
+        assert [p["email"] for p in overview["people"]] == ["owner@user.test", "someone@user.test"], overview["people"]
+        assert admin["key_id"] not in [k["key_id"] for k in overview["keys"]]
+        assert "admin.invited" in [a["action"] for a in overview["audit"]]
+        call(ops, "DELETE", "admin/keys/" + admin["key_id"], status=404)
+        listed = api("GET", "session", headers={"Cookie": cookies, "X-FayMail-Key": ""})[0]["keys"]
+        assert sorted(k["scope"] for k in listed) == ["admin", "platform"]
+        people = api("GET", "platform/identities", headers={"Cookie": cookies, "X-FayMail-Key": platform["key_id"]})[0]["data"]
+        owner = next(p for p in people if p["email"] == "owner@user.test")
+        assert owner["password_set"] and owner["last_sign_in_at"], people
+        assert not next(p for p in people if p["email"] == "someone@user.test")["password_set"]
+        # Inviting again adds nothing new.
+        assert invite("owner@user.test", "--operator", "--tenant", tenant, "--print").returncode == 0
+        assert len(api("GET", "admin", headers=as_admin)[0]["people"]) == 2
+        print("PASS password sign-in opens the tenant and the console, and its keys stay out of the key list")
+
+        for _ in range(10):
+            api("POST", "signin", {"email": "owner@user.test", "password": "a wrong guess here"}, 401)
+        api("POST", "signin", {"email": "owner@user.test", "password": "correct horse battery staple"}, 429)
+        api("POST", "password/forgot", {"email": "nobody@user.test"}, 202)
+        assert last_mail("nobody@user.test")[1] == 0
+        api("POST", "password/forgot", {"email": "owner@user.test"}, 202)
+        reset = link("owner@user.test", "password")
+        assert reset != token and "choose a new" in last_mail("owner@user.test")[0]
+        api("POST", "password", {"token": reset, "password": "a brand new passphrase"})
+        # A new password ends the sessions that were open before it.
+        api("GET", "admin", headers=as_admin, status=401)
+        api("POST", "signin", {"email": "owner@user.test", "password": "correct horse battery staple"}, 401)
+        api("POST", "signin", {"email": "owner@user.test", "password": "a brand new passphrase"})
+        print("PASS lockout after ten wrong passwords, reset by email, and sessions end on a new password")
+        team(ops, tenant)
+    finally:
+        proc.terminate()
+        proc.wait()
+
+    bearer = {"Authorization": "Bearer " + ops}
+    bad = sp.run([BIN, "api"], env={**os.environ, "FAY_KEY_SIGNIN": "maybe"}, capture_output=True, text=True, timeout=30)
+    assert bad.returncode and "FAY_KEY_SIGNIN must be on or off" in bad.stderr
+    proc = start(FAY_KEY_SIGNIN="off")
+    try:
+        assert api("GET", "info")[0]["key_signin"] is False
+        assert api("POST", "session", headers=bearer, status=403)[0]["error"] == "key_sign_in_off"
+        platform_key = json.loads(cli("platform-key"))["token"]
+        api("POST", "platform/session", headers={"Authorization": "Bearer " + platform_key}, status=403)
+        call(ops, "GET", "admin")
+        api("POST", "signin", {"email": "owner@user.test", "password": "a brand new passphrase"})
+    finally:
+        proc.terminate()
+        proc.wait()
+    print("PASS FAY_KEY_SIGNIN=off refuses pasted keys but keeps API keys and passwords working")
+
+
 def exercise():
     # Self-hosted first: provision the operator's own mailbox for system mail.
     proc = start()
@@ -99,8 +255,10 @@ def exercise():
         proc.terminate()
         proc.wait()
     print("PASS self-hosted mode has no sign-up and serves the dashboard at the root")
+    passwords(ops, system)
 
-    proc = start(FAY_MODE="saas", FAY_PUBLIC_URL=PUBLIC + "/", FAY_SYSTEM_SEND_KEY=system, FAY_TRIAL_NOTICE_SECONDS="1")
+    proc = start(FAY_MODE="saas", FAY_PUBLIC_URL=PUBLIC + "/", FAY_SYSTEM_SEND_KEY=system, FAY_TRIAL_NOTICE_SECONDS="1",
+                 FAY_HOLD_CHECK_SECONDS="1")
     try:
         _, page = request("GET", "/")
         assert b"/landing.js" in page and b"/app.js" not in page
@@ -109,8 +267,11 @@ def exercise():
         info = api("GET", "info")[0]
         assert info["mode"] == "saas" and info["signups_open"] is False and info["trial_days"] == 14
         api("POST", "signup", {"email": "new@user.test"}, 403)
-        # Operator-created tenants keep managing their own limits.
-        call(ops, "PUT", "admin/quota", {"quota_bytes": 3000000})
+        # In hosted mode only the operator sets limits, even for tenants it made.
+        for path, body in (("admin/quota", {"quota_bytes": 3000000}), ("admin/sending", {"daily_recipients": 5})):
+            assert call(ops, "PUT", path, body, 403)["error"] == "managed_by_operator"
+        # The self-hosted Server page shows the operator's setup, so hosted tenants don't get it.
+        assert call(ops, "GET", "admin/server", None, 403)["error"] == "managed_by_operator"
 
         platform = json.loads(cli("platform-key"))
         assert platform["scope"] == "platform"
@@ -224,7 +385,7 @@ def exercise():
         Path("answer").write_text(json.dumps(challenge) + "\n")
         call(admin, "POST", "admin/domains/two.test/verify")
         inbox = call(admin, "POST", "admin/mailboxes", {"address": "hello@two.test"})["mailbox_id"]
-        call(admin, "PUT", "admin/relay", {"provider": "resend", "password": "synthetic"})
+        operator_sending(admin, joined["tenant_id"], bearer)
         sender = call(admin, "POST", "admin/keys", {"mailbox_id": inbox, "scope": "mail:send"})["token"]
         reader = call(admin, "POST", "admin/keys", {"mailbox_id": inbox, "scope": "mail:read"})["token"]
         api("PUT", "platform/settings", {"upgrade_url": "http://pay.example.test/"}, 400, bearer)
@@ -299,6 +460,7 @@ def exercise():
         print("PASS a trial without a free allowance pauses: notices, reading grace, refusals and un-pausing")
 
         deletion(bearer)
+        holds(bearer, ops)
 
         opened, res = api("POST", "platform/session", headers=bearer)
         console = cookie_of(res)
@@ -318,6 +480,52 @@ def exercise():
     finally:
         proc.terminate()
         proc.wait()
+
+
+
+def operator_sending(admin, tenant, bearer):
+    """In hosted mode the operator, not the tenant, sets providers and their callbacks."""
+    relay = {"provider": "resend", "password": "synthetic"}
+    for path, body in (("admin/relay", relay), ("admin/callbacks", {"provider": "ses", "topic_arn": "arn:aws:sns:us-east-1:1:x"})):
+        assert call(admin, "PUT", path, body, 403)["error"] == "managed_by_operator"
+    overview = call(admin, "GET", "admin")
+    assert overview["sending_managed"] is True and overview["platform_sending"] is False and overview["relay"] is None
+    base = f"platform/tenants/{tenant}"
+    api("GET", f"{base}/sending", status=401)
+    api("PUT", f"{base}/relay", relay, status=401, headers={"Authorization": "Bearer " + admin})
+    unknown = "platform/tenants/00000000-0000-4000-8000-000000000000"
+    api("PUT", f"{unknown}/relay", relay, status=404, headers=bearer)
+    api("PUT", f"{base}/relay", {"provider": "resend", "password": "{env:PATH}"}, status=400, headers=bearer)
+    assert api("GET", f"{base}/sending", headers=bearer)[0] == {"relay": None, "callbacks": [], "platform_sending": False}
+    api("PUT", f"{base}/relay", {**relay, "password": "first"}, headers=bearer)
+    api("DELETE", f"{base}/relay", headers=bearer)
+    api("DELETE", f"{base}/relay", status=404, headers=bearer)
+    api("PUT", f"{base}/relay", relay, headers=bearer)
+    topic = "arn:aws:sns:us-east-1:123456789012:events"
+    made = api("PUT", f"{base}/callbacks", {"provider": "ses", "topic_arn": topic}, headers=bearer)[0]
+    assert made == {"path": f"/v1/callbacks/ses/{tenant}"}, made
+    seen = api("GET", f"{base}/sending", headers=bearer)[0]
+    assert seen["relay"]["provider"] == "resend" and "password" not in json.dumps(seen), seen
+    assert [(c["provider"], c["topic_arn"], c["path"]) for c in seen["callbacks"]] == [("ses", topic, made["path"])]
+    assert call(admin, "GET", "admin")["relay"]["provider"] == "resend"
+    actions = sql(f"SELECT string_agg(action||':'||coalesce(actor::text,'operator'),',' ORDER BY occurred_at) FROM audit_events "
+                  f"WHERE tenant_id='{tenant}' AND action IN ('relay.updated','relay.removed','callback.updated')")
+    assert actions == "relay.updated:operator,relay.removed:operator,relay.updated:operator,callback.updated:operator", actions
+    # The operator can correct the owner's address; it stays unique and lower case.
+    for bad in ("no-at-sign", "a b@c.test", "x@" + "d" * 260 + ".test"):
+        api("PUT", f"platform/tenants/{tenant}", {"owner_email": bad}, status=400, headers=bearer)
+    taken = sql(f"SELECT owner_email FROM tenants WHERE owner_email IS NOT NULL AND tenant_id<>'{tenant}' LIMIT 1")
+    if taken:
+        api("PUT", f"platform/tenants/{tenant}", {"owner_email": taken}, status=409, headers=bearer)
+    before = sql(f"SELECT owner_email FROM tenants WHERE tenant_id='{tenant}'")
+    changed = api("PUT", f"platform/tenants/{tenant}", {"owner_email": "New.Owner@Example.test"}, headers=bearer)[0]
+    assert changed["owner_email"] == "new.owner@example.test", changed
+    assert sql(f"SELECT subject FROM audit_events WHERE tenant_id='{tenant}' AND action='platform.updated' ORDER BY occurred_at DESC LIMIT 1") == '{"owner_email": "new.owner@example.test"}'
+    api("PUT", f"platform/tenants/{tenant}", {"owner_email": before}, headers=bearer)
+    server = api("GET", "platform/server", headers=bearer)[0]
+    assert server["mode"] == "saas" and server["storage"]["backend"] == "local" and server["platform_sending"] is None, server
+    api("GET", "platform/server", status=401)
+    print("PASS hosted tenants see their provider; only the operator changes it and its callbacks")
 
 
 def deletion(bearer):
@@ -400,6 +608,125 @@ def deletion(bearer):
     call(key, "GET", "me", status=401)
     api("PUT", "platform/settings", {"delete_paused_days": None, "free_enabled": True}, headers=bearer)
     print("PASS paused trials: reading-ends notice, opt-in deletion with 30/7/1-day warnings, cancel on payment, full removal")
+
+
+def holds(bearer, ops):
+    """Sending holds for bounces and complaints, operator holds, and the
+    new-account ramp. All are off until the operator sets them."""
+    # The ramp covers only accounts made after it is turned on.
+    api("PUT", "platform/settings", {"ramp_days": 14, "ramp_daily_recipients": 2}, headers=bearer)
+    assert call(ops, "GET", "admin")["daily_limit"] == 1000
+    admin = json.loads(cli("tenant-create", "Sender", "1000000"))["token"]
+    tenant = sql("SELECT tenant_id FROM tenants WHERE name='Sender'")
+    path = f"platform/tenants/{tenant}"
+    owner, ops = "sender@user.test", "ops@ops.test"
+    sql(f"UPDATE tenants SET owner_email='{owner}' WHERE tenant_id='{tenant}'")
+    box = "6f1c2c1e-0000-4000-8000-000000000003"
+    sql(f"""INSERT INTO domains(tenant_id,domain,challenge,verified_at) VALUES('{tenant}','far.test','x',now());
+        INSERT INTO mailboxes(tenant_id,mailbox_id,domain,address) VALUES('{tenant}','{box}','far.test','news@far.test')""")
+    api("PUT", f"{path}/relay", {"provider": "resend", "password": "synthetic"}, headers=bearer)
+    made = call(admin, "POST", "admin/keys", {"mailbox_id": box, "scope": "mail:send"})
+    key, key_id = made["token"], made["key_id"]
+
+    # The ramp: a new account starts low until the operator lifts it.
+    assert call(admin, "GET", "admin")["daily_limit"] == 2
+    # Changing the first week's limit does not restart the ramp.
+    api("PUT", "platform/settings", {"ramp_daily_recipients": 3}, headers=bearer)
+    assert call(admin, "GET", "admin")["daily_limit"] == 3
+    api("PUT", "platform/settings", {"ramp_daily_recipients": 2}, headers=bearer)
+    send(key, "Ramp one", 202)
+    send(key, "Ramp two", 202)
+    send(key, "Ramp three", 429)
+    listed = api("PUT", path, {"ramp_lifted": True}, headers=bearer)[0]
+    assert listed["daily_limit"] == 1000 and listed["ramp_lifted"] is True
+    send(key, "Ramp three", 202)
+    api("PUT", "platform/settings", {"ramp_days": None}, headers=bearer)
+    print("PASS new accounts ramp up until the operator lifts the ramp")
+
+    def history(prefix, count):
+        sql(f"""INSERT INTO sends(tenant_id,mailbox_id,key_id,idempotency_key,request_digest,recipients,status)
+            SELECT '{tenant}','{box}','{key_id}','{prefix}'||n,sha256(('{prefix}'||n)::bytea),
+            ARRAY['{prefix}'||n||'@far.test'],'accepted' FROM generate_series(1,{count}) n""")
+
+    def event(prefix, numbers, kind, kind_type):
+        names = ",".join(f"'{prefix}{n}'" for n in numbers)
+        sql(f"""INSERT INTO send_events(tenant_id,provider,event_id,recipient,send_id,kind,occurred_at,reason)
+            SELECT tenant_id,'ses','e-'||idempotency_key,recipients[1],send_id,'{kind}',now(),
+            '{{"type":"{kind_type}"}}' FROM sends WHERE tenant_id='{tenant}' AND idempotency_key IN ({names})""")
+
+    def held():
+        return call(key, "GET", "me")["sending_held"]
+
+    def mails(to):
+        return int(sql(f"SELECT count(*) FROM sends WHERE recipients=ARRAY['{to}']"))
+
+    def claimable():
+        # Other queued mail waits, the claim is rolled back, and nothing is sent.
+        return sql(f"""BEGIN; UPDATE sends SET next_attempt_at=now()+interval '1 day' WHERE status='queued';
+            UPDATE sends SET next_attempt_at=now() WHERE tenant_id='{tenant}' AND status='queued';
+            SELECT count(*) FROM fay_claim_send();""").splitlines()[-1]
+
+    # Off by default, however bad the numbers.
+    history("a", 60)
+    event("a", [1, 2, 3, 4], "bounced", "permanent")
+    time.sleep(3)
+    assert held() is None
+    api("PUT", "platform/settings", {"hold_bounce_percent": 100.5}, 400, bearer)
+    api("PUT", "platform/settings", {"alert_email": "not an address"}, 400, bearer)
+    settings = api("PUT", "platform/settings", {"hold_bounce_percent": 10, "hold_complaint_percent": 0.1,
+                                                "alert_email": ops}, headers=bearer)[0]
+    assert settings["hold_min_recipients"] == 50 and settings["hold_min_complaints"] == 2
+    # 4 hard bounces and a soft one in 60 recipients is under 10%.
+    event("a", [5], "bounced", "transient")
+    time.sleep(3)
+    assert held() is None
+    api("PUT", "platform/settings", {"hold_bounce_percent": 4}, headers=bearer)
+    wait_for(lambda: held() is not None, 20)
+    hold = held()
+    assert hold["reason"] == "bounces" and hold["bounces"] == 4 and hold["recipients"] == 60, hold
+    send(key, "While held", 403)
+    assert claimable() == "0"
+    wait_for(lambda: mails(owner) == 1 and mails(ops) == 1, 20)
+    assert "4 of the 60 recipients" in last_mail(owner)[0], last_mail(owner)
+    assert "4 hard bounces and 0 spam complaints out of 60 recipients" in last_mail(ops)[0], last_mail(ops)
+    listed = next(t for t in api("GET", "platform/tenants", headers=bearer)[0]["tenants"] if t["tenant_id"] == tenant)
+    assert listed["send_hold"]["reason"] == "bounces" and listed["sending"]["bounces"] == 4, listed
+    print("PASS too many hard bounces hold sending, queued mail waits, and the owner and operator are told")
+
+    # Releasing starts the count again, so the same bounces do not hold twice.
+    api("PUT", path, {"send_held": False}, headers=bearer)
+    assert held() is None
+    assert claimable() != "0"
+    send(key, "After release", 202)
+    time.sleep(3)
+    assert held() is None
+    assert mails(ops) == 1
+
+    # Complaints: 2 in 60 is over 0.1%, and the minimum of 2 is met.
+    history("b", 60)
+    event("b", [1], "complained", "abuse")
+    event("b", [2], "complained", "not-spam")
+    time.sleep(3)
+    assert held() is None
+    event("b", [3], "complained", "abuse")
+    wait_for(lambda: held() is not None, 20)
+    assert held()["reason"] == "complaints" and held()["complaints"] == 2, held()
+    wait_for(lambda: mails(owner) == 2 and mails(ops) == 2, 20)
+    assert "marked it as spam" in last_mail(owner)[0]
+    # Released and held by the operator at once: the new hold gets its own
+    # email, and no alert.
+    api("PUT", path, {"send_held": False}, headers=bearer)
+    api("PUT", path, {"send_held": True}, headers=bearer)
+    assert held()["reason"] == "operator"
+    wait_for(lambda: mails(owner) == 3, 20)
+    assert "team has held sending" in last_mail(owner)[0]
+    time.sleep(2)
+    assert mails(ops) == 2
+    api("PUT", path, {"send_held": False}, headers=bearer)
+    send(key, "Released again", 202)
+    api("PUT", "platform/settings", {"hold_bounce_percent": None, "hold_complaint_percent": None,
+                                     "alert_email": None}, headers=bearer)
+    print("PASS complaint holds, release resets the count, operator holds notify only the owner")
 
 
 def checks():

@@ -255,7 +255,14 @@ fn records(app: &App, domain: &Value) -> Value {
             "purpose":"Delivers incoming mail to FayMail."}),
         );
     }
-    json!({"domain":name,"verified":!domain["verified_at"].is_null(),"records":list})
+    for token in domain["ses_dkim"].as_array().into_iter().flatten() {
+        let token = token.as_str().unwrap_or_default();
+        list.push(json!({"type":"CNAME","name":format!("{token}._domainkey.{name}"),
+            "value":format!("{token}.dkim.amazonses.com"),
+            "purpose":"Lets FayMail sign mail from this domain (DKIM). Sending starts once SES finds it."}));
+    }
+    json!({"domain":name,"verified":!domain["verified_at"].is_null(),
+        "sending":domain["ses_state"],"records":list})
 }
 
 fn text(arguments: &Value, name: &str) -> Option<String> {

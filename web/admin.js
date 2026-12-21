@@ -3,6 +3,7 @@ import {
   badge, button, bytes, confirm, copyButton, field, form, h, on, page, reason, request, secret, section, status, table, toast, when,
 } from "./ui.js";
 import { prompt, records } from "./assist.js";
+import { providerName, providerSection, relayStatus, reportsSection, serverCard } from "./providers.js";
 
 const MB = 1048576;
 const live = (k) => !k.revoked_at && (!k.expires_at || new Date(k.expires_at) > new Date());
@@ -52,7 +53,8 @@ async function overview(key, _, { reload }) {
     ["domains", "Add and verify a domain", d.domains.some((x) => x.verified_at)],
     ["mailboxes", "Create a mailbox", d.mailboxes.length > 0],
     ["keys", "Issue a mailbox key", d.keys.some((k) => k.mailbox_id)],
-    ["sending", "Connect Resend or Amazon SES to send mail", Boolean(d.relay)],
+    d.sending_managed ? ["sending", "Sending is set up by the service", Boolean(d.relay || d.platform_sending)]
+    : ["sending", "Connect Resend or Amazon SES to send mail", Boolean(d.relay)],
   ];
   return { node: page(d.tenant.name,
     steps.some((s) => !s[2]) && assistant(d),
@@ -67,12 +69,14 @@ async function overview(key, _, { reload }) {
     d.tenant.plan && plan(d),
     section("Usage", null, h("div", { class: "max-w-md space-y-5" },
       usage("Storage", d.tenant.used_bytes, d.tenant.quota_bytes, bytes),
-      usage("Recipients today (UTC)", spent, d.tenant.daily_recipients),
+      usage("Recipients today (UTC)", spent, d.daily_limit ?? d.tenant.daily_recipients),
+      d.daily_limit < d.tenant.daily_recipients && h("p", { class: "hint -mt-3" },
+        `New accounts start lower. The daily limit rises each week up to ${d.tenant.daily_recipients.toLocaleString()}.`),
       d.tenant.monthly_recipients != null && usage("Recipients this month (UTC)", monthSpent, d.tenant.monthly_recipients),
       d.tenant.max_mailboxes != null && usage("Mailboxes", d.mailboxes.filter((m) => m.receives).length, d.tenant.max_mailboxes),
       d.tenant.max_send_only != null && usage("Send-only addresses", d.mailboxes.filter((m) => !m.receives).length, d.tenant.max_send_only),
       d.tenant.max_domains != null && usage("Domains", d.domains.length, d.tenant.max_domains)),
-    !d.tenant.plan && h("details", { class: "max-w-md" }, h("summary", { class: "text-accent" }, "Change storage limit"),
+    !d.tenant.plan && !d.sending_managed && h("details", { class: "max-w-md" }, h("summary", { class: "text-accent" }, "Change storage limit"),
       h("div", { class: "pt-4" }, form({ action: "Save limit",
         fields: [field({ label: "Storage limit in MB", name: "mb", type: "number", min: "0.01", step: "any", required: true, value: toMb(d.tenant.quota_bytes) })],
         save: async ({ mb }) => {
@@ -103,6 +107,9 @@ function assistant(d) {
     copyButton(prompt(d), "Copy for AI"));
 }
 
+/** Platform sending per domain, from the SES identity's state. */
+const SENDING = { pending: ["Sending: waiting for DKIM", "warn"], verified: ["Can send", "good"], conflict: ["Cannot send", "bad"] };
+
 async function domains(key, _, { reload }) {
   const { call, change } = context(key, reload), d = await call("GET", "");
   const record = ([type, name, value, why]) => h("div", { class: "grid gap-x-3 gap-y-1 border-t border-line pt-2 first:border-0 first:pt-0 sm:grid-cols-[3rem_1fr]" },
@@ -116,10 +123,15 @@ async function domains(key, _, { reload }) {
     section("Your domains", "Mailboxes can only use a domain you have proved you own.",
       d.domains.length ? h("ul", { class: "divide-y divide-line border-y border-line" }, d.domains.map((x) => h("li", { class: "space-y-3 py-4" },
         h("div", { class: "flex flex-wrap items-center gap-3" }, h("h3", { class: "break-all" }, x.domain), x.verified_at ? badge("Verified", "good") : badge("Waiting for DNS", "warn"),
+          SENDING[x.ses_state] && badge(...SENDING[x.ses_state]),
           !x.verified_at && h("span", { class: "ml-auto" }, button("Verify", () => change("Domain verified", "POST", `/domains/${x.domain}/verify`)))),
         records(x, d.access).length > 0 && h("div", { class: "space-y-3" },
-          h("p", { class: "text-muted" }, x.verified_at ? "Keep this record at your DNS provider." : "Add these records at your DNS provider, then verify."),
-          records(x, d.access).map(record)))))
+          h("p", { class: "text-muted" }, !x.verified_at ? "Add these records at your DNS provider, then verify."
+            : x.ses_state === "pending" ? "Add the DKIM records below at your DNS provider."
+            : records(x, d.access).length > 1 ? "Keep these records at your DNS provider." : "Keep this record at your DNS provider."),
+          records(x, d.access).map(record)),
+        x.ses_state === "pending" && h("p", { class: "hint" }, "Sending starts once the DKIM records are found. This is checked every few minutes."),
+        x.ses_state === "conflict" && h("p", { class: "hint" }, "This domain is already set up for sending elsewhere on this service, so it cannot send from here. Contact the service."))))
         : h("p", { class: "text-muted" }, "No domains yet. Add the first one below.")),
     section("Add a domain", null, form({ action: "Add domain",
       fields: [field({ label: "Domain", name: "domain", required: true, placeholder: "example.com", autocomplete: "off", spellcheck: "false" })],
@@ -306,21 +318,77 @@ async function keys(key, _, { reload, signIn }) {
     old.length > 0 && section("Revoked and expired", null, keyTable(old, d, { change }))) };
 }
 
+/** A link to show once on the next render of the People page. */
+let shownLink = null;
+
+/** People who sign in with a password: admins, and mailbox users whose password also opens mail apps. */
+async function people(key, _, { reload }) {
+  const { call, change } = context(key, reload), d = await call("GET", "");
+  const boxes = d.mailboxes.filter((m) => m.active);
+  const result = h("div", { role: "status", class: "empty:hidden mb-10" });
+  // Without system mail the server hands back the link: show it once, above the updated list.
+  if (shownLink) {
+    result.append(secret({ title: `Password link for ${shownLink.who}`, value: shownLink.link,
+      text: "This server cannot send email, so pass this link on yourself. It works once, within 7 days." }));
+    shownLink = null;
+  }
+  const told = (value, who) => {
+    const sent = value.password_link ?? value;
+    if (sent?.emailed_to) toast(`Password link sent to ${sent.emailed_to}`);
+    // Without FAY_PUBLIC_URL the server only knows the path; this page knows its own address.
+    else if (sent?.link) shownLink = { who, link: new URL(sent.link, location.origin).href };
+    else toast(`${who} can now sign in here`);
+  };
+  const role = (p) => p.admin ? badge("Admin", "info") : h("span", { class: "break-all" }, addressOf(d, p.mailbox_id));
+  const row = (p) => [
+    h("div", { class: "min-w-0" }, h("p", { class: "break-all font-medium" }, p.email),
+      p.recovery_email && h("p", { class: "hint break-all" }, "Recovery: " + p.recovery_email)),
+    role(p),
+    p.password_set ? (p.last_sign_in_at ? when(p.last_sign_in_at) : "Never") : badge("No password yet", "warn"),
+    h("div", { class: "flex flex-wrap gap-2" },
+      button("Send password link", async () => {
+        if (await confirm({ title: `Send ${p.email} a password link?`, action: "Send link",
+          text: `The link goes to ${p.recovery_email ?? p.email} and lets them choose a new password. Their current password keeps working until they do.` }))
+          told(await call("POST", `/people/${p.identity_id}/link`), p.email);
+      }),
+      !p.key_ids.includes(key.key_id) && button("Remove", async () => {
+        if (await confirm({ title: `Remove ${p.email}?`, danger: true, action: "Remove",
+          text: p.admin ? "They can no longer manage this tenant. Their sign-in still opens any other account." : "They can no longer sign in to this mailbox, in the dashboard or in mail apps." }))
+          await change("Removed", "DELETE", `/people/${p.identity_id}`);
+      }))];
+  const add = async (body, who, form) => {
+    const value = await call("POST", "/people", body);
+    form.reset();
+    told(value, who);
+    reload();
+  };
+  return { node: page("People",
+    h("p", { class: "-mt-5 mb-6 max-w-[68ch] text-muted" }, "People sign in to the dashboard with their email address and a password. API keys on the Keys page are for programs."),
+    result,
+    section("Who can sign in", null, table(["Person", "Opens", "Last sign-in", ""], d.members.map(row), "Nobody signs in with a password yet.")),
+    h("div", { class: "columns" },
+      section("Add an admin", "Admins manage domains, mailboxes, keys and people. They cannot read mail.",
+        form({ wide: true, action: "Add admin", fields: [field({ label: "Email", name: "email", type: "email", required: true, autocomplete: "off" })],
+          save: ({ email }, node) => add({ email: email.trim() }, email.trim(), node) })),
+      section("Let someone use a mailbox", "They sign in with the mailbox's address. The same password signs in mail apps, if the mailbox allows them.",
+        boxes.length ? form({ wide: true, action: "Add mailbox user", fields: [
+          field({ label: "Mailbox", name: "mailbox", options: boxes.map((m) => [m.mailbox_id, m.address]) }),
+          field({ label: "Recovery address", name: "recovery", type: "email", required: true, autocomplete: "off",
+            hint: "Somewhere else they read mail. Password links go here, since they may not be able to open the mailbox." })],
+          save: ({ mailbox, recovery }, node) => add({ mailbox_id: mailbox, recovery_email: recovery.trim() }, addressOf(d, mailbox), node) })
+        : h("p", { class: "text-muted" }, "Create a mailbox first.")))) };
+}
+
 async function sending(key, _, { reload }) {
   const { call, change } = context(key, reload), d = await call("GET", "");
-  const provider = field({ label: "Provider", name: "provider", value: d.relay?.provider ?? "resend", options: [["resend", "Resend"], ["ses", "Amazon SES"]],
-    onchange: (e) => { ses.hidden = e.target.value !== "ses"; } });
-  const ses = h("div", { class: "space-y-4" },
-    field({ label: "AWS region", name: "region", placeholder: "us-east-1", value: d.relay?.region ?? "", spellcheck: "false" }),
-    field({ label: "SMTP username", name: "username", autocomplete: "off", spellcheck: "false", hint: "From SES SMTP credentials, not an IAM access key." }),
-    field({ label: "Configuration set (optional)", name: "set", value: d.relay?.configuration_set ?? "", maxlength: "64", pattern: "[A-Za-z0-9_\\-]+", autocomplete: "off", spellcheck: "false",
-      hint: "SES applies it to FayMail's messages only. Leave it empty to use your identity's default." }));
-  ses.hidden = d.relay?.provider !== "ses";
   const settle = (s, action, done, text, label) => button(label, async () => {
     if (await confirm({ title: `${label}?`, text, action: label })) await change(done, "POST", `/sends/${s.send_id}/resolve`, { action });
   });
-  const hooks = new Map(d.callbacks.map((c) => [c.provider, c]));
-  const register = (name) => h("p", { class: "code" }, `${location.origin}/v1/callbacks/${name}/${key.tenant_id}`);
+  // In hosted mode the service chooses the provider; the tenant only sees it.
+  const managed = d.sending_managed && section("Provider",
+    d.relay ? `Mail goes out through ${providerName(d.relay)}, set up for this account by the service.`
+    : d.platform_sending ? "Mail goes out through the service. Each domain can send once its DKIM records are in place."
+    : "The service has not set up sending yet.");
   return { node: page("Sending",
     d.unresolved_sends.length > 0 && section("Unknown outcomes", "FayMail cannot tell whether these messages were sent. Look them up at the provider before choosing. Sending again can deliver a second copy.",
       table(["Recipients", "Mailbox", "Since", ""], d.unresolved_sends.map((s) => [h("span", { class: "break-all" }, s.recipients.join(", ")), addressOf(d, s.mailbox_id), when(s.updated_at),
@@ -328,22 +396,15 @@ async function sending(key, _, { reload }) {
           settle(s, "accepted", "Marked as accepted", "Choose this if the provider has the message.", "Mark accepted"),
           settle(s, "failed", "Marked as failed", "Choose this if the provider never got it and it should not be sent.", "Mark failed"),
           settle(s, "retry", "Queued again", "If the provider already has this message, recipients will get it twice.", "Send again"))]))),
-    section("Provider", d.relay ? `Using ${d.relay.provider === "ses" ? "Amazon SES in " + d.relay.region : "Resend"}. Saving replaces the credentials. Changes take effect after an operator activates them.`
-      : "Mail goes out through your own account. Changes take effect after an operator activates them.",
-    form({ action: "Save provider", fields: [provider, ses,
-      field({ label: "API key or SMTP password", name: "password", type: "password", required: true, autocomplete: "off", hint: "Stored encrypted and never shown again." })],
-    save: ({ provider, region, username, set, password }) => change("Provider saved. An operator must activate it.", "PUT", "/relay",
-      provider === "ses" ? { provider, region: region.trim(), username: username.trim(), password, ...(set.trim() && { configuration_set: set.trim() }) } : { provider, password }) })),
-    section("Delivery reports", "Reports show whether mail was delivered, bounced or marked as spam. Register the address with your provider over HTTPS.",
-      h("div", { class: "grid gap-10 lg:grid-cols-2" },
-        h("div", { class: "space-y-4" }, h("h3", {}, "Resend ", hooks.has("resend") && badge("Set up", "good")), register("resend"),
-          form({ action: "Save secret", fields: [field({ label: "Webhook signing secret", name: "s", type: "password", required: true, autocomplete: "off", placeholder: "whsec_…" })],
-            save: ({ s }) => change("Signing secret saved", "PUT", "/callbacks", { provider: "resend", signing_secret: s.trim() }) })),
-        h("div", { class: "space-y-4" }, h("h3", {}, "Amazon SES ", hooks.has("ses") && badge("Set up", "good")), register("ses"),
-          form({ action: "Save topic", fields: [field({ label: "SNS topic ARN", name: "arn", required: true, value: hooks.get("ses")?.topic_arn ?? "", placeholder: "arn:aws:sns:us-east-1:123456789012:faymail", spellcheck: "false",
-            hint: "Set the topic's SignatureVersion to 2." })],
-          save: ({ arn }) => change("Topic saved", "PUT", "/callbacks", { provider: "ses", topic_arn: arn.trim() }) })))),
-    d.tenant.plan ? section("Daily limit", `${d.tenant.daily_recipients.toLocaleString()} recipients a day, set by your plan. It resets at midnight UTC.`)
+    managed || providerSection(d.relay,
+      d.relay ? h("span", { class: "inline-flex flex-wrap items-center gap-x-2 gap-y-1" }, `Using ${providerName(d.relay)}.`, relayStatus({ active: d.relay_active }),
+        !d.relay_active && h("a", { class: "text-accent", href: `#/admin/${key.tenant_id}/server` }, "How to restart it"),
+        "Saving replaces the credentials. Changes take effect after the relay restarts on the server.")
+      : "Mail goes out through your own account. Changes take effect after the relay restarts on the server.",
+      (body) => change("Provider saved. Restart the relay on the server to use it.", "PUT", "/relay", body)),
+    !d.sending_managed && reportsSection(d.callbacks, key.tenant_id, (body, done) => change(done, "PUT", "/callbacks", body)),
+    d.tenant.plan || d.sending_managed
+      ? section("Daily limit", `${d.tenant.daily_recipients.toLocaleString()} recipients a day, set by ${d.tenant.plan ? "your plan" : "the service"}. It resets at midnight UTC.`)
     : section("Daily limit", null, form({ action: "Save limit", fields: [field({ label: "Recipients per day", name: "n", type: "number", min: "0", max: "2147483647", step: "1", required: true,
       value: String(d.tenant.daily_recipients), hint: "Resets at midnight UTC. Zero stops new messages." })],
     save: ({ n }) => change("Daily limit saved", "PUT", "/sending", { daily_recipients: Number(n) }) })),
@@ -387,22 +448,39 @@ async function notifications(key, [filter = ""], { reload }) {
 }
 
 const ACTIONS = {
-  "admin.issued": "Admin key issued", "callback.updated": "Delivery reports changed", "domain.claimed": "Domain added", "domain.verified": "Domain verified",
+  "admin.issued": "Admin key issued", "admin.invited": "Admin invited", "person.added": "Person added", "person.removed": "Person removed",
+  "person.link": "Password link sent", "callback.updated": "Delivery reports changed", "domain.claimed": "Domain added", "domain.verified": "Domain verified",
   "key.issued": "Key created", "key.revoked": "Key revoked", "mailbox.created": "Mailbox created", "mailbox.updated": "Mailbox settings changed",
   "mailbox.recovered": "Held mail released", "mailbox.notifications.off": "Notifications turned off", "mailbox.notifications.push": "Push notifications turned on",
   "mailbox.notifications.webhook": "Webhook saved", "notification.replayed": "Notification replayed", "relay.updated": "Sending provider changed",
   "send.resolved.accepted": "Unknown send marked accepted", "send.resolved.failed": "Unknown send marked failed", "send.resolved.retry": "Unknown send queued again",
-  "admin.email_sign_in": "Signed in by email link", "platform.updated": "Plan or limits changed by the service",
+  "admin.email_sign_in": "Signed in by email link", "platform.updated": "Account changed by the service", "relay.removed": "Moved to the service's sending",
   "platform.trial_ended": "Trial ended", "tenant.signed_up": "Account created",
   "suppression.added": "Address blocked", "suppression.removed": "Address unblocked", "tenant.quota": "Storage limit changed", "tenant.sending": "Daily limit changed",
 };
 async function activity(key, _, { reload }) {
   const { call } = context(key, reload), d = await call("GET", "");
   const prefix = new Map(d.keys.map((k) => [k.key_id, k.prefix]));
+  const person = new Map((d.members ?? []).flatMap((p) => p.key_ids.map((id) => [id, p.email])));
   const subject = (a) => d.mailboxes.find((m) => m.mailbox_id === a.subject)?.address ?? (prefix.has(a.subject) ? prefix.get(a.subject) + "…" : a.action.startsWith("tenant.") || a.action.startsWith("platform.") ? "" : a.subject);
   return { node: page("Activity", h("p", { class: "-mt-5 mb-6 text-muted" }, "The last 50 changes to this tenant."),
-    table(["Change", "Subject", "By key", "When"], d.audit.map((a) => [ACTIONS[a.action] ?? a.action, h("span", { class: "break-all" }, subject(a)),
-      a.actor ? h("span", { class: "code" }, (prefix.get(a.actor) ?? "Unknown") + "…") : "Operator", when(a.occurred_at)]), "No changes yet.")) };
+    table(["Change", "Subject", "By", "When"], d.audit.map((a) => [ACTIONS[a.action] ?? a.action, h("span", { class: "break-all" }, subject(a)),
+      a.actor ? (person.has(a.actor) ? h("span", { class: "break-all" }, person.get(a.actor)) : h("span", { class: "code" }, (prefix.get(a.actor) ?? "Unknown") + "…")) : "Operator", when(a.occurred_at)]), "No changes yet.")) };
 }
 
-export const adminViews = { overview, domains, mailboxes, keys, sending, notifications, activity };
+/** Self-hosted only: what this server runs, and the commands that apply changes. */
+async function server(key, _, { reload }) {
+  const { call } = context(key, reload);
+  const s = await call("GET", "/server");
+  const command = (cmd, text) => h("li", { class: "space-y-1" }, h("p", { class: "code" }, cmd), h("p", { class: "text-muted" }, text));
+  return { node: page("Server",
+    serverCard(s, { relay: s.relay }),
+    section("Apply changes", "Some changes only take effect when you run a command on the server, from the FayMail folder.",
+      h("ul", { class: "max-w-2xl space-y-5" },
+        command("./deploy relay", "After saving or changing a provider on the Sending page, or deleting a tenant that had one. Restarts the sending relay with the new settings; messages in progress finish first."),
+        command("./relay apply", "The same, when FayMail runs without ./deploy, as in the setup guide."),
+        command("./deploy up", "After changing the server's environment, such as mail storage, mail apps or sending for tenants."))),
+    section("Operator console", "Tenants, plans and server-wide settings are in the operator console. It opens next to this tenant when you sign in with an operator account: run ./deploy invite with --operator for your email.")) };
+}
+
+export const adminViews = { overview, domains, mailboxes, keys, people, sending, notifications, activity, server };

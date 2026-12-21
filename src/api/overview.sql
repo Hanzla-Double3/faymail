@@ -1,5 +1,6 @@
 SELECT jsonb_build_object(
   'tenant', to_jsonb(t),
+  'daily_limit', fay_daily_limit(t.tenant_id),
   'domains', (SELECT coalesce(jsonb_agg(d), '[]') FROM domains d),
   'mailboxes', (SELECT coalesce(jsonb_agg(m), '[]') FROM mailboxes m),
   'recovery', (SELECT coalesce(jsonb_agg(h),'[]') FROM
@@ -20,7 +21,7 @@ SELECT jsonb_build_object(
   'suppressions', (SELECT coalesce(jsonb_agg(x),'[]') FROM
     (SELECT address,reason,created_at FROM suppressions ORDER BY created_at DESC LIMIT 100) x),
   'keys', (SELECT coalesce(jsonb_agg(k),'[]') FROM
-    (SELECT key_id,mailbox_id,prefix,scope,push_register,can_send,from_name,created_at,expires_at,last_used_at,revoked_at FROM api_keys) k),
+    (SELECT key_id,mailbox_id,prefix,scope,push_register,can_send,from_name,created_at,expires_at,last_used_at,revoked_at FROM api_keys WHERE identity_id IS NULL) k),
   'audit', (SELECT coalesce(jsonb_agg(a),'[]') FROM
     (SELECT actor,action,subject,occurred_at FROM audit_events ORDER BY occurred_at DESC LIMIT 50) a)
 ) FROM tenants t WHERE t.tenant_id=$1
