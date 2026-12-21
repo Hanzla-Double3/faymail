@@ -54,8 +54,12 @@ export function serverCard(server, { relay } = {}) {
       row("Mode", server.mode === "saas" ? "Hosted service" : "Self-hosted"),
       row("Mail storage", server.storage.backend === "s3" ? `S3 bucket ${server.storage.bucket ?? ""}` : "This server's disk"),
       relay !== undefined && row("Mail apps", apps ? `IMAP ${apps.host}:${apps.port}, SMTP submission on ${[apps.smtp.tls_port, apps.smtp.starttls_port].filter(Boolean).join(" and ")}` : "Off. Mail is read through the API and this dashboard."),
-      row("Sending for tenants", p ? `Amazon SES in ${p.region}, configuration set ${p.configuration_set}` : "Off. Each tenant needs its own provider."),
-      p && row("Delivery reports", p.events ? "On" : badge("Off: set FAY_PLATFORM_SES_TOPIC_ARN", "warn")),
+      row("Sending for tenants", !p ? "Off. Each tenant needs its own provider."
+        : p.provider === "resend" ? `Resend, new domains in ${p.region}` : `Amazon SES in ${p.region}, configuration set ${p.configuration_set}`),
+      p && row("Delivery reports", p.events ? "On"
+        : badge(p.provider === "resend" ? "Off: set FAY_PLATFORM_RESEND_WEBHOOK_SECRET_FILE" : "Off: set FAY_PLATFORM_SES_TOPIC_ARN", "warn")),
       p && row("New domains", p.tenants ? "Set up automatically" : badge("Off: set FAY_PLATFORM_SES_KEYS_FILE", "warn")),
+      p && p.isolated === false && row("Tenant isolation", h("span", { class: "inline-flex flex-wrap items-center gap-2" }, badge("Shared", "warn"),
+        "Resend does not keep tenants apart: one tenant's bounces and complaints count against your whole Resend account. Sending holds are the protection, and Amazon SES is the safer choice for many tenants.")),
       relay !== undefined && row("This tenant's provider", relay ? h("span", { class: "inline-flex flex-wrap items-center gap-2" }, providerName(relay), relayStatus(relay)) : p ? "The server's sending above" : "None yet")));
 }

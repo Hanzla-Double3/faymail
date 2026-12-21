@@ -37,7 +37,7 @@ pub(super) async fn overview(Admin(mut g): Admin, State(app): State<App>) -> Rep
     value["access"] = app.site.access();
     // Hosted tenants see who sends for them but cannot change it.
     value["sending_managed"] = json!(app.site.saas);
-    value["platform_sending"] = json!(app.platform.is_some());
+    value["platform_sending"] = json!(app.platform.is_some() || app.resend.is_some());
     value["relay_active"] = json!(relay_active(&mut g).await?);
     value["members"] = super::people::members(&mut g).await?;
     // People who sign in with a password. Their keys are not in `keys`.
@@ -76,7 +76,10 @@ pub(super) async fn server(Admin(mut g): Admin, State(app): State<App>) -> Reply
         "mode": "self-hosted",
         "storage": {"backend": storage, "bucket": std::env::var("S3_BUCKET").ok().filter(|_| storage == "s3")},
         "access": app.site.access(),
-        "platform_sending": (*app.platform).as_ref().map(|p| p.describe()),
+        "platform_sending": (*app.platform)
+            .as_ref()
+            .map(|p| p.describe())
+            .or_else(|| (*app.resend).as_ref().map(|r| r.describe())),
         "relay": provider.map(|(p, region)| json!({"provider": p, "region": region, "active": active == Some(true)})),
     });
     g.finish(value).await

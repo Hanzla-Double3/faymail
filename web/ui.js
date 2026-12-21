@@ -270,7 +270,7 @@ export const statusName = (code) => STATUS[code]?.[0] ?? code;
 export const status = (code) => badge(...(STATUS[code] ?? [code, ""]));
 
 const REASONS = {
-  provider_deferred: "The provider asked to try later", provider_rejected: "The provider refused the message",
+  provider_deferred: "The provider asked to try later", provider_rate_limited: "The provider is limiting how fast mail goes out; it will be tried again", provider_rejected: "The provider refused the message",
   relay_unavailable: "The relay could not be reached", relay_not_deployed: "Waiting for an operator to activate the provider settings",
   relay_not_configured: "No sending provider is configured", relay_authentication_failed: "The provider refused the saved credentials",
   relay_changed: "Provider settings changed during sending", worker_interrupted: "The worker stopped and will try again",

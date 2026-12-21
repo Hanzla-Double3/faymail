@@ -31,7 +31,7 @@ pub async fn runtime() -> Result<PgPool> {
     );
     // Platform tables are reached only through functions, schema_support only by the owner.
     let sealed: bool = sqlx::query_scalar("SELECT NOT bool_or(has_table_privilege(tbl,'SELECT,INSERT,UPDATE,DELETE'))
-        FROM unnest(ARRAY['platform_settings','email_tokens','platform_keys','platform_sessions','schema_support','deleted_tenants','platform_relay','ses_cleanup','identities','sign_in_codes','backup_codes']) tbl")
+        FROM unnest(ARRAY['platform_settings','email_tokens','platform_keys','platform_sessions','schema_support','deleted_tenants','platform_relay','ses_cleanup','resend_cleanup','identities','sign_in_codes','backup_codes']) tbl")
         .fetch_one(&pool).await?;
     ensure!(
         sealed,
@@ -112,7 +112,8 @@ pub async fn migrate() -> Result<()> {
             fay_daily_limit(uuid),fay_hold_senders(),fay_hold_notices(),fay_hold_noticed(uuid,timestamptz),
             fay_platform_relay(),fay_ses_tenants(),fay_ses_tenant_made(uuid,text,text),fay_ses_domains(),
             fay_ses_domain_seen(uuid,text,text,text[]),fay_ses_status(uuid,text,text),
-            fay_ses_cleanups(),fay_ses_cleaned(bigint),fay_identity_password(text),
+            fay_ses_cleanups(),fay_ses_cleaned(bigint),fay_resend_domains(),
+            fay_resend_domain_seen(uuid,text,text,text,jsonb),fay_platform_send_tenant(uuid),fay_resend_cleanups(),fay_resend_cleaned(bigint),fay_identity_password(text),
             fay_identity_attempt(uuid,boolean),fay_identity_keys(uuid),fay_password_token(text,bytea),
             fay_set_password(bytea,text),fay_password_link(bytea),fay_tenant_people(uuid),fay_identities(),
             fay_password_reset(text,bytea,integer),fay_identity_ensure(text,text),fay_key_identity(uuid,uuid),

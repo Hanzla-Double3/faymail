@@ -209,6 +209,44 @@ FAY_PLATFORM_SES_KEYS_FILE=.local/platform-ses/keys.json
 
 Then run `./deploy up` and `./deploy relay`. Run `./deploy relay` again after rotating the SMTP credentials. A tenant that saves its own relay settings sends through them instead. FayMail never takes over a domain that is already an SES identity in your account: the dashboard shows it as unable to send. When SES pauses a tenant, FayMail holds its sending with the reason SES gives, and emails the owner and **Alert address**. FayMail releases that hold when SES lifts the pause, but never releases a hold you or the bounce checks set. Deleting a domain or an account removes what FayMail made in SES.
 
+### Or send for your tenants through your own Resend
+
+Set `FAY_PLATFORM_PROVIDER=resend` to send platform mail through your Resend account instead of SES. FayMail adds each verified domain of a tenant on platform sending to Resend, with tracking off, and shows Resend's records on the tenant's Domains page: a DKIM TXT record at `resend._domainkey`, and an MX and an SPF TXT record at `send.`. A domain sends once Resend finds them. Until then the API answers `409 sending_domain_pending`.
+
+> **Resend does not keep tenants apart.** SES tenants each have their own reputation and suppression list; Resend counts every tenant's bounces and complaints against your whole account, and can pause all of it. FayMail's bounce and complaint holds are the protection. Prefer SES when you host many tenants, and set an **Alert address** on Platform settings.
+
+In Resend, create:
+
+1. A **Full access** API key. FayMail uses it only for the Domains API.
+2. A **Sending access** API key for SMTP. Without one, the full-access key also sends.
+3. A webhook to `https://mail.example.org/v1/callbacks/resend-platform` with the `email.sent`, `email.delivered`, `email.delivery_delayed`, `email.bounced`, `email.complained`, `email.failed` and `email.suppressed` events. Copy its signing secret (`whsec_…`).
+
+Save each key and the secret on its own in a file under `.local`, owned by the user that runs `./deploy` and readable only by it. `./deploy` refuses to start otherwise, and so does FayMail:
+
+```sh
+mkdir -p .local/platform-resend
+printf '%s\n' 're_…' > .local/platform-resend/full
+printf '%s\n' 're_…' > .local/platform-resend/send
+printf '%s\n' 'whsec_…' > .local/platform-resend/webhook
+chmod 600 .local/platform-resend/*
+```
+
+Add to `.env`, without any `FAY_PLATFORM_SES_` settings:
+
+```sh
+FAY_PLATFORM_PROVIDER=resend
+FAY_PLATFORM_RESEND_REGION=eu-west-1
+FAY_PLATFORM_RESEND_KEY_FILE=.local/platform-resend/full
+FAY_PLATFORM_RESEND_SMTP_FILE=.local/platform-resend/send
+FAY_PLATFORM_RESEND_WEBHOOK_SECRET_FILE=.local/platform-resend/webhook
+```
+
+`FAY_PLATFORM_RESEND_REGION` is where Resend sends from for new domains: `us-east-1` (the default), `eu-west-1`, `sa-east-1` or `ap-northeast-1`. Then run `./deploy up` and `./deploy relay`, and again after rotating a key.
+
+Resend's plans limit how many domains an account has. When Resend refuses a domain, the tenant's Domains page says sending is on hold and the **Alert address** is emailed once. FayMail asks again every hour, so the domain is added once you upgrade the plan or remove domains you no longer use. FayMail checks domains at most a few times a second and waits as long as Resend asks when it rate-limits. Sending that Resend refuses for its rate limit or quota waits and is tried again instead of failing.
+
+FayMail never takes over a domain that is already in your Resend account: the dashboard shows it as unable to send. Deleting a domain or an account removes the Resend domains FayMail added. To switch a running server between SES and Resend, wait until no mail is queued, change `.env`, then run `./deploy up` and `./deploy relay`. Domains then set up with the new provider before they send again.
+
 ## Operate
 
 | Task | Command |

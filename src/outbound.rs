@@ -96,6 +96,16 @@ impl Reply {
         .any(|s| self.text.contains(s))
     }
 
+    /// A refusal for sending too fast or past a quota, which passes. Resend's
+    /// SMTP has no Retry-After, so such a reply waits for the next attempt
+    /// instead of failing the message, whatever its code.
+    fn throttled(&self) -> bool {
+        let text = self.text.to_lowercase();
+        ["rate limit", "too many requests", "quota"]
+            .iter()
+            .any(|s| text.contains(s))
+    }
+
     /// `sent` is true once the message body has left the worker.
     fn outcome(&self, sent: bool) -> Outcome {
         let code = Some(self.code);
@@ -105,6 +115,7 @@ impl Reply {
             250 if sent => Accepted(250),
             // Fixable by the tenant admin, so keep the job until it expires.
             530 | 534 | 535 | 538 if !sent => Retry("relay_authentication_failed", code),
+            400..=599 if self.throttled() => Retry("provider_rate_limited", code),
             400..=499 => Retry("provider_deferred", code),
             500..=599 => Failed("provider_rejected", code),
             _ if sent => Unknown(code),
@@ -210,6 +221,12 @@ struct Job {
     /// SES has verified the sending domain for the platform relay.
     #[sqlx(default)]
     ses_ready: bool,
+    /// ses or resend: which provider the platform relay uses.
+    #[sqlx(default)]
+    platform_provider: Option<String>,
+    /// Resend has verified the sending domain for the platform relay.
+    #[sqlx(default)]
+    resend_ready: bool,
     /// Set when the platform relay sends it, for the SES tenant headers.
     #[sqlx(skip)]
     platform_tenant: Option<Uuid>,
@@ -344,7 +361,8 @@ impl Worker {
             EXISTS(SELECT 1 FROM suppressions x WHERE x.tenant_id=s.tenant_id
                 AND x.address IN (SELECT lower(r) FROM unnest(s.recipients||s.bcc) r)) AS suppressed,
             r.provider,r.version,r.configuration_set,p.version AS platform,p.configuration_set AS platform_set,
-            t.ses_tenant,coalesce(d.ses_state='verified',false) AS ses_ready
+            t.ses_tenant,coalesce(d.ses_state='verified',false) AS ses_ready,
+            p.provider AS platform_provider,coalesce(d.resend_state='verified',false) AS resend_ready
             FROM sends s JOIN mailboxes m USING(tenant_id,mailbox_id) JOIN domains d USING(tenant_id,domain)
             JOIN tenants t USING(tenant_id) LEFT JOIN relay_settings r USING(tenant_id)
             LEFT JOIN fay_platform_relay() p ON true
@@ -366,8 +384,16 @@ impl Worker {
         }
         // The tenant's own relay wins. Without one, the operator's SES sends it
         // once SES has verified the domain.
+        let resend = job.platform_provider.as_deref() == Some("resend");
         let (version, platform) = match (job.version, job.platform) {
             (Some(version), _) => (version, false),
+            // Resend has no tenants of its own: a verified Resend domain is enough.
+            (None, Some(version)) if resend && job.resend_ready => {
+                job.provider = Some("resend".into());
+                job.configuration_set = None;
+                (version, true)
+            }
+            (None, Some(_)) if resend => return done(Retry("domain_not_ready", None)),
             (None, Some(version)) if job.ses_tenant.is_some() && job.ses_ready => {
                 job.provider = Some("ses".into());
                 job.configuration_set = job.platform_set.clone();
@@ -574,6 +600,18 @@ mod tests {
         assert_eq!(reply(250, "2.0.0 OK").outcome(true), Accepted(250));
         assert!(matches!(reply(451, "busy").outcome(true), Retry(..)));
         assert!(matches!(reply(550, "no").outcome(true), Failed(..)));
+        let limited = reply(
+            550,
+            "Too many requests. Please limit the number of requests per second.",
+        );
+        assert_eq!(
+            limited.outcome(true),
+            Retry("provider_rate_limited", Some(550))
+        );
+        assert!(matches!(
+            reply(554, "You have exceeded your daily email sending quota").outcome(false),
+            Retry(..)
+        ));
         assert!(matches!(reply(535, "bad key").outcome(false), Retry(..)));
     }
 
@@ -619,6 +657,8 @@ mod tests {
             platform_set: None,
             ses_tenant: None,
             ses_ready: false,
+            platform_provider: None,
+            resend_ready: false,
             platform_tenant: None,
         };
         let id = Uuid::new_v4();
@@ -698,6 +738,8 @@ mod tests {
             platform_set: None,
             ses_tenant: None,
             ses_ready: false,
+            platform_provider: None,
+            resend_ready: false,
             platform_tenant: None,
         };
         let raw = mime(Uuid::new_v4(), &job).unwrap();
@@ -750,6 +792,8 @@ mod tests {
             platform_set: None,
             ses_tenant: Some("faymail-x".into()),
             ses_ready: true,
+            platform_provider: Some("ses".into()),
+            resend_ready: false,
             platform_tenant: Some(tenant),
         };
         let id = Uuid::new_v4();

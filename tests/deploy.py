@@ -271,6 +271,18 @@ def own_edge():
         assert limits == {"api": 300 << 20, "receive": 200 << 20, "maintain": 0}, limits
         print("PASS the operator's Compose file applies on every ./deploy up")
 
+        settings = Path(".env").read_text()
+        Path(".env").write_text(settings + "FAY_PLATFORM_RESEND_KEY_FILE=keys/resend\n")
+        assert "must name a file under .local" in deploy("up", ok=False)
+        Path(".env").write_text(settings + "FAY_PLATFORM_RESEND_KEY_FILE=.local/platform-resend/key\n")
+        assert "names a missing file" in deploy("up", ok=False)
+        Path(".local/platform-resend").mkdir(parents=True)
+        Path(".local/platform-resend/key").write_text("re_synthetic\n")
+        Path(".local/platform-resend/key").chmod(0o640)
+        assert "chmod 600 .local/platform-resend/key" in deploy("up", ok=False)
+        Path(".env").write_text(settings)
+        print("PASS ./deploy refuses Resend key files outside .local or readable by others")
+
         site.certs = "own"
         Path("own").mkdir()
         Path("own.Caddyfile").write_text("{\n\tadmin off\n\tlocal_certs\n\tskip_install_trust\n}\n"

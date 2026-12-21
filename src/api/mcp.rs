@@ -261,8 +261,25 @@ fn records(app: &App, domain: &Value) -> Value {
             "value":format!("{token}.dkim.amazonses.com"),
             "purpose":"Lets FayMail sign mail from this domain (DKIM). Sending starts once SES finds it."}));
     }
+    for record in domain["resend_records"].as_array().into_iter().flatten() {
+        let value = match record["type"].as_str() {
+            Some("MX") => format!(
+                "{} {}",
+                record["priority"].as_i64().unwrap_or(10),
+                record["value"].as_str().unwrap_or_default()
+            ),
+            _ => record["value"].as_str().unwrap_or_default().to_owned(),
+        };
+        list.push(json!({"type":record["type"],"name":record["name"],"value":value,
+            "purpose":"Lets FayMail send from this domain (DKIM and SPF). Sending starts once Resend finds them."}));
+    }
+    let sending = if domain["resend_state"].is_null() {
+        &domain["ses_state"]
+    } else {
+        &domain["resend_state"]
+    };
     json!({"domain":name,"verified":!domain["verified_at"].is_null(),
-        "sending":domain["ses_state"],"records":list})
+        "sending":sending,"records":list})
 }
 
 fn text(arguments: &Value, name: &str) -> Option<String> {

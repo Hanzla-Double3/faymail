@@ -474,7 +474,7 @@ pub(super) async fn sending(
     .fetch_one(&mut *tx)
     .await?;
     tx.commit().await?;
-    value["platform_sending"] = json!(app.platform.is_some());
+    value["platform_sending"] = json!(app.platform.is_some() || app.resend.is_some());
     Ok(Json(value))
 }
 
@@ -526,7 +526,10 @@ pub(super) async fn callbacks(
 /// What the server runs on, without secrets.
 pub(super) async fn server(State(app): State<App>, _: Platform) -> Reply {
     let storage = std::env::var("FAY_STORAGE").unwrap_or_else(|_| "local".into());
-    let sending = (*app.platform).as_ref().map(|p| p.describe());
+    let sending = (*app.platform)
+        .as_ref()
+        .map(|p| p.describe())
+        .or_else(|| (*app.resend).as_ref().map(|r| r.describe()));
     Ok(Json(json!({
         "mode": if app.site.saas {"saas"} else {"self-hosted"},
         "storage": {"backend": storage, "bucket": std::env::var("S3_BUCKET").ok().filter(|_| storage == "s3")},

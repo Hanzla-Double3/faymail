@@ -54,6 +54,17 @@ match_server() {
     number=$(pg 'exec psql -XAt -d "$MIGRATION_DATABASE_URL" -c "SHOW server_version_num"')
     export FAY_PG_MAJOR=$((number / 10000))
 }
+# Platform Resend keys live under .local and only the FayMail user may read them.
+private_files() {
+    for name in FAY_PLATFORM_RESEND_KEY_FILE FAY_PLATFORM_RESEND_SMTP_FILE FAY_PLATFORM_RESEND_WEBHOOK_SECRET_FILE; do
+        file=$(sed -n "s/^$name=//p" .env | tail -n 1)
+        [ -n "$file" ] || continue
+        case $file in .local/*) ;; *) die "$name must name a file under .local, which the containers can read" ;; esac
+        [ -f "$file" ] || die "$name names a missing file: $file"
+        [ "$(stat -c %u "$file")" = "$FAY_UID" ] || die "$file must belong to the user running ./deploy"
+        case $(stat -c %a "$file") in *00) ;; *) die "$file must be readable only by its owner: chmod 600 $file" ;; esac
+    done
+}
 prepare() {
     [ -f .env ] || die "no .env. Run ./deploy init HOSTNAME or see docs/deployment.md"
     if has FAY_EDGE=. && ! own_edge; then die "FAY_EDGE must be own or empty"; fi
@@ -62,6 +73,7 @@ prepare() {
     fi
     override=$(sed -n 's/^FAY_COMPOSE_OVERRIDE=//p' .env | tail -n 1)
     if [ -n "$override" ] && [ ! -f "$override" ]; then die "FAY_COMPOSE_OVERRIDE names a missing file: $override"; fi
+    private_files
     mkdir -p .local/routes .local/queue .local/sockets .local/caddy .local/objects
 }
 database() {

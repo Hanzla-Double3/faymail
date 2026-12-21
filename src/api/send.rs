@@ -506,7 +506,8 @@ async fn queue(
     let (relay, platform, ready, blocked, limit, waiting, from_name): Checks = sqlx::query_as(
         "SELECT EXISTS(SELECT 1 FROM relay_settings WHERE tenant_id=$1),
         EXISTS(SELECT 1 FROM fay_platform_relay()),
-        coalesce((SELECT d.ses_state='verified' FROM mailboxes m JOIN domains d USING(tenant_id,domain)
+        coalesce((SELECT CASE (SELECT provider FROM fay_platform_relay()) WHEN 'resend' THEN d.resend_state='verified'
+            ELSE d.ses_state='verified' END FROM mailboxes m JOIN domains d USING(tenant_id,domain)
             WHERE m.tenant_id=$1 AND m.mailbox_id=$5),false),
         EXISTS(SELECT 1 FROM suppressions WHERE tenant_id=$1
             AND address IN (SELECT lower(r) FROM unnest($2::text[]||$4::text[]) r)),

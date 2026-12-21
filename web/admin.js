@@ -107,8 +107,10 @@ function assistant(d) {
     copyButton(prompt(d), "Copy for AI"));
 }
 
-/** Platform sending per domain, from the SES identity's state. */
-const SENDING = { pending: ["Sending: waiting for DKIM", "warn"], verified: ["Can send", "good"], conflict: ["Cannot send", "bad"] };
+/** Platform sending per domain, from the SES identity's or the Resend domain's state. */
+const SENDING = { creating: ["Sending: setting up", "warn"], pending: ["Sending: waiting for DNS", "warn"], failed: ["Sending: records not found", "warn"],
+  verified: ["Can send", "good"], conflict: ["Cannot send", "bad"], refused: ["Sending: on hold", "warn"] };
+const sendingOf = (x) => x.resend_state ?? x.ses_state;
 
 async function domains(key, _, { reload }) {
   const { call, change } = context(key, reload), d = await call("GET", "");
@@ -123,15 +125,18 @@ async function domains(key, _, { reload }) {
     section("Your domains", "Mailboxes can only use a domain you have proved you own.",
       d.domains.length ? h("ul", { class: "divide-y divide-line border-y border-line" }, d.domains.map((x) => h("li", { class: "space-y-3 py-4" },
         h("div", { class: "flex flex-wrap items-center gap-3" }, h("h3", { class: "break-all" }, x.domain), x.verified_at ? badge("Verified", "good") : badge("Waiting for DNS", "warn"),
-          SENDING[x.ses_state] && badge(...SENDING[x.ses_state]),
+          SENDING[sendingOf(x)] && badge(...SENDING[sendingOf(x)]),
           !x.verified_at && h("span", { class: "ml-auto" }, button("Verify", () => change("Domain verified", "POST", `/domains/${x.domain}/verify`)))),
         records(x, d.access).length > 0 && h("div", { class: "space-y-3" },
           h("p", { class: "text-muted" }, !x.verified_at ? "Add these records at your DNS provider, then verify."
-            : x.ses_state === "pending" ? "Add the DKIM records below at your DNS provider."
+            : ["pending", "failed"].includes(sendingOf(x)) ? `Add the ${x.resend_records ? "sending" : "DKIM"} records below at your DNS provider.`
             : records(x, d.access).length > 1 ? "Keep these records at your DNS provider." : "Keep this record at your DNS provider."),
           records(x, d.access).map(record)),
-        x.ses_state === "pending" && h("p", { class: "hint" }, "Sending starts once the DKIM records are found. This is checked every few minutes."),
-        x.ses_state === "conflict" && h("p", { class: "hint" }, "This domain is already set up for sending elsewhere on this service, so it cannot send from here. Contact the service."))))
+        ["creating", "pending"].includes(sendingOf(x)) && h("p", { class: "hint" }, x.resend_records || sendingOf(x) === "creating"
+          ? "Sending starts once the records are found. This is checked every minute." : "Sending starts once the DKIM records are found. This is checked every few minutes."),
+        sendingOf(x) === "failed" && h("p", { class: "hint" }, "The records were not found yet. Check them at your DNS provider; this is checked again every few minutes."),
+        sendingOf(x) === "refused" && h("p", { class: "hint" }, "This service cannot add more sending domains right now. Its operator has been told, and sending from this domain starts once they make room. Receiving mail is not affected."),
+        sendingOf(x) === "conflict" && h("p", { class: "hint" }, "This domain is already set up for sending elsewhere on this service, so it cannot send from here. Contact the service."))))
         : h("p", { class: "text-muted" }, "No domains yet. Add the first one below.")),
     section("Add a domain", null, form({ action: "Add domain",
       fields: [field({ label: "Domain", name: "domain", required: true, placeholder: "example.com", autocomplete: "off", spellcheck: "false" })],
