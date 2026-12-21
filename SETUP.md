@@ -173,6 +173,16 @@ curl --fail-with-body -sS http://127.0.0.1:8080/v1/send \
 curl --fail-with-body -sS http://127.0.0.1:8080/v1/send/SEND_UUID -H "Authorization: Bearer $SEND_KEY"
 ```
 
+To queue up to 100 messages in one request, post an array to `/v1/send/batch`. The answer lists the jobs in order as `{"data":[…]}`. The batch is queued whole or not at all, and an error names the failing message: `{"error":"recipient_suppressed","index":2}`. Each message's idempotency key is the batch key plus `/` and its position, so `order-123/0` is the first. Batches take no attachments.
+
+```bash
+curl --fail-with-body -sS http://127.0.0.1:8080/v1/send/batch \
+    -H "Authorization: Bearer $SEND_KEY" -H "Content-Type: application/json" \
+    -H "Idempotency-Key: reminders-2026-12-21" \
+    -d '[{"to":["a@example.net"],"subject":"Reminder","text":"See you at 10."},
+         {"to":["b@example.net"],"subject":"Reminder","text":"See you at 11."}]'
+```
+
 Supply `text`, `html` or both, up to 1 MiB together. `Idempotency-Key` is required. Reuse it when retrying a request whose response you missed.
 
 | Optional field | Value |

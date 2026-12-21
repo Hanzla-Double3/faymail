@@ -483,6 +483,7 @@ pub async fn run() -> anyhow::Result<()> {
         .route("/v1/admin/sends/{id}/resolve", post(admin::resolve))
         // Reads its own larger body after checking the key.
         .route("/v1/send", post(send::submit).get(send::list))
+        .route("/v1/send/batch", post(send::batch))
         .route("/v1/send/{id}", get(send::status))
         .route("/v1/info", get(signup::info))
         .route("/v1/signup", post(signup::sign_up))

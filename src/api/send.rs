@@ -327,6 +327,27 @@ impl Grant {
 
 pub(super) type Accepted = Result<(StatusCode, Json<Value>), Error>;
 
+fn idempotency_key(headers: &axum::http::HeaderMap, max: usize) -> Result<String, Error> {
+    headers
+        .get("idempotency-key")
+        .and_then(|v| v.to_str().ok())
+        .filter(|v| (1..=max).contains(&v.len()) && v.bytes().all(|b| b.is_ascii_graphic()))
+        .map(str::to_owned)
+        .ok_or(Error(StatusCode::BAD_REQUEST, "idempotency_key_required"))
+}
+
+/// What an idempotency key is checked against. Struct serialization fixes
+/// field order, so formatting does not matter. Files are covered by their
+/// checksums. A request without Cc keeps the digest it had before Cc existed.
+fn digest(recipients: &[String], content: &Content, cc: usize) -> Result<Vec<u8>, Error> {
+    let canonical = match cc {
+        0 => serde_json::to_vec(&(recipients, content)),
+        _ => serde_json::to_vec(&(recipients, content, cc)),
+    }
+    .map_err(|_| INVALID)?;
+    Ok(Sha256::digest(&canonical).to_vec())
+}
+
 pub(super) async fn submit(State(app): State<App>, request: Request) -> Accepted {
     let (mut parts, body) = request.into_parts();
     // Check the key, then release it. A slow upload must not hold a transaction.
@@ -334,13 +355,7 @@ pub(super) async fn submit(State(app): State<App>, request: Request) -> Accepted
     grant.outbox()?;
     let tenant = grant.tenant;
     grant.tx.commit().await?;
-    let key = parts
-        .headers
-        .get("idempotency-key")
-        .and_then(|v| v.to_str().ok())
-        .filter(|v| (1..=255).contains(&v.len()) && v.bytes().all(|b| b.is_ascii_graphic()))
-        .ok_or(Error(StatusCode::BAD_REQUEST, "idempotency_key_required"))?
-        .to_owned();
+    let key = idempotency_key(&parts.headers, 255)?;
     // Chunked requests do not state a length, so they count as large.
     let small = parts
         .headers
@@ -364,15 +379,7 @@ pub(super) async fn submit(State(app): State<App>, request: Request) -> Accepted
         files,
     } = message.validate(false)?;
     drop(bytes);
-    // Struct serialization fixes field order, so formatting does not matter.
-    // Files are covered by their checksums. A request without Cc keeps the
-    // digest it had before Cc existed.
-    let canonical = match cc {
-        0 => serde_json::to_vec(&(&recipients, &content)),
-        _ => serde_json::to_vec(&(&recipients, &content, cc)),
-    }
-    .map_err(|_| INVALID)?;
-    let digest = Sha256::digest(&canonical).to_vec();
+    let digest = digest(&recipients, &content, cc)?;
     // The key may have been revoked during the upload.
     let g = Grant::from_request_parts(&mut parts, &app).await?;
     let validated = Validated {
@@ -426,6 +433,21 @@ pub(super) async fn enqueue(
     validated: Validated,
     origin: &str,
 ) -> Accepted {
+    let mailbox = g.outbox()?;
+    let value = queue(&mut g, mailbox, &key, &digest, validated, origin).await?;
+    Ok((StatusCode::ACCEPTED, g.finish(value).await?))
+}
+
+/// Queues one message in the grant's transaction, or returns the send that
+/// already has this idempotency key. Commits nothing.
+async fn queue(
+    g: &mut Grant,
+    mailbox: Uuid,
+    key: &str,
+    digest: &[u8],
+    validated: Validated,
+    origin: &str,
+) -> Result<Value, Error> {
     let Validated {
         recipients,
         cc,
@@ -434,7 +456,6 @@ pub(super) async fn enqueue(
         files,
     } = validated;
     let attached: usize = files.iter().map(Vec::len).sum();
-    let mailbox = g.outbox()?;
     type Usage = (i32, i32, Option<i32>, bool, bool);
     let (spent, month_spent, monthly, paused, held): Usage = sqlx::query_as(
         "SELECT CASE WHEN sent_on=(clock_timestamp() AT TIME ZONE 'UTC')::date THEN sent_recipients ELSE 0 END,
@@ -451,17 +472,14 @@ pub(super) async fn enqueue(
     )
     .bind(g.tenant)
     .bind(mailbox)
-    .bind(&key)
+    .bind(key)
     .fetch_optional(&mut *g.tx)
     .await?;
     if let Some((id, status, original, message_id)) = earlier {
         if original != digest {
             return Err(Error(StatusCode::CONFLICT, "idempotency_key_reused"));
         }
-        let result = g
-            .finish(json!({"id":id,"status":status,"message_id":message_id}))
-            .await?;
-        return Ok((StatusCode::ACCEPTED, result));
+        return Ok(json!({"id":id,"status":status,"message_id":message_id}));
     }
     // Mail apps reach this without a Grant check.
     if paused {
@@ -538,8 +556,8 @@ pub(super) async fn enqueue(
     .bind(g.tenant)
     .bind(mailbox)
     .bind(g.key)
-    .bind(&key)
-    .bind(&digest)
+    .bind(key)
+    .bind(digest)
     .bind(&recipients)
     .bind(sqlx::types::Json(&content))
     .bind(cc as i32)
@@ -549,9 +567,70 @@ pub(super) async fn enqueue(
     .bind(origin)
     .fetch_one(&mut *g.tx)
     .await?;
-    let result = g
-        .finish(json!({"id":id,"status":"queued","message_id":null}))
-        .await?;
+    Ok(json!({"id":id,"status":"queued","message_id":null}))
+}
+
+/// Up to this many messages in one batch.
+pub(super) const MAX_BATCH: usize = 100;
+
+/// A batch fails as a whole. The error names the message that failed.
+pub(super) async fn batch(State(app): State<App>, request: Request) -> Response {
+    match queue_batch(app, request).await {
+        Ok(accepted) => accepted.into_response(),
+        Err((Some(index), Error(code, error))) => {
+            (code, Json(json!({"error":error,"index":index}))).into_response()
+        }
+        Err((None, e)) => e.into_response(),
+    }
+}
+
+async fn queue_batch(
+    app: App,
+    request: Request,
+) -> Result<(StatusCode, Json<Value>), (Option<usize>, Error)> {
+    let whole = |e: Error| (None, e);
+    let (mut parts, body) = request.into_parts();
+    let grant = Grant::from_request_parts(&mut parts, &app)
+        .await
+        .map_err(whole)?;
+    grant.outbox().map_err(whole)?;
+    grant.tx.commit().await.map_err(|e| whole(e.into()))?;
+    // Each message gets the key with "/" and its position added.
+    let key = idempotency_key(&parts.headers, 250).map_err(whole)?;
+    let bytes = tokio::time::timeout(Duration::from_secs(30), to_bytes(body, SMALL_REQUEST))
+        .await
+        .map_err(|_| whole(Error(StatusCode::REQUEST_TIMEOUT, "request_timeout")))?
+        .map_err(|_| whole(TOO_LARGE))?;
+    let messages: Vec<Message> = serde_json::from_slice(&bytes).map_err(|_| whole(INVALID))?;
+    if messages.is_empty() || messages.len() > MAX_BATCH {
+        return Err(whole(INVALID));
+    }
+    let mut ready = Vec::with_capacity(messages.len());
+    for (index, message) in messages.into_iter().enumerate() {
+        let at = |e: Error| (Some(index), e);
+        // Files belong in single sends, which have their own upload limits.
+        if !message.attachments.is_empty() {
+            return Err(at(INVALID));
+        }
+        let validated = message.validate(false).map_err(at)?;
+        let digest = digest(&validated.recipients, &validated.content, validated.cc).map_err(at)?;
+        ready.push((validated, digest));
+    }
+    drop(bytes);
+    // The key may have been revoked while the body arrived.
+    let mut g = Grant::from_request_parts(&mut parts, &app)
+        .await
+        .map_err(whole)?;
+    let mailbox = g.outbox().map_err(whole)?;
+    let mut sent = Vec::with_capacity(ready.len());
+    for (index, (validated, digest)) in ready.into_iter().enumerate() {
+        let item = format!("{key}/{index}");
+        let value = queue(&mut g, mailbox, &item, &digest, validated, "api")
+            .await
+            .map_err(|e| (Some(index), e))?;
+        sent.push(value);
+    }
+    let result = g.finish(json!({"data":sent})).await.map_err(whole)?;
     Ok((StatusCode::ACCEPTED, result))
 }
 
