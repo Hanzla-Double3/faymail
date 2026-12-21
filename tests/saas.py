@@ -110,8 +110,9 @@ def exercise():
         info = api("GET", "info")[0]
         assert info["mode"] == "saas" and info["signups_open"] is False and info["trial_days"] == 14
         api("POST", "signup", {"email": "new@user.test"}, 403)
-        # Operator-created tenants keep managing their own limits.
-        call(ops, "PUT", "admin/quota", {"quota_bytes": 3000000})
+        # In hosted mode only the operator sets limits, even for tenants it made.
+        for path, body in (("admin/quota", {"quota_bytes": 3000000}), ("admin/sending", {"daily_recipients": 5})):
+            assert call(ops, "PUT", path, body, 403)["error"] == "managed_by_operator"
 
         platform = json.loads(cli("platform-key"))
         assert platform["scope"] == "platform"

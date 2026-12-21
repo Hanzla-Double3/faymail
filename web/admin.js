@@ -76,7 +76,7 @@ async function overview(key, _, { reload }) {
       d.tenant.max_mailboxes != null && usage("Mailboxes", d.mailboxes.filter((m) => m.receives).length, d.tenant.max_mailboxes),
       d.tenant.max_send_only != null && usage("Send-only addresses", d.mailboxes.filter((m) => !m.receives).length, d.tenant.max_send_only),
       d.tenant.max_domains != null && usage("Domains", d.domains.length, d.tenant.max_domains)),
-    !d.tenant.plan && h("details", { class: "max-w-md" }, h("summary", { class: "text-accent" }, "Change storage limit"),
+    !d.tenant.plan && !d.sending_managed && h("details", { class: "max-w-md" }, h("summary", { class: "text-accent" }, "Change storage limit"),
       h("div", { class: "pt-4" }, form({ action: "Save limit",
         fields: [field({ label: "Storage limit in MB", name: "mb", type: "number", min: "0.01", step: "any", required: true, value: toMb(d.tenant.quota_bytes) })],
         save: async ({ mb }) => {
@@ -340,7 +340,8 @@ async function sending(key, _, { reload }) {
       : "Mail goes out through your own account. Changes take effect after an operator activates them.",
       (body) => change("Provider saved. An operator must activate it.", "PUT", "/relay", body)),
     !d.sending_managed && reportsSection(d.callbacks, key.tenant_id, (body, done) => change(done, "PUT", "/callbacks", body)),
-    d.tenant.plan ? section("Daily limit", `${d.tenant.daily_recipients.toLocaleString()} recipients a day, set by your plan. It resets at midnight UTC.`)
+    d.tenant.plan || d.sending_managed
+      ? section("Daily limit", `${d.tenant.daily_recipients.toLocaleString()} recipients a day, set by ${d.tenant.plan ? "your plan" : "the service"}. It resets at midnight UTC.`)
     : section("Daily limit", null, form({ action: "Save limit", fields: [field({ label: "Recipients per day", name: "n", type: "number", min: "0", max: "2147483647", step: "1", required: true,
       value: String(d.tenant.daily_recipients), hint: "Resets at midnight UTC. Zero stops new messages." })],
     save: ({ n }) => change("Daily limit saved", "PUT", "/sending", { daily_recipients: Number(n) }) })),

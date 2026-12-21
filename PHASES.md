@@ -270,6 +270,7 @@
 
 - In hosted mode the operator owns sending providers. A tenant's Sending page shows who sends its mail (the service, or a provider the service set up for it) and keeps its limits and blocked addresses. Changing the provider or its delivery reports returns `403 managed_by_operator`.
 - The console's tenant page shows the tenant's provider, gives it its own Resend or SES account, replaces its credentials, moves it back to the service's sending, and saves its delivery reports. Each change is audited with the operator as actor. Activate provider changes with `./deploy relay`.
+- Limits belong to the operator too: in hosted mode a tenant's storage and daily limits are read-only, and changing them returns `403 managed_by_operator`, also for tenants the operator made. The operator sets them on the tenant's console page.
 - The operator can change an account's owner email from its console page. The address is stored in lower case, must be unused, and the change shows in the account's Activity.
 - Platform settings starts with a **Server** card: the mode, where mail is stored, and whether platform sending, its delivery reports and automatic domain setup are on.
 - Self-hosted servers are unchanged: the admin sets the provider as before.

@@ -339,6 +339,7 @@ paths:
     put:
       tags: [admin]
       summary: Set the tenant's storage limit
+      description: Self-hosted tenants without a plan only. 403 managed_by_platform on a plan; 403 managed_by_operator in hosted mode, where the operator sets limits.
       requestBody:
         required: true
         content:
@@ -504,6 +505,7 @@ paths:
     put:
       tags: [admin]
       summary: Set the daily recipient limit
+      description: Self-hosted tenants without a plan only. 403 managed_by_platform on a plan; 403 managed_by_operator in hosted mode, where the operator sets limits.
       requestBody:
         required: true
         content:

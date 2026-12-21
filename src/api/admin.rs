@@ -47,7 +47,12 @@ pub(super) struct Quota {
     quota_bytes: i64,
 }
 /// Tenants on a hosted plan get their limits from the platform.
-async fn self_managed(g: &mut Grant) -> Result<(), Error> {
+/// Only self-hosted tenants without a plan set their own limits. In hosted
+/// mode the operator sets them from the console.
+async fn self_managed(g: &mut Grant, app: &App) -> Result<(), Error> {
+    if app.site.saas {
+        return Err(OPERATOR);
+    }
     let plan: Option<String> =
         sqlx::query_scalar("SELECT plan FROM tenants WHERE tenant_id=$1 FOR UPDATE")
             .bind(g.tenant)
@@ -77,8 +82,12 @@ async fn within_plan(g: &mut Grant, what: &str) -> Result<(), Error> {
     }
 }
 
-pub(super) async fn quota(Admin(mut g): Admin, Json(req): Json<Quota>) -> Reply {
-    self_managed(&mut g).await?;
+pub(super) async fn quota(
+    Admin(mut g): Admin,
+    State(app): State<App>,
+    Json(req): Json<Quota>,
+) -> Reply {
+    self_managed(&mut g, &app).await?;
     sqlx::query("UPDATE tenants SET quota_bytes=$1 WHERE tenant_id=$2")
         .bind(req.quota_bytes)
         .bind(g.tenant)
@@ -422,8 +431,12 @@ pub(super) async fn audit(
 pub(super) struct Sending {
     daily_recipients: i32,
 }
-pub(super) async fn sending(Admin(mut g): Admin, Json(req): Json<Sending>) -> Reply {
-    self_managed(&mut g).await?;
+pub(super) async fn sending(
+    Admin(mut g): Admin,
+    State(app): State<App>,
+    Json(req): Json<Sending>,
+) -> Reply {
+    self_managed(&mut g, &app).await?;
     sqlx::query("UPDATE tenants SET daily_recipients=$1 WHERE tenant_id=$2")
         .bind(req.daily_recipients)
         .bind(g.tenant)
