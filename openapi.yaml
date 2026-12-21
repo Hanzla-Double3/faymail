@@ -131,6 +131,9 @@ paths:
               properties:
                 last_email_id: {type: string, pattern: "^[0-9]+$", examples: ["0"]}
                 limit: {type: integer, minimum: 1, default: 50, description: Values above 100 mean 100.}
+            example:
+              last_email_id: "0"
+              limit: 50
       responses:
         "200":
           description: One page
@@ -143,19 +146,45 @@ paths:
                   emails: {type: array, items: {$ref: "#/components/schemas/Summary"}}
                   next_last_email_id: {type: string}
                   has_more: {type: boolean}
+              example:
+                emails:
+                  - id: "42"
+                    from: orders@example.org
+                    subject: Receipt
+                    received_at: "2026-06-15T09:00:02Z"
+                    has_attachments: false
+                    size_bytes: 512
+                    parse_warning: false
+                next_last_email_id: "42"
+                has_more: false
         default: {$ref: "#/components/responses/Error"}
   /v1/mail/{id}:
-    parameters: &email [{$ref: "#/components/parameters/Email"}]
+    parameters: &emailId [{$ref: "#/components/parameters/Email"}]
     get:
       tags: [mail]
       summary: Read one message
       responses:
         "200":
           description: The parsed message
-          content: {application/json: {schema: {$ref: "#/components/schemas/Email"}}}
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Email"}
+              example:
+                id: "42"
+                envelope_from: orders@example.org
+                from: orders@example.org
+                reply_to: null
+                subject: Receipt
+                message_id: "<receipt-2214@example.org>"
+                received_at: "2026-06-15T09:00:02Z"
+                size_bytes: 512
+                parse_warning: false
+                text: Thanks for your order.
+                html: null
+                attachments: []
         default: {$ref: "#/components/responses/Error"}
   /v1/mail/{id}/raw:
-    parameters: *email
+    parameters: *emailId
     get:
       tags: [mail]
       summary: Download the original message
@@ -233,6 +262,10 @@ paths:
                         default: application/octet-stream
                         description: A type without parameters. multipart and message types are not allowed.
                       content: {type: string, contentEncoding: base64, minLength: 4}
+            example:
+              to: [mira@example.net]
+              subject: Receipt
+              text: Thanks for your order.
       responses:
         "202":
           description: Queued, or the existing job
@@ -245,6 +278,10 @@ paths:
                   id: {type: string, format: uuid}
                   status: {$ref: "#/components/schemas/SendStatus"}
                   message_id: {$ref: "#/components/schemas/MessageId"}
+              example:
+                id: 51546a36-73e5-47c3-ae51-6fe2785ad36c
+                status: queued
+                message_id: null
         default: {$ref: "#/components/responses/Error"}
     get:
       tags: [send]
@@ -295,7 +332,28 @@ paths:
       responses:
         "200":
           description: The current state
-          content: {application/json: {schema: {$ref: "#/components/schemas/Send"}}}
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Send"}
+              example:
+                id: 51546a36-73e5-47c3-ae51-6fe2785ad36c
+                status: accepted
+                message_id: "<receipt-2214@example.org>"
+                error: null
+                smtp_code: null
+                attempts: 1
+                created_at: "2026-06-15T09:00:00Z"
+                updated_at: "2026-06-15T09:00:01Z"
+                next_attempt_at: null
+                subject: null
+                reply_to: null
+                attachments: null
+                recipients:
+                  - address: mira@example.net
+                    type: to
+                    delivery: delivered
+                    updated_at: "2026-06-15T09:00:02Z"
+                    reason: null
         default: {$ref: "#/components/responses/Error"}
 
   /v1/push/key:
