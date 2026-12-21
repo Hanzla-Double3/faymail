@@ -266,4 +266,15 @@
 
 **Operational limits** — A batch body may be 3 MiB. Messages are queued in order in one transaction, so a batch holds the tenant's sending lock for its length.
 
+## Phase 18 · Operator-managed sending · Complete locally
+
+- In hosted mode the operator owns sending providers. A tenant's Sending page shows who sends its mail (the service, or a provider the service set up for it) and keeps its limits and blocked addresses. Changing the provider or its delivery reports returns `403 managed_by_operator`.
+- The console's tenant page shows the tenant's provider, gives it its own Resend or SES account, replaces its credentials, moves it back to the service's sending, and saves its delivery reports. Each change is audited with the operator as actor. Activate provider changes with `./deploy relay`.
+- Limits belong to the operator too: in hosted mode a tenant's storage and daily limits are read-only, and changing them returns `403 managed_by_operator`, also for tenants the operator made. The operator sets them on the tenant's console page.
+- The operator can change an account's owner email from its console page. The address is stored in lower case, must be unused, and the change shows in the account's Activity.
+- Platform settings starts with a **Server** card: the mode, where mail is stored, and whether platform sending, its delivery reports and automatic domain setup are on.
+- Self-hosted servers are unchanged: the admin sets the provider as before.
+
+**Evidence** — The [SaaS suite](tests/saas.py) checks the refusals and the overview flags, key and tenant checks on the console routes, a provider set, removed and set again, callbacks with their registration path, that no credential comes back, the audit trail, owner email changes, and the server card. The [dashboard suite](tests/dashboard.py) covers the self-hosted Sending page.
+
 See the [architecture](ARCHITECTURE.md) for release gates and the [setup guide](SETUP.md#10-repeatable-checks) for verification commands.

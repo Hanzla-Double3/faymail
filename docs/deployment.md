@@ -132,6 +132,8 @@ Save the provider credentials on the dashboard's **Sending** page, then run:
 
 Run it again whenever a tenant changes its provider settings. Register the delivery callback shown in [Delivery callbacks](../SETUP.md#delivery-callbacks) so bounces and complaints block further mail.
 
+In hosted mode (`FAY_MODE=saas`) tenants cannot change providers. Set a tenant's own provider and delivery reports on its page in the platform console, or leave it on platform sending. The **Server** card on Platform settings shows what the server runs on.
+
 ### Send for your tenants through your own Amazon SES
 
 Tenants without relay settings can send through your SES account. Each FayMail tenant becomes an [SES tenant](https://docs.aws.amazon.com/ses/latest/dg/tenants.html) with its own suppression list and reputation, so SES pauses one tenant instead of your whole account. Each verified domain becomes an SES identity with Easy DKIM. A domain sends once SES finds its three DKIM records, which the dashboard lists with the domain's other records. Until then the API answers `409 sending_domain_pending`.

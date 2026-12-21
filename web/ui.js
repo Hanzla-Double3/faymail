@@ -61,6 +61,7 @@ const ERRORS = {
   imap_not_enabled: "IMAP is not offered on this server. An operator can turn it on with FAY_ACCESS=api,imap.",
   link_expired: "This link has expired or was already used. Ask for a new one.",
   managed_by_platform: "Your plan sets this limit. Ask the service for a change.",
+  managed_by_operator: "The service manages this setting. Ask the service for a change.",
   plan_limit_reached: "Your plan does not allow more of these. Ask the service for a higher limit.",
   signups_closed: "Sign-ups are closed right now.",
   system_mail_unavailable: "This server cannot send email right now. Try again later.",

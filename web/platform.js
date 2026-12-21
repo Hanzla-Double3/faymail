@@ -1,6 +1,7 @@
 // The platform console: every tenant's plan and limits, and sign-up settings.
 // Platform keys reach no mail and no tenant settings beyond these.
 import { badge, bytes, confirm, field, form, h, on, page, request, section, table, toast, when } from "./ui.js";
+import { providerName, providerSection, reportsSection } from "./providers.js";
 
 const MB = 1048576;
 const PLANS = { trial: "Trial", free: "Free", custom: "Custom" };
@@ -24,7 +25,7 @@ async function tenants(key, [id], { reload, info }) {
   const { tenants: all } = await call("GET", "/tenants");
   const base = `#/platform/${key.key_id}/tenants`;
   const chosen = id && all.find((t) => t.tenant_id === id);
-  if (chosen) return tenant(chosen, call, base, reload);
+  if (chosen) return tenant(chosen, call, base, reload, await call("GET", `/tenants/${id}/sending`));
   const trials = all.filter((t) => t.plan === "trial").length;
   const suspended = all.filter((t) => t.suspended_at).length;
   const of = (used, limit, show = String) => limit == null ? show(used) : `${show(used)} of ${show(limit)}`;
@@ -41,7 +42,7 @@ async function tenants(key, [id], { reload, info }) {
       of(t.mailboxes, t.max_mailboxes), when(t.created_at)]), "No tenants yet.")) };
 }
 
-function tenant(t, call, base, reload) {
+function tenant(t, call, base, reload, sent) {
   const save = async (changes, done) => {
     await call("PUT", "/tenants/" + t.tenant_id, changes);
     toast(done);
@@ -91,7 +92,12 @@ function tenant(t, call, base, reload) {
         : " Moving it to another plan, or a later trial end, also ends the pause."],
       !(t.plan === "trial" && new Date(t.trial_ends_at) <= new Date())
         && h("button", { class: "btn btn-primary", onclick: () => save({ paused: false }, "Pause ended").catch((e) => toast(e.message)) }, "End pause")),
+    section("Owner", "Sign-in links and account emails go to this address.",
+      form({ action: "Save owner", fields: [field({ label: "Owner email", name: "owner_email", type: "email", required: true, maxlength: "254",
+        value: t.owner_email ?? "", autocomplete: "off", hint: t.owner_email ? null : "None yet. Accounts made by an operator have no owner until you set one." })],
+      save: ({ owner_email }) => save({ owner_email: owner_email.trim().toLowerCase() }, "Owner email saved") })),
     sending(t, save),
+    provider(t, call, reload, sent),
     t.suspended_at
       ? section("Suspended", ["Since ", when(t.suspended_at, true), ". Mail still arrives within the storage limit, but its keys, sessions and IMAP do not work."],
         h("button", { class: "btn btn-primary", onclick: () => save({ suspended: false }, "Suspension lifted").catch((e) => toast(e.message)) }, "Lift suspension"))
@@ -100,6 +106,29 @@ function tenant(t, call, base, reload) {
           if (await confirm({ title: `Suspend ${t.name}?`, text: "Everyone using this tenant loses access until you lift the suspension.", action: "Suspend tenant", danger: true }))
             save({ suspended: true }, "Tenant suspended").catch((e) => toast(e.message));
         } }, "Suspend tenant"))) };
+}
+
+/** Who sends this tenant's mail. The operator can give it its own provider. */
+function provider(t, call, reload, s) {
+  const apply = async (method, path, body, done) => {
+    await call(method, `/tenants/${t.tenant_id}${path}`, body);
+    toast(done);
+    reload();
+  };
+  const activate = "Run ./deploy relay on the server to activate it.";
+  const current = s.relay
+    ? h("p", { class: "mb-6 flex flex-wrap items-center gap-3" }, badge("Own provider", "info"), `${providerName(s.relay)}, changed `, when(s.relay.updated_at),
+      s.platform_sending && h("button", { class: "btn", onclick: async () => {
+        if (await confirm({ title: "Use the service's sending?", text: `${t.name} stops sending through its own provider. Its domains then need DKIM records for the service. ${activate}`, action: "Switch" }))
+          apply("DELETE", "/relay", undefined, `Switched. ${activate}`).catch((e) => toast(e.message));
+      } }, "Use the service's sending instead"))
+    : h("p", { class: "mb-6 flex flex-wrap items-center gap-3" },
+      s.platform_sending ? [badge("Service sending", "good"), "Sends through the service's own provider."] : [badge("Not set up", "warn"), "This tenant cannot send until it has a provider."]);
+  return [
+    providerSection(s.relay, [current, s.relay ? "Saving replaces its credentials." : "Give this tenant its own provider, for example a company that brings its own Amazon SES account.", " ", activate],
+      (body) => apply("PUT", "/relay", body, `Provider saved. ${activate}`)),
+    s.relay && reportsSection(s.callbacks, t.tenant_id, (body, done) => apply("PUT", "/callbacks", body, done)),
+  ];
 }
 
 function allowance(prefix, s) {
@@ -208,12 +237,26 @@ function toggle(name, label, text, checked) {
     h("span", {}, h("span", { class: "block font-medium" }, label), h("span", { class: "text-muted" }, text)));
 }
 
+/** What the server runs on. Set in its environment, so read-only here. */
+function serverCard(server) {
+  const p = server.platform_sending;
+  const row = (name, value) => [h("dt", { class: "text-muted" }, name), h("dd", {}, value)];
+  return section("Server", "Set in the server's environment. Change it there and restart.",
+    h("dl", { class: "grid max-w-2xl grid-cols-[10rem_1fr] gap-x-4 gap-y-2" },
+      row("Mode", server.mode === "saas" ? "Hosted service" : "Self-hosted"),
+      row("Mail storage", server.storage.backend === "s3" ? `S3 bucket ${server.storage.bucket ?? ""}` : "This server's disk"),
+      row("Sending for tenants", p ? `Amazon SES in ${p.region}, configuration set ${p.configuration_set}` : "Off. Each tenant needs its own provider."),
+      p && row("Delivery reports", p.events ? "On" : badge("Off: set FAY_PLATFORM_SES_TOPIC_ARN", "warn")),
+      p && row("New domains", p.tenants ? "Set up automatically" : badge("Off: set FAY_PLATFORM_SES_KEYS_FILE", "warn"))));
+}
+
 async function settings(key, _, { reload, info }) {
-  const s = await request(key, "GET", "platform/settings");
+  const [s, server] = await Promise.all([request(key, "GET", "platform/settings"), request(key, "GET", "platform/server")]);
   const hosted = info.mode === "saas";
   const group = (title, text, fields) => h("fieldset", { class: "space-y-4" },
     h("legend", { class: "mb-1 text-base font-semibold" }, title), text && h("p", { class: "text-muted" }, text), fields);
   return { node: page("Platform settings",
+    h("div", { class: "mb-10" }, serverCard(server)),
     !hosted && h("p", { class: "notice mb-8 max-w-2xl" }, "This server runs self-hosted, so sign-up is off. Set FAY_MODE=saas to show the product page and let people sign up. The allowances below still apply when you put a tenant on Trial or Free."),
     form({ action: "Save settings", wide: true, fields: [h("div", { class: "grid max-w-3xl gap-10 md:grid-cols-2" },
       hosted && h("div", { class: "md:col-span-2" }, toggle("signups_open", "Allow sign-up", "Anyone with an email address can create an account from the product page.", s.signups_open)),

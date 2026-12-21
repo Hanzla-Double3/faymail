@@ -51,6 +51,10 @@ pub fn router(saas: bool) -> Router {
             file!("platform.js", "text/javascript; charset=utf-8"),
         )
         .route(
+            "/providers.js",
+            file!("providers.js", "text/javascript; charset=utf-8"),
+        )
+        .route(
             "/assist.js",
             file!("assist.js", "text/javascript; charset=utf-8"),
         )

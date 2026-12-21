@@ -110,8 +110,9 @@ def exercise():
         info = api("GET", "info")[0]
         assert info["mode"] == "saas" and info["signups_open"] is False and info["trial_days"] == 14
         api("POST", "signup", {"email": "new@user.test"}, 403)
-        # Operator-created tenants keep managing their own limits.
-        call(ops, "PUT", "admin/quota", {"quota_bytes": 3000000})
+        # In hosted mode only the operator sets limits, even for tenants it made.
+        for path, body in (("admin/quota", {"quota_bytes": 3000000}), ("admin/sending", {"daily_recipients": 5})):
+            assert call(ops, "PUT", path, body, 403)["error"] == "managed_by_operator"
 
         platform = json.loads(cli("platform-key"))
         assert platform["scope"] == "platform"
@@ -225,7 +226,7 @@ def exercise():
         Path("answer").write_text(json.dumps(challenge) + "\n")
         call(admin, "POST", "admin/domains/two.test/verify")
         inbox = call(admin, "POST", "admin/mailboxes", {"address": "hello@two.test"})["mailbox_id"]
-        call(admin, "PUT", "admin/relay", {"provider": "resend", "password": "synthetic"})
+        operator_sending(admin, joined["tenant_id"], bearer)
         sender = call(admin, "POST", "admin/keys", {"mailbox_id": inbox, "scope": "mail:send"})["token"]
         reader = call(admin, "POST", "admin/keys", {"mailbox_id": inbox, "scope": "mail:read"})["token"]
         api("PUT", "platform/settings", {"upgrade_url": "http://pay.example.test/"}, 400, bearer)
@@ -320,6 +321,52 @@ def exercise():
     finally:
         proc.terminate()
         proc.wait()
+
+
+
+def operator_sending(admin, tenant, bearer):
+    """In hosted mode the operator, not the tenant, sets providers and their callbacks."""
+    relay = {"provider": "resend", "password": "synthetic"}
+    for path, body in (("admin/relay", relay), ("admin/callbacks", {"provider": "ses", "topic_arn": "arn:aws:sns:us-east-1:1:x"})):
+        assert call(admin, "PUT", path, body, 403)["error"] == "managed_by_operator"
+    overview = call(admin, "GET", "admin")
+    assert overview["sending_managed"] is True and overview["platform_sending"] is False and overview["relay"] is None
+    base = f"platform/tenants/{tenant}"
+    api("GET", f"{base}/sending", status=401)
+    api("PUT", f"{base}/relay", relay, status=401, headers={"Authorization": "Bearer " + admin})
+    unknown = "platform/tenants/00000000-0000-4000-8000-000000000000"
+    api("PUT", f"{unknown}/relay", relay, status=404, headers=bearer)
+    api("PUT", f"{base}/relay", {"provider": "resend", "password": "{env:PATH}"}, status=400, headers=bearer)
+    assert api("GET", f"{base}/sending", headers=bearer)[0] == {"relay": None, "callbacks": [], "platform_sending": False}
+    api("PUT", f"{base}/relay", {**relay, "password": "first"}, headers=bearer)
+    api("DELETE", f"{base}/relay", headers=bearer)
+    api("DELETE", f"{base}/relay", status=404, headers=bearer)
+    api("PUT", f"{base}/relay", relay, headers=bearer)
+    topic = "arn:aws:sns:us-east-1:123456789012:events"
+    made = api("PUT", f"{base}/callbacks", {"provider": "ses", "topic_arn": topic}, headers=bearer)[0]
+    assert made == {"path": f"/v1/callbacks/ses/{tenant}"}, made
+    seen = api("GET", f"{base}/sending", headers=bearer)[0]
+    assert seen["relay"]["provider"] == "resend" and "password" not in json.dumps(seen), seen
+    assert [(c["provider"], c["topic_arn"], c["path"]) for c in seen["callbacks"]] == [("ses", topic, made["path"])]
+    assert call(admin, "GET", "admin")["relay"]["provider"] == "resend"
+    actions = sql(f"SELECT string_agg(action||':'||coalesce(actor::text,'operator'),',' ORDER BY occurred_at) FROM audit_events "
+                  f"WHERE tenant_id='{tenant}' AND action IN ('relay.updated','relay.removed','callback.updated')")
+    assert actions == "relay.updated:operator,relay.removed:operator,relay.updated:operator,callback.updated:operator", actions
+    # The operator can correct the owner's address; it stays unique and lower case.
+    for bad in ("no-at-sign", "a b@c.test", "x@" + "d" * 260 + ".test"):
+        api("PUT", f"platform/tenants/{tenant}", {"owner_email": bad}, status=400, headers=bearer)
+    taken = sql(f"SELECT owner_email FROM tenants WHERE owner_email IS NOT NULL AND tenant_id<>'{tenant}' LIMIT 1")
+    if taken:
+        api("PUT", f"platform/tenants/{tenant}", {"owner_email": taken}, status=409, headers=bearer)
+    before = sql(f"SELECT owner_email FROM tenants WHERE tenant_id='{tenant}'")
+    changed = api("PUT", f"platform/tenants/{tenant}", {"owner_email": "New.Owner@Example.test"}, headers=bearer)[0]
+    assert changed["owner_email"] == "new.owner@example.test", changed
+    assert sql(f"SELECT subject FROM audit_events WHERE tenant_id='{tenant}' AND action='platform.updated' ORDER BY occurred_at DESC LIMIT 1") == '{"owner_email": "new.owner@example.test"}'
+    api("PUT", f"platform/tenants/{tenant}", {"owner_email": before}, headers=bearer)
+    server = api("GET", "platform/server", headers=bearer)[0]
+    assert server["mode"] == "saas" and server["storage"]["backend"] == "local" and server["platform_sending"] is None, server
+    api("GET", "platform/server", status=401)
+    print("PASS hosted tenants see their provider; only the operator changes it and its callbacks")
 
 
 def deletion(bearer):
@@ -418,7 +465,7 @@ def holds(bearer, ops):
     box = "6f1c2c1e-0000-4000-8000-000000000003"
     sql(f"""INSERT INTO domains(tenant_id,domain,challenge,verified_at) VALUES('{tenant}','far.test','x',now());
         INSERT INTO mailboxes(tenant_id,mailbox_id,domain,address) VALUES('{tenant}','{box}','far.test','news@far.test')""")
-    call(admin, "PUT", "admin/relay", {"provider": "resend", "password": "synthetic"})
+    api("PUT", f"{path}/relay", {"provider": "resend", "password": "synthetic"}, headers=bearer)
     made = call(admin, "POST", "admin/keys", {"mailbox_id": box, "scope": "mail:send"})
     key, key_id = made["token"], made["key_id"]
 

@@ -339,6 +339,7 @@ paths:
     put:
       tags: [admin]
       summary: Set the tenant's storage limit
+      description: Self-hosted tenants without a plan only. 403 managed_by_platform on a plan; 403 managed_by_operator in hosted mode, where the operator sets limits.
       requestBody:
         required: true
         content:
@@ -481,12 +482,12 @@ paths:
     put:
       tags: [admin]
       summary: Save the provider used for sending
-      description: An operator activates changes with ./deploy relay.
+      description: An operator activates changes with ./deploy relay. In hosted mode only the operator sets providers, so this returns 403 managed_by_operator.
       requestBody:
         required: true
         content:
           application/json:
-            schema:
+            schema: &relay
               type: object
               additionalProperties: false
               required: [provider, password]
@@ -504,6 +505,7 @@ paths:
     put:
       tags: [admin]
       summary: Set the daily recipient limit
+      description: Self-hosted tenants without a plan only. 403 managed_by_platform on a plan; 403 managed_by_operator in hosted mode, where the operator sets limits.
       requestBody:
         required: true
         content:
@@ -518,11 +520,12 @@ paths:
     put:
       tags: [admin]
       summary: Save a Resend signing secret or an SNS topic
+      description: In hosted mode only the operator sets these, so this returns 403 managed_by_operator.
       requestBody:
         required: true
         content:
           application/json:
-            schema:
+            schema: &callback
               type: object
               additionalProperties: false
               required: [provider]
@@ -758,6 +761,54 @@ paths:
                 paused: {type: boolean, description: "True pauses the account. False ends a pause, as billing does after payment; refused for a trial that has ended, which needs a new plan or a later trial end. A new plan or a later trial end also ends a pause."}
                 send_held: {type: boolean, description: "True holds sending; queued mail waits. False releases any hold and restarts the 7-day count, so the same bounces cannot hold again."}
                 ramp_lifted: {type: boolean, description: "True gives a new account its full daily limit at once."}
+                owner_email: {type: string, format: email, maxLength: 254, description: "Where sign-in links and account emails go. Stored in lower case; 409 when another account uses it."}
+      responses: *read
+  /v1/platform/tenants/{id}/sending:
+    parameters: *uuid
+    get:
+      tags: [platform]
+      summary: See who sends a tenant's mail and its provider callbacks
+      description: "`relay` is the tenant's own provider, or null when it uses platform sending (`platform_sending`) or has none. Credentials are never returned. Each callback has the `path` to register with the provider."
+      security: [{key: []}, {session: []}]
+      responses: *read
+  /v1/platform/tenants/{id}/relay:
+    parameters: *uuid
+    put:
+      tags: [platform]
+      summary: Give a tenant its own sending provider
+      description: Same body as PUT /v1/admin/relay. Activate it with ./deploy relay.
+      security: [{key: []}, {session: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: *relay
+      responses: *read
+    delete:
+      tags: [platform]
+      summary: Move a tenant back to platform sending
+      description: 404 when the tenant has no provider of its own. Activate it with ./deploy relay.
+      security: [{key: []}, {session: []}]
+      responses: *read
+  /v1/platform/tenants/{id}/callbacks:
+    parameters: *uuid
+    put:
+      tags: [platform]
+      summary: Save a tenant's Resend signing secret or SNS topic
+      description: Same body as PUT /v1/admin/callbacks. Returns the `path` to register with the provider.
+      security: [{key: []}, {session: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: *callback
+      responses: *read
+  /v1/platform/server:
+    get:
+      tags: [platform]
+      summary: See what the server runs on
+      description: "The mode, mail storage, mail-app access and platform sending (`provider`, `region`, `configuration_set`, and whether delivery reports and automatic domain setup are on). Secrets are never returned."
+      security: [{key: []}, {session: []}]
       responses: *read
   /v1/callbacks/resend/{tenant}:
     parameters: &tenant

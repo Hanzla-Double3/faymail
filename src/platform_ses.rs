@@ -71,6 +71,12 @@ impl Config {
         }))
     }
 
+    /// For the operator console: what is set, never the secrets.
+    pub fn describe(&self) -> serde_json::Value {
+        serde_json::json!({"provider":"ses","region":self.region,"configuration_set":self.configuration_set,
+            "events":self.topic_arn.is_some(),"smtp":self.smtp_file.is_some(),"tenants":self.keys_file.is_some()})
+    }
+
     /// The SES SMTP login, for `faymail relays`.
     pub fn login(&self) -> Result<Login> {
         let path = self
