@@ -52,7 +52,7 @@ pub(super) async fn end(pool: &PgPool, token: &str) -> Result<(), Error> {
 
 /// A request made with a platform key, or with a session for one.
 pub(super) struct Platform {
-    key: Uuid,
+    pub(super) key: Uuid,
 }
 
 impl FromRequestParts<App> for Platform {

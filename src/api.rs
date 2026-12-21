@@ -12,6 +12,7 @@ mod ses_sync;
 mod session;
 mod signup;
 pub mod submission;
+mod two_factor;
 use crate::db::{self, Tx};
 pub use accounts::{AppPassword, app_password, invite};
 use axum::{
@@ -500,16 +501,31 @@ pub async fn run() -> anyhow::Result<()> {
         .route("/v1/signup", post(signup::sign_up))
         .route("/v1/signup/complete", post(signup::join))
         .route("/v1/signin", post(accounts::sign_in))
+        .route("/v1/signin/code", post(two_factor::sign_in))
         .route("/v1/password", post(accounts::set_password))
         .route("/v1/password/link", post(accounts::link))
         .route("/v1/password/forgot", post(accounts::forgot))
         .route("/v1/platform/identities", get(accounts::identities))
+        .route(
+            "/v1/platform/identities/{id}/two-factor",
+            delete(two_factor::platform_reset),
+        )
         .route("/v1/account", get(people::account))
         .route("/v1/account/password", put(people::password))
         .route("/v1/account/recovery", put(people::recovery))
+        .route(
+            "/v1/account/two-factor",
+            post(two_factor::enable).delete(two_factor::disable),
+        )
+        .route("/v1/account/two-factor/start", post(two_factor::start))
+        .route("/v1/account/backup-codes", post(two_factor::regenerate))
         .route("/v1/admin/people", post(people::add))
         .route("/v1/admin/people/{id}", delete(people::remove))
         .route("/v1/admin/people/{id}/link", post(people::send_link))
+        .route(
+            "/v1/admin/people/{id}/two-factor",
+            delete(two_factor::reset),
+        )
         .route("/v1/signin/email", post(signup::sign_in))
         .route("/v1/signin/email/complete", post(signup::enter))
         .route(

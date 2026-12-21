@@ -119,7 +119,8 @@ def team(ops, tenant):
 
     account = api("GET", "account", headers=mine)[0]
     assert account == {"email": "hello@one.test", "recovery_email": "home@user.test",
-                       "password_set_at": account["password_set_at"]} and account["password_set_at"], account
+                       "password_set_at": account["password_set_at"],
+                       "two_factor": {"enabled": False, "backup_codes_left": 0, "available": True}} and account["password_set_at"], account
     api("GET", "account", headers={"Cookie": cookie_of(api("POST", "session", headers={"Authorization": "Bearer " + ops})[1]),
                                    "X-FayMail-Key": call(ops, "GET", "me")["key_id"]}, status=404)
     api("PUT", "account/recovery", {"password": "a wrong guess here", "recovery_email": "new.home@user.test"}, 403, mine)
@@ -141,6 +142,110 @@ def team(ops, tenant):
     api("POST", "signin", {"email": "helper@user.test", "password": "trusty blue kettle"}, 403)
     api("GET", "admin", headers=helper, status=401)
     print("PASS admins add and remove people, mailbox users get links at their recovery address, and people change their own settings")
+
+
+def code(to):
+    found = re.search(r"Enter (\d{6}) to", last_mail(to)[0])
+    assert found, last_mail(to)
+    return found.group(1)
+
+
+def two_step(ops):
+    """Two-step sign-in for a mailbox user: codes by email, backup codes, and resets."""
+    password, home = "another long secret", "new.home@user.test"
+    keys, cookies = signed_in("hello@one.test", password)
+    mine = {"Cookie": cookies, "X-FayMail-Key": keys[0]["key_id"]}
+    api("POST", "account/two-factor/start", {"password": "a wrong guess here"}, 403, mine)
+    step = api("POST", "account/two-factor/start", {"password": password}, 200, mine)[0]
+    assert step["sent_to"] == "n•••@user.test" and step["reason"] is None and step["challenge"].startswith("fc_"), step
+    assert "turn on two-step sign-in" in last_mail(home)[0]
+    api("POST", "account/two-factor", {"challenge": step["challenge"], "code": "000000" if code(home) != "000000" else "111111"}, 401, mine)
+    api("POST", "account/backup-codes", {"password": password}, 409, mine)
+    backup = api("POST", "account/two-factor", {"challenge": step["challenge"], "code": code(home)}, 200, mine)[0]["backup_codes"]
+    assert len(backup) == 10 and all(re.fullmatch(r"[2-9a-z]{5}-[2-9a-z]{5}", c) for c in backup), backup
+    assert api("GET", "account", headers=mine)[0]["two_factor"] == {"enabled": True, "backup_codes_left": 10, "available": True}
+    # The confirmation code works once.
+    api("POST", "account/two-factor", {"challenge": step["challenge"], "code": code(home)}, 410, mine)
+
+    first, res = api("POST", "signin", {"email": "hello@one.test", "password": password})
+    assert "keys" not in first and not res.headers.get_all("Set-Cookie") and first["two_factor"]["sent_to"] == "n•••@user.test", first
+    assert "finish signing in" in last_mail(home)[0]
+    api("POST", "signin/code", {"challenge": "fc_" + "0" * 64, "code": "123456"}, 410)
+    api("POST", "signin/code", {"challenge": "nonsense", "code": "123456"}, 400)
+    done, res = api("POST", "signin/code", {"challenge": first["two_factor"]["challenge"], "code": " " + code(home)[:3] + " " + code(home)[3:]})
+    assert sorted(k["scope"] for k in done["keys"]) == ["mail:read", "mail:send"] and len(res.headers.get_all("Set-Cookie")) == 2
+    assert "backup_codes_left" not in done
+    # A backup code, typed loosely, works once.
+    step = api("POST", "signin", {"email": "hello@one.test", "password": password})[0]["two_factor"]
+    used = api("POST", "signin/code", {"challenge": step["challenge"], "code": backup[0].upper().replace("-", " ")})[0]
+    assert used["backup_codes_left"] == 9, used
+    step = api("POST", "signin", {"email": "hello@one.test", "password": password})[0]["two_factor"]
+    assert api("POST", "signin/code", {"challenge": step["challenge"], "code": backup[0]}, 401)[0]["error"] == "wrong_code"
+    # Five wrong codes end the challenge.
+    step = api("POST", "signin", {"email": "hello@one.test", "password": password})[0]["two_factor"]
+    for _ in range(4):
+        api("POST", "signin/code", {"challenge": step["challenge"], "code": "12345x"}, 401)
+    right = code(home)
+    api("POST", "signin/code", {"challenge": step["challenge"], "code": "000000" if right != "000000" else "111111"}, 401)
+    api("POST", "signin/code", {"challenge": step["challenge"], "code": right}, 410)
+    # Past five codes an hour no more are sent, but backup codes still finish.
+    sent = last_mail(home)[1]
+    step = api("POST", "signin", {"email": "hello@one.test", "password": password})[0]["two_factor"]
+    assert step["sent_to"] is None and step["reason"] == "too_many_codes" and last_mail(home)[1] == sent, step
+    assert api("POST", "signin/code", {"challenge": step["challenge"], "code": backup[1]})[0]["backup_codes_left"] == 8
+    print("PASS two-step sign-in: emailed codes, backup codes once each, five tries, and five codes an hour")
+
+    # A reset link sets the password but does not sign in past the second step.
+    sql("DELETE FROM sign_in_codes")
+    api("POST", "password/forgot", {"email": "hello@one.test"}, 202)
+    reset, res = api("POST", "password", {"token": link(home, "password"), "password": "yet another secret"})
+    assert reset == {"email": "hello@one.test", "keys": [], "two_factor": True} and not res.headers.get_all("Set-Cookie"), reset
+    password = "yet another secret"
+    challenge = api("POST", "signin", {"email": "hello@one.test", "password": password})[0]["two_factor"]["challenge"]
+    done, res = api("POST", "signin/code", {"challenge": challenge, "code": code(home)})
+    mine = {"Cookie": "; ".join(c.split(";")[0] for c in res.headers.get_all("Set-Cookie")), "X-FayMail-Key": done["keys"][0]["key_id"]}
+    renewed = api("POST", "account/backup-codes", {"password": password}, 200, mine)[0]["backup_codes"]
+    assert len(set(renewed) - set(backup)) == 10 and api("GET", "account", headers=mine)[0]["two_factor"]["backup_codes_left"] == 10
+    sql("DELETE FROM sign_in_codes")
+    step = api("POST", "signin", {"email": "hello@one.test", "password": password})[0]["two_factor"]
+    api("POST", "signin/code", {"challenge": step["challenge"], "code": backup[2]}, 401)
+
+    # Admins reset people who sign in only here; the operator resets anyone.
+    members = call(ops, "GET", "admin")["members"]
+    user = next(m for m in members if m["email"] == "hello@one.test")
+    owner = next(m for m in members if m["email"] == "owner@user.test")
+    assert user["two_factor"] and not owner["two_factor"]
+    told = last_mail(home)[1]
+    assert call(ops, "DELETE", f"admin/people/{owner['identity_id']}/two-factor", status=409)["error"] == "signs_in_elsewhere"
+    call(ops, "DELETE", "admin/people/" + "0" * 8 + "-0000-4000-8000-" + "0" * 12 + "/two-factor", status=404)
+    call(ops, "DELETE", f"admin/people/{user['identity_id']}/two-factor")
+    text, count = last_mail(home)
+    assert count == told + 1 and "turned off by an admin" in text, text
+    assert "person.two_factor_reset" in [a["action"] for a in call(ops, "GET", "admin")["audit"]]
+    assert "keys" in api("POST", "signin", {"email": "hello@one.test", "password": password})[0]
+
+    sql("DELETE FROM sign_in_codes")
+    keys, cookies = signed_in("hello@one.test", password)
+    mine = {"Cookie": cookies, "X-FayMail-Key": keys[0]["key_id"]}
+    step = api("POST", "account/two-factor/start", {"password": password}, 200, mine)[0]
+    api("POST", "account/two-factor", {"challenge": step["challenge"], "code": code(home)}, 200, mine)
+    ops_keys, ops_cookies = signed_in("owner@user.test", "a brand new passphrase")
+    console = {"Cookie": ops_cookies, "X-FayMail-Key": next(k for k in ops_keys if k["scope"] == "platform")["key_id"]}
+    people = api("GET", "platform/identities", headers=console)[0]["data"]
+    assert next(p for p in people if p["email"] == "hello@one.test")["two_factor"]
+    api("DELETE", "platform/identities/" + "0" * 8 + "-0000-4000-8000-" + "0" * 12 + "/two-factor", headers=console, status=404)
+    api("DELETE", f"platform/identities/{user['identity_id']}/two-factor", headers=console)
+    assert "turned off by the server operator" in last_mail(home)[0]
+    assert not api("GET", "account", headers=mine)[0]["two_factor"]["enabled"]
+
+    sql("DELETE FROM sign_in_codes")
+    step = api("POST", "account/two-factor/start", {"password": password}, 200, mine)[0]
+    api("POST", "account/two-factor", {"challenge": step["challenge"], "code": code(home)}, 200, mine)
+    api("DELETE", "account/two-factor", {"password": "a wrong guess here"}, 403, mine)
+    assert api("DELETE", "account/two-factor", {"password": password}, 200, mine)[0] == {"enabled": False}
+    assert "turned off from Your account" in last_mail(home)[0]
+    assert "keys" in api("POST", "signin", {"email": "hello@one.test", "password": password})[0]
+    print("PASS reset links stop at the second step, backup codes renew, and admins, the operator and the person turn it off")
 
 
 def invite(*args, env=None):
@@ -214,6 +319,7 @@ def passwords(ops, system):
         api("POST", "signin", {"email": "owner@user.test", "password": "a brand new passphrase"})
         print("PASS lockout after ten wrong passwords, reset by email, and sessions end on a new password")
         team(ops, tenant)
+        two_step(ops)
     finally:
         proc.terminate()
         proc.wait()

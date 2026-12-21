@@ -2,7 +2,7 @@
 import { adminViews } from "./admin.js";
 import { mailViews, onPush } from "./mail.js";
 import { platformViews } from "./platform.js";
-import { ApiError, bones, button, confirm, field, form, h, icon, page, request, secret, section, session, toast } from "./ui.js";
+import { ApiError, badge, bones, busy, button, confirm, field, form, h, icon, page, request, secret, section, session, toast } from "./ui.js";
 
 const root = document.getElementById("app");
 const SECTIONS = [
@@ -48,13 +48,6 @@ export async function signIn(token) {
   return key;
 }
 
-/** Signs in with an email and password: a session for each account it opens. */
-async function passwordSignIn(email, password) {
-  const { keys } = await request(null, "POST", "signin", { body: { email: email.trim(), password } });
-  await reload();
-  return keys[0];
-}
-
 async function signOut(keys) {
   for (const key of keys) await request(key, "DELETE", "session");
   await reload();
@@ -95,13 +88,59 @@ const brand = (title) => h("div", { class: "mb-6 flex items-center gap-2.5" }, h
   h("h1", { tabindex: "-1" }, title));
 const centered = (...children) => h("main", { class: "grid min-h-dvh place-items-center px-5 py-10" }, h("div", { class: "w-full max-w-sm" }, children));
 
+/**
+ * The second step: a code sent by email, or a backup code where `backup` allows.
+ * `step` is what the server answered: the challenge, and where the code went or why it did not.
+ */
+function codeForm(step, { action, backup, save, resend }) {
+  const fallback = backup ? " Enter one of your backup codes instead." : " Try again later.";
+  const note = step.sent_to ? `We sent a 6-digit code to ${step.sent_to}. It works for 10 minutes.`
+    : step.reason === "too_many_codes" ? "Too many codes were sent in the last hour, so no new one was sent." + fallback
+    : "This server can't send the code right now." + fallback;
+  const node = h("div", { class: "space-y-4" },
+    h("p", { class: "text-muted", role: "status" }, note),
+    form({ wide: true, action,
+      fields: [field({ label: backup ? "Code or backup code" : "Code", name: "code", required: true, maxlength: "64",
+        autocomplete: "one-time-code", inputmode: backup ? "text" : "numeric", spellcheck: "false", autocapitalize: "off",
+        hint: backup ? "A backup code looks like abcde-fghjk. Each one works once." : null })],
+      extra: resend && step.reason !== "too_many_codes" && h("button", { type: "button", class: "btn", onclick: (e) => busy(e.currentTarget, resend) }, "Send a new code"),
+      save: ({ code }) => save(step.challenge, code) }));
+  queueMicrotask(() => node.querySelector("input")?.focus());
+  return node;
+}
+
+/** Signs in after the code: a session for each account the person opens. */
+function signInCode(step, email, password) {
+  const node = codeForm(step, { action: "Verify", backup: true,
+    save: async (challenge, code) => {
+      const { keys, backup_codes_left: left } = await request(null, "POST", "signin/code", { body: { challenge, code } });
+      await reload();
+      if (left !== undefined) toast(left ? `Backup code used. ${left} left. You can make new ones in Your account.` : "That was your last backup code. Make new ones in Your account.");
+      go(landing(keys[0]));
+    },
+    resend: async () => {
+      const again = await request(null, "POST", "signin", { body: { email, password } });
+      if (again.two_factor) node.replaceWith(signInCode(again.two_factor, email, password));
+    } });
+  return node;
+}
+
 function passwordForm(action) {
-  return form({ wide: true, action,
+  const holder = h("div");
+  holder.append(form({ wide: true, action,
     fields: [
       field({ label: "Email", name: "email", type: "email", required: true, autocomplete: "username", spellcheck: "false" }),
       field({ label: "Password", name: "password", type: "password", required: true, autocomplete: "current-password" })],
     extra: h("a", { class: "self-center px-1 text-[13px]", href: "#/forgot" }, "Forgot password?"),
-    save: async ({ email, password }) => go(landing(await passwordSignIn(email, password))) });
+    save: async ({ email, password }) => {
+      email = email.trim();
+      const result = await request(null, "POST", "signin", { body: { email, password } });
+      // Two-step sign-in: the password was right, now the code.
+      if (result.two_factor) return holder.replaceChildren(signInCode(result.two_factor, email, password));
+      await reload();
+      go(landing(result.keys[0]));
+    } }));
+  return holder;
 }
 
 /** Pasting a key: for servers that still allow it, until everyone has a password. */
@@ -157,10 +196,10 @@ async function passwordView(token) {
         field({ label: "Repeat it", name: "again", type: "password", required: true, autocomplete: "new-password" })],
       save: async ({ password, again }) => {
         if (password !== again) throw new ApiError(400, "passwords_differ");
-        const { keys } = await request(null, "POST", "password", { body: { token, password } });
+        const { keys, two_factor } = await request(null, "POST", "password", { body: { token, password } });
         history.replaceState(null, "", "#/");
         await reload();
-        toast("Password saved");
+        toast(two_factor ? "Password saved. Sign in with it and a code." : "Password saved");
         go(keys.length ? landing(session.keys[0]) : "#/signin");
       } }));
 }
@@ -223,7 +262,68 @@ async function accountView() {
           node.querySelector("[name=password]").value = "";
           toast("Recovery address saved");
           render();
-        } }))));
+        } })),
+      twoFactorSection(key, me)));
+}
+
+/** Ten single-use codes, shown once, with ways to keep them. */
+function backupCodes(codes, title) {
+  const text = codes.join("\n");
+  const download = () => {
+    const a = h("a", { href: URL.createObjectURL(new Blob([`${info.name} backup codes\n\n${text}\n`], { type: "text/plain" })), download: "backup-codes.txt" });
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  };
+  return h("div", { class: "notice notice-good space-y-3", role: "status" },
+    h("div", {}, h("h3", {}, title), h("p", { class: "mt-1" }, "Keep these somewhere safe, away from your password. Each one signs you in once if you can't get a code. They are not shown again.")),
+    h("ol", { class: "code grid grid-cols-2 gap-x-6 gap-y-1 rounded bg-canvas p-3 select-all" }, codes.map((c) => h("li", {}, c))),
+    h("div", { class: "flex flex-wrap gap-2" },
+      button("Copy", async () => { await navigator.clipboard.writeText(text); toast("Copied"); }, "", "copy"),
+      button("Download", async () => download()),
+      button("Done", async () => render(), "btn-primary")));
+}
+
+function twoFactorSection(key, me) {
+  const tf = me.two_factor;
+  const body = h("div", { class: "space-y-4" });
+  const password = () => [h("input", { type: "email", name: "username", value: me.email, autocomplete: "username", hidden: true }),
+    field({ label: "Current password", name: "password", type: "password", required: true, autocomplete: "current-password" })];
+  if (tf.enabled) {
+    body.append(h("p", { class: "flex flex-wrap items-center gap-2" }, badge("On", "good"),
+      tf.backup_codes_left ? `${tf.backup_codes_left} of 10 backup codes left.` : "No backup codes left. Make new ones."),
+    form({ wide: true, action: "Make new backup codes", fields: password(),
+      extra: h("button", { type: "button", class: "btn btn-danger", onclick: async (e) => {
+        const node = e.currentTarget.form, pw = node.querySelector("[name=password]");
+        if (!pw.reportValidity()) return;
+        if (!await confirm({ title: "Turn off two-step sign-in?", danger: true, action: "Turn off",
+          text: "Signing in will need only your password. Your backup codes stop working." })) return;
+        await busy(e.currentTarget, async () => {
+          await request(key, "DELETE", "account/two-factor", { body: { password: pw.value } });
+          toast("Two-step sign-in is off");
+          render();
+        });
+      } }, "Turn off"),
+      save: async ({ password }) => {
+        const { backup_codes } = await request(key, "POST", "account/backup-codes", { body: { password } });
+        body.replaceChildren(backupCodes(backup_codes, "New backup codes"));
+      } }));
+  } else if (!tf.available) {
+    body.append(h("p", { class: "text-muted" }, "This server can't send email, so two-step sign-in is not available."));
+  } else {
+    body.append(form({ wide: true, action: "Turn on", fields: password(),
+      save: async ({ password }) => {
+        const start = async () => {
+          const step = await request(key, "POST", "account/two-factor/start", { body: { password } });
+          body.replaceChildren(codeForm(step, { action: "Confirm", backup: false, resend: start,
+            save: async (challenge, code) => {
+              const { backup_codes } = await request(key, "POST", "account/two-factor", { body: { challenge, code } });
+              body.replaceChildren(backupCodes(backup_codes, "Two-step sign-in is on"));
+            } }));
+        };
+        await start();
+      } }));
+  }
+  return section("Two-step sign-in", `After your password, enter a code we email to ${me.recovery_email ?? me.email}. It protects dashboard sign-in only: mail apps keep using your password.`, body);
 }
 
 /** The link from a sign-up email: name the account, then show its admin key once. */

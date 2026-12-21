@@ -427,6 +427,13 @@ paths:
       summary: Email a person a new set-password link
       description: "Goes to their recovery address, or their sign-in address without one; it is never returned to the admin. 503 system_mail_unavailable when this server cannot send mail. 429 too_many_links after three in an hour."
       responses: *read
+  /v1/admin/people/{id}/two-factor:
+    parameters: *person
+    delete:
+      tags: [admin]
+      summary: Turn off a person's two-step sign-in
+      description: "For someone who lost access to their codes. Only for people who sign in to this tenant alone: 409 signs_in_elsewhere when they also run another tenant or the server, which the operator resets instead. Audited as person.two_factor_reset; the person is emailed when the server can send mail."
+      responses: *read
   /v1/admin/server:
     get:
       tags: [admin]
@@ -760,6 +767,24 @@ paths:
                 email: {type: string, maxLength: 254}
                 password: {type: string, writeOnly: true}
       responses: *read
+  /v1/signin/code:
+    post:
+      tags: [accounts]
+      summary: Finish a two-step sign-in
+      description: "When two-step sign-in is on, POST /v1/signin answers `two_factor` instead of signing in: `challenge`, `sent_to` (a masked address, or null) and `reason` when no code was sent (too_many_codes after five in an hour, mail_unavailable). Send the `challenge` with the six-digit `code` from the email, which works for 10 minutes, or an unused backup code. Then this signs in like POST /v1/signin and adds `backup_codes_left` when a backup code was used. 401 wrong_code, counted toward the sign-in lock; five wrong codes end the challenge; 410 code_expired."
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [challenge, code]
+              properties:
+                challenge: {type: string, pattern: "^fc_[0-9a-f]{64}$", writeOnly: true}
+                code: {type: string, maxLength: 64, writeOnly: true}
+      responses: *read
   /v1/password/link:
     post:
       tags: [accounts]
@@ -772,7 +797,7 @@ paths:
     post:
       tags: [accounts]
       summary: Use a set-password link
-      description: "Sets the password, ends every session the person had, and signs this browser in like POST /v1/signin. Passwords have 12 to 128 characters without line breaks; 400 password_too_short, password_invalid, password_has_email (contains the address or its part before @) or password_too_common (one of the 10,000 most common passwords that long)."
+      description: "Sets the password, ends every session the person had, and signs this browser in like POST /v1/signin, unless two-step sign-in is on: then `keys` is empty, `two_factor` is true and the person signs in with the new password and a code. Passwords have 12 to 128 characters without line breaks; 400 password_too_short, password_invalid, password_has_email (contains the address or its part before @) or password_too_common (one of the 10,000 most common passwords that long)."
       security: []
       requestBody:
         required: true
@@ -798,7 +823,7 @@ paths:
     get:
       tags: [accounts]
       summary: See the signed-in person's own settings
-      description: "`email`, `recovery_email` and `password_set_at` for the person behind the session named in X-FayMail-Key. 404 not_a_person for a session from a pasted key."
+      description: "`email`, `recovery_email`, `password_set_at` and `two_factor` (`enabled`, `backup_codes_left`, and `available`: whether this server can send codes) for the person behind the session named in X-FayMail-Key. 404 not_a_person for a session from a pasted key."
       security: [{session: []}]
       responses: *read
   /v1/account/password:
@@ -837,11 +862,70 @@ paths:
                 password: {type: string, writeOnly: true}
                 recovery_email: {type: [string, "null"], maxLength: 254}
       responses: *read
+  /v1/account/two-factor/start:
+    post:
+      tags: [accounts]
+      summary: Send a code to turn on two-step sign-in
+      description: "Needs the current password. Emails a six-digit code to the recovery address, or the sign-in address without one, and returns it as for POST /v1/signin/code: `challenge`, `sent_to`, `reason`. 503 system_mail_unavailable when this server cannot send mail. Two-step sign-in protects the dashboard only; mail apps keep using the password."
+      security: [{session: []}]
+      requestBody: &password
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [password]
+              properties:
+                password: {type: string, writeOnly: true}
+      responses: *read
+  /v1/account/two-factor:
+    post:
+      tags: [accounts]
+      summary: Turn on two-step sign-in
+      description: "Send the `challenge` and `code` from the start step. Returns ten single-use `backup_codes`, shown only this once. 401 wrong_code, 410 code_expired."
+      security: [{session: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [challenge, code]
+              properties:
+                challenge: {type: string, pattern: "^fc_[0-9a-f]{64}$", writeOnly: true}
+                code: {type: string, maxLength: 64, writeOnly: true}
+      responses: *read
+    delete:
+      tags: [accounts]
+      summary: Turn off two-step sign-in
+      description: Needs the current password. Forgets the backup codes, and emails the person when the server can send mail.
+      security: [{session: []}]
+      requestBody: *password
+      responses: *read
+  /v1/account/backup-codes:
+    post:
+      tags: [accounts]
+      summary: Replace your backup codes
+      description: Needs the current password. Returns ten new `backup_codes`; the old ones stop working. 409 two_factor_off when two-step sign-in is off.
+      security: [{session: []}]
+      requestBody: *password
+      responses: *read
   /v1/platform/identities:
     get:
       tags: [platform]
       summary: List the people who sign in with a password
-      description: "Each with `email`, `password_set` and `last_sign_in_at`. Add people with `faymail invite`."
+      description: "Each with `email`, `password_set`, `two_factor` and `last_sign_in_at`. Add people with `faymail invite`."
+      security: [{key: []}, {session: []}]
+      responses: *read
+  /v1/platform/identities/{id}/two-factor:
+    delete:
+      tags: [platform]
+      summary: Turn off a person's two-step sign-in
+      description: "For anyone, admins and operators included. Logged with the operator's key, and the person is emailed when the server can send mail."
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string, format: uuid}, description: The identity_id from GET /v1/platform/identities.}
       security: [{key: []}, {session: []}]
       responses: *read
   /v1/platform/session:

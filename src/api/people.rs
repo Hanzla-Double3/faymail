@@ -2,7 +2,7 @@
 //! their mailbox's address and use the same password in mail apps. Admins add
 //! and remove them; each person changes their own password and recovery
 //! address.
-use super::{accounts, admin::Admin, *};
+use super::{accounts, admin::Admin, two_factor, *};
 use axum::{http::HeaderMap, response::AppendHeaders};
 
 /// How long a set-password link from an admin lasts.
@@ -201,15 +201,15 @@ pub(super) async fn remove(Admin(mut g): Admin, Path(identity): Path<Uuid>) -> R
 }
 
 /// The signed-in person behind the key named in X-FayMail-Key.
-struct Me {
-    identity: Uuid,
-    email: String,
+pub(super) struct Me {
+    pub(super) identity: Uuid,
+    pub(super) email: String,
     recovery: Option<String>,
     hash: Option<String>,
     set_at: Value,
 }
 
-async fn me(app: &App, headers: &HeaderMap) -> Result<Me, Error> {
+pub(super) async fn me(app: &App, headers: &HeaderMap) -> Result<Me, Error> {
     let (key, token) = session::selected(headers).ok_or(UNAUTHORIZED)?;
     type Row = (Uuid, String, Option<String>, Option<String>, Value);
     let query = "SELECT identity_id,email,recovery_email,password_hash,to_jsonb(password_set_at) FROM fay_key_identity($1,$2)";
@@ -248,12 +248,13 @@ pub(super) async fn account(State(app): State<App>, headers: HeaderMap) -> Reply
         "email": me.email,
         "recovery_email": me.recovery,
         "password_set_at": me.set_at,
+        "two_factor": two_factor::describe(&app, me.identity).await?,
     })))
 }
 
 /// Checks the current password before a change, counting failures like a
 /// sign-in.
-async fn confirm(app: &App, me: &Me, password: String) -> Result<(), Error> {
+pub(super) async fn confirm(app: &App, me: &Me, password: String) -> Result<(), Error> {
     let ok = accounts::checks(password, me.hash.clone()).await;
     let _: i32 = sqlx::query_scalar("SELECT fay_identity_attempt($1,$2)")
         .bind(me.identity)
