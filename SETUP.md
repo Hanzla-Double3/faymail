@@ -203,7 +203,8 @@ FayMail deletes its copy of the files once the outcome is final. Providers have 
 | 202 | Queued, or the existing job for a repeated key |
 | 409 `idempotency_key_reused` | The key was used with different content |
 | 413 `content_too_large` | The text or the files are over their limit |
-| 409 `relay_not_configured` | The tenant has no relay settings |
+| 409 `relay_not_configured` | The tenant has no relay settings and the operator offers no platform sending |
+| 409 `sending_domain_pending` | The tenant sends through the operator's SES, and SES has not yet found the domain's DKIM records |
 | 422 `recipient_suppressed` | A recipient bounced, complained or was blocked |
 | 403 `sending_held` | Sending is held after too many bounces or complaints, or by the operator. Receiving and reading still work |
 | 429 `daily_recipient_limit` | The tenant reached its UTC daily limit, which is lower for new accounts while a ramp is set |

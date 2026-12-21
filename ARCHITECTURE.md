@@ -235,6 +235,8 @@ The worker commits `data_at` just before it transmits the message. If a worker d
 
 Configure provider DKIM, SPF, DMARC and return-path DNS for each domain.
 
+**Platform sending.** An operator can let tenants without relay settings send through the operator's own SES account. `faymail relays` then adds one more SMTP target with the platform's SES login. Its socket is named after a version derived from the region and login, kept in the sealed `platform_relay` row, so the worker waits for a new socket after a rotation, just as for tenant relays. A tenant's own relay always wins. The API runs a sync loop with an IAM key that can touch only `faymail-*` tenants, identities and the shared configuration set. It makes one [SES tenant](https://docs.aws.amazon.com/ses/latest/dg/tenants.html) per FayMail tenant, with tenant-level suppression, and one Easy DKIM identity per verified domain, tagged with the FayMail tenant. A domain sends only once SES verifies it. An existing identity without our tag is marked as a conflict and is never used or deleted. Each message carries `X-SES-TENANT`, the shared configuration set and `faymail` and `faymail-tenant` message tags. Events arrive on one SNS topic at `/v1/callbacks/ses-platform`. The tag only chooses the tenant: the event is then matched under that tenant's row security like any other. The loop reads each SES tenant's reputation status. A pause becomes a sending hold with reason `provider`, and the end of the pause releases only that kind of hold. Deleting a domain or a tenant queues its SES resources in the sealed `ses_cleanup` table, and the loop removes them outside any transaction.
+
 ## 7. Deployment and operations
 
 - **Local database** — The dedicated Compose file starts PostgreSQL with a named volume, health check and loopback-only port.
@@ -273,6 +275,7 @@ The receiver holds over-quota copies and deliveries to disabled addresses separa
 | 13 · Complete locally · Paused accounts | Trials without a free allowance pause instead of suspending, with a dashboard banner, an upgrade link and owner emails | Sending and changes stop, reading continues for the grace period, then IMAP stops and new mail is deferred; a plan change ends the pause |
 | 14 · Complete locally · Deleting paused accounts | Opt-in deletion of unpaid paused trials, with a notice before reading ends and warnings 30, 7 and 1 day before | Nothing is deleted while off, paying cancels, stored mail and every tenant row go, and the owner is told |
 | 15 · Complete locally · Sending holds and new-account ramp | Opt-in holds for hard bounces and spam complaints over 7 days, operator holds, and a weekly-doubling daily limit for new accounts | Nothing is held while off, thresholds and minimums apply, queued mail waits, release restarts the count, owner and operator are told |
+| 16 · Complete locally · Platform sending through SES | Tenants without a relay send through the operator's SES account, each as an SES tenant with a DKIM identity per domain; SES pauses become holds | Domains wait for DKIM, mail carries the tenant, events find their tenant, pauses hold and release only themselves, foreign identities are never used or removed. A live SES account is still to be tested |
 
 ## 9. Owner decisions
 

@@ -200,6 +200,19 @@ struct Job {
     provider: Option<String>,
     version: Option<Uuid>,
     configuration_set: Option<String>,
+    /// The platform relay's socket version, when the operator set one up.
+    #[sqlx(default)]
+    platform: Option<Uuid>,
+    #[sqlx(default)]
+    platform_set: Option<String>,
+    #[sqlx(default)]
+    ses_tenant: Option<String>,
+    /// SES has verified the sending domain for the platform relay.
+    #[sqlx(default)]
+    ses_ready: bool,
+    /// Set when the platform relay sends it, for the SES tenant headers.
+    #[sqlx(skip)]
+    platform_tenant: Option<Uuid>,
 }
 
 /// Base64 in 76-character lines. The library would send text files as text and
@@ -255,10 +268,19 @@ fn mime(id: Uuid, job: &Job) -> Result<Vec<u8>> {
     }
     // Provider-specific correlation. Both values are our own UUID.
     let raw = |v: String| mail_builder::headers::raw::Raw::new(v);
-    msg = match job.provider.as_deref() {
-        Some("resend") => msg.header("Resend-Idempotency-Key", raw(id.to_string())),
+    msg = match (job.provider.as_deref(), job.platform_tenant) {
+        (Some("resend"), _) => msg.header("Resend-Idempotency-Key", raw(id.to_string())),
+        // Platform events arrive on one topic, so they name the tenant too.
+        (_, Some(tenant)) => msg.header(
+            "X-SES-MESSAGE-TAGS",
+            raw(format!("faymail={id}, faymail-tenant={tenant}")),
+        ),
         _ => msg.header("X-SES-MESSAGE-TAGS", raw(format!("faymail={id}"))),
     };
+    // SES checks that the tenant may use this identity and configuration set.
+    if let (Some(_), Some(name)) = (job.platform_tenant, &job.ses_tenant) {
+        msg = msg.header("X-SES-TENANT", raw(name.clone()));
+    }
     // Restricted to letters, digits, hyphens and underscores when it was saved.
     if let Some(set) = &job.configuration_set {
         msg = msg.header("X-SES-CONFIGURATION-SET", raw(set.clone()));
@@ -321,9 +343,11 @@ impl Worker {
             m.active AND d.verified_at IS NOT NULL AS allowed,
             EXISTS(SELECT 1 FROM suppressions x WHERE x.tenant_id=s.tenant_id
                 AND x.address IN (SELECT lower(r) FROM unnest(s.recipients||s.bcc) r)) AS suppressed,
-            r.provider,r.version,r.configuration_set
+            r.provider,r.version,r.configuration_set,p.version AS platform,p.configuration_set AS platform_set,
+            t.ses_tenant,coalesce(d.ses_state='verified',false) AS ses_ready
             FROM sends s JOIN mailboxes m USING(tenant_id,mailbox_id) JOIN domains d USING(tenant_id,domain)
-            LEFT JOIN relay_settings r USING(tenant_id)
+            JOIN tenants t USING(tenant_id) LEFT JOIN relay_settings r USING(tenant_id)
+            LEFT JOIN fay_platform_relay() p ON true
             WHERE s.tenant_id=$1 AND s.send_id=$2 AND s.lease_id=$3",
         )
         .bind(tenant)
@@ -340,14 +364,29 @@ impl Worker {
         if job.suppressed {
             return done(Failed("recipient_suppressed", None));
         }
-        let Some(version) = job.version else {
-            return done(Retry("relay_not_configured", None));
+        // The tenant's own relay wins. Without one, the operator's SES sends it
+        // once SES has verified the domain.
+        let (version, platform) = match (job.version, job.platform) {
+            (Some(version), _) => (version, false),
+            (None, Some(version)) if job.ses_tenant.is_some() && job.ses_ready => {
+                job.provider = Some("ses".into());
+                job.configuration_set = job.platform_set.clone();
+                job.platform_tenant = Some(tenant);
+                (version, true)
+            }
+            (None, Some(_)) => return done(Retry("domain_not_ready", None)),
+            (None, None) => return done(Retry("relay_not_configured", None)),
         };
         let raw = stuff(&mime(id, &job)?);
         // Free the files before waiting on the network.
         job.attachments = None;
+        let path = if platform {
+            relay::platform_socket(version)
+        } else {
+            relay::socket(tenant, version)
+        };
         // A missing socket means these credentials are not deployed yet.
-        let Ok(stream) = UnixStream::connect(relay::socket(tenant, version)).await else {
+        let Ok(stream) = UnixStream::connect(path).await else {
             return done(Retry("relay_not_deployed", None));
         };
         let mut smtp = Smtp(BufReader::new(stream));
@@ -373,13 +412,16 @@ impl Worker {
         let current = sqlx::query(
             "UPDATE sends s SET data_at=clock_timestamp(),lease_expires_at=clock_timestamp()+interval '10 minutes',message_id=$5
             WHERE tenant_id=$1 AND send_id=$2 AND lease_id=$3
-            AND EXISTS(SELECT 1 FROM relay_settings r WHERE r.tenant_id=s.tenant_id AND r.version=$4)",
+            AND CASE WHEN $6 THEN NOT EXISTS(SELECT 1 FROM relay_settings r WHERE r.tenant_id=s.tenant_id)
+                AND EXISTS(SELECT 1 FROM fay_platform_relay() p WHERE p.version=$4)
+            ELSE EXISTS(SELECT 1 FROM relay_settings r WHERE r.tenant_id=s.tenant_id AND r.version=$4) END",
         )
         .bind(tenant)
         .bind(id)
         .bind(lease)
         .bind(version)
         .bind(own)
+        .bind(platform)
         .execute(&mut *tx)
         .await?
         .rows_affected();
@@ -573,6 +615,11 @@ mod tests {
             provider: Some("resend".into()),
             version: None,
             configuration_set: None,
+            platform: None,
+            platform_set: None,
+            ses_tenant: None,
+            ses_ready: false,
+            platform_tenant: None,
         };
         let id = Uuid::new_v4();
         let raw = mime(id, &job).unwrap();
@@ -647,6 +694,11 @@ mod tests {
             provider: Some("ses".into()),
             version: None,
             configuration_set: None,
+            platform: None,
+            platform_set: None,
+            ses_tenant: None,
+            ses_ready: false,
+            platform_tenant: None,
         };
         let raw = mime(Uuid::new_v4(), &job).unwrap();
         assert!(!String::from_utf8_lossy(&raw).contains("hidden@c.test"));
@@ -661,6 +713,64 @@ mod tests {
             parsed
                 .html_body()
                 .any(|p| p.text().unwrap().contains("cid:logo@one"))
+        );
+    }
+
+    /// The platform relay names the SES tenant, the shared configuration set and
+    /// both tags; a tenant's own SES relay sends none of the tenant headers.
+    #[test]
+    fn platform_headers() {
+        let content = Content {
+            subject: "Hi".into(),
+            text: Some("Hi".into()),
+            html: None,
+            reply_to: None,
+            in_reply_to: None,
+            references: vec![],
+            from_name: None,
+            attachments: vec![],
+            message_id: None,
+        };
+        let tenant = Uuid::new_v4();
+        let mut job = Job {
+            address: "alice@one.test".into(),
+            recipients: vec!["a@b.test".into()],
+            cc: 0,
+            bcc: vec![],
+            attachments: None,
+            content: sqlx::types::Json(content),
+            created: 1_700_000_000,
+            attempts: 1,
+            allowed: true,
+            suppressed: false,
+            provider: Some("ses".into()),
+            version: None,
+            configuration_set: Some("faymail-platform".into()),
+            platform: None,
+            platform_set: None,
+            ses_tenant: Some("faymail-x".into()),
+            ses_ready: true,
+            platform_tenant: Some(tenant),
+        };
+        let id = Uuid::new_v4();
+        // Long headers are folded; receivers unfold them.
+        let text = String::from_utf8(mime(id, &job).unwrap())
+            .unwrap()
+            .replace("\r\n\t", " ")
+            .replace("\r\n ", " ");
+        assert!(text.contains("X-SES-TENANT: faymail-x\r\n"), "{text}");
+        assert!(text.contains("X-SES-CONFIGURATION-SET: faymail-platform\r\n"));
+        assert!(
+            text.contains(&format!(
+                "X-SES-MESSAGE-TAGS: faymail={id}, faymail-tenant={tenant}\r\n"
+            )),
+            "{text}"
+        );
+        job.platform_tenant = None;
+        let own = String::from_utf8(mime(id, &job).unwrap()).unwrap();
+        assert!(
+            !own.contains("X-SES-TENANT")
+                && own.contains(&format!("X-SES-MESSAGE-TAGS: faymail={id}\r\n"))
         );
     }
 

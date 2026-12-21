@@ -45,7 +45,7 @@ Create a tenant for yourself, a mailbox such as `hello@example.org` and a send k
 
 When **Offer a free allowance** is off, accounts pause at the end of their trial. Owners are emailed a week and a day before, and when it happens. A paused account can sign in and read its mail for a grace period (30 days by default), but cannot send or change anything. After the grace period, new mail is deferred and later bounced. Nothing is deleted unless you set **Delete after days**. Then owners are warned 30, 7 and 1 day before, and the account is deleted with its mail. Paying, or any plan change, cancels it. Run `./relay apply` after an account with relay settings is deleted. Set **Upgrade link** on the Platform settings page to your billing page: the dashboard shows it on every page of a paused account, with `?tenant=` and the account's ID added. After payment, your billing system ends the pause with `PUT /v1/platform/tenants/{id}` and a new plan, or `{"paused": false}`.
 
-Before opening sign-up, set **Sending holds** and **New accounts** on the Platform settings page. They match a typical acceptable use policy: hold at 4% hard bounces, or 0.1% spam complaints with at least 2, over 7 days once 50 recipients have been sent; a ramp of 14 days starting at 100 a day. Set **Alert address** to hear about every automatic hold. Holds rely on delivery callbacks, so set them up for every relay. Release a hold from the tenant's page once the cause is fixed. Lift the ramp on your own tenant so system mail is not limited.
+Before opening sign-up, set **Sending holds** and **New accounts** on the Platform settings page. They match a typical acceptable use policy: hold at 4% hard bounces, or 0.1% spam complaints with at least 2, over 7 days once 50 recipients have been sent; a ramp of 14 days starting at 100 a day. Set **Alert address** to hear about every automatic hold. Holds rely on delivery callbacks, so set them up for every relay. Release a hold from the tenant's page once the cause is fixed. The ramp covers only accounts made after you turn it on, so existing accounts keep their limits.
 
 ### Change the Compose settings
 
@@ -131,6 +131,50 @@ Save the provider credentials on the dashboard's **Sending** page, then run:
 ```
 
 Run it again whenever a tenant changes its provider settings. Register the delivery callback shown in [Delivery callbacks](../SETUP.md#delivery-callbacks) so bounces and complaints block further mail.
+
+### Send for your tenants through your own Amazon SES
+
+Tenants without relay settings can send through your SES account. Each FayMail tenant becomes an [SES tenant](https://docs.aws.amazon.com/ses/latest/dg/tenants.html) with its own suppression list and reputation, so SES pauses one tenant instead of your whole account. Each verified domain becomes an SES identity with Easy DKIM. A domain sends once SES finds its three DKIM records, which the dashboard lists with the domain's other records. Until then the API answers `409 sending_domain_pending`.
+
+In the SES region you choose, create:
+
+1. A configuration set with an event destination that publishes bounces, complaints, deliveries, rejects and delivery delays to an SNS topic.
+2. An HTTPS subscription from that topic to `https://mail.example.org/v1/callbacks/ses-platform`. FayMail confirms it.
+3. SMTP credentials for sending.
+4. An access key for an IAM user with only this policy. Replace `REGION`, `ACCOUNT` and `CONFIGURATION_SET`:
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {"Sid": "Tenants", "Effect": "Allow",
+     "Action": ["ses:CreateTenant", "ses:GetTenant", "ses:DeleteTenant", "ses:CreateTenantResourceAssociation", "ses:GetReputationEntity"],
+     "Resource": "arn:aws:ses:REGION:ACCOUNT:tenant/faymail-*"},
+    {"Sid": "Identities", "Effect": "Allow",
+     "Action": ["ses:CreateEmailIdentity", "ses:GetEmailIdentity", "ses:TagResource", "ses:CreateTenantResourceAssociation"],
+     "Resource": "arn:aws:ses:REGION:ACCOUNT:identity/*"},
+    {"Sid": "DeleteOnlyFayMailIdentities", "Effect": "Allow",
+     "Action": "ses:DeleteEmailIdentity",
+     "Resource": "arn:aws:ses:REGION:ACCOUNT:identity/*",
+     "Condition": {"Null": {"aws:ResourceTag/faymail-tenant": "false"}}},
+    {"Sid": "SharedConfigurationSet", "Effect": "Allow",
+     "Action": "ses:CreateTenantResourceAssociation",
+     "Resource": "arn:aws:ses:REGION:ACCOUNT:configuration-set/CONFIGURATION_SET"}
+  ]
+}
+```
+
+Save the SMTP credentials as `{"username":"…","password":"…"}` and the access key as `{"access_key_id":"…","secret_access_key":"…"}` in two files under `.local`, readable only by the FayMail user. Add to `.env`:
+
+```sh
+FAY_PLATFORM_SES_REGION=eu-west-1
+FAY_PLATFORM_SES_CONFIGURATION_SET=faymail-platform
+FAY_PLATFORM_SES_TOPIC_ARN=arn:aws:sns:eu-west-1:ACCOUNT:faymail-platform
+FAY_PLATFORM_SES_SMTP_FILE=.local/platform-ses/smtp.json
+FAY_PLATFORM_SES_KEYS_FILE=.local/platform-ses/keys.json
+```
+
+Then run `./deploy up` and `./deploy relay`. Run `./deploy relay` again after rotating the SMTP credentials. A tenant that saves its own relay settings sends through them instead. FayMail never takes over a domain that is already an SES identity in your account: the dashboard shows it as unable to send. When SES pauses a tenant, FayMail holds its sending with the reason SES gives, and emails the owner and **Alert address**. FayMail releases that hold when SES lifts the pause, but never releases a hold you or the bounce checks set. Deleting a domain or an account removes what FayMail made in SES.
 
 ## Operate
 

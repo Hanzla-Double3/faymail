@@ -109,6 +109,10 @@ fn owner_text(name: &str, url: &str, account: &str, hold: &Value) -> (String, St
             marked it as spam. That is above the limit in our acceptable use policy. Only send to \
             people who asked for your mail, and make it easy to unsubscribe."
         ),
+        Some("provider") => format!(
+            "Our sending provider paused mail from {account} because of its delivery record, \
+            usually after bounces or spam complaints."
+        ),
         _ => format!("The {name} team has held sending for {account}."),
     };
     (
@@ -129,6 +133,17 @@ fn alert_text(
     hold: &Value,
 ) -> (String, String) {
     let reason = hold["reason"].as_str().unwrap_or_default();
+    if reason == "provider" {
+        return (
+            format!("{name}: Amazon SES paused sending for {account}"),
+            format!(
+                "Amazon SES paused the SES tenant for {account} ({tenant}), so sending is held. \
+                Cause: {}.\n\nCheck the tenant's reputation findings in the SES console. Resuming it \
+                there releases the hold within ten minutes: {url}/app",
+                hold["cause"].as_str().unwrap_or("none given"),
+            ),
+        );
+    }
     (
         format!("{name}: sending held for {account}"),
         format!(
@@ -166,6 +181,14 @@ mod tests {
                 .1
                 .contains("FayMail team")
         );
+        let hold = json!({"reason":"provider","cause":"bounce rate"});
+        assert!(
+            owner_text("FayMail", "", "Acme", &hold)
+                .1
+                .contains("sending provider paused")
+        );
+        let (subject, text) = alert_text("FayMail", "", Uuid::nil(), "Acme", &hold);
+        assert!(subject.contains("Amazon SES paused") && text.contains("Cause: bounce rate."));
         let id = Uuid::nil();
         let hold = json!({"reason":"bounces","recipients":60,"bounces":5,"complaints":1});
         let (subject, text) = alert_text("FayMail", "https://x.test", id, "Acme", &hold);

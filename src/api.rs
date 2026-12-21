@@ -6,6 +6,7 @@ mod mcp;
 mod notifications;
 mod platform;
 mod send;
+mod ses_sync;
 mod session;
 mod signup;
 pub mod submission;
@@ -37,6 +38,8 @@ struct App {
     guard: Arc<crate::guard::Guard>,
     vapid: Arc<Option<crate::push::Vapid>>,
     site: Arc<Site>,
+    /// Platform sending through the operator's SES, when configured.
+    platform: Arc<Option<crate::platform_ses::Config>>,
     /// This router itself, for the MCP tools to call REST routes.
     api: Arc<std::sync::OnceLock<Router>>,
 }
@@ -403,6 +406,7 @@ pub async fn run() -> anyhow::Result<()> {
         guard: Arc::new(crate::guard::Guard::configured()?),
         sns: Arc::new(callbacks::Sns::new()?),
         site: Arc::new(Site::configured()?),
+        platform: Arc::new(crate::platform_ses::Config::configured()?),
         api: Arc::default(),
     };
     let api = state.api.clone();
@@ -412,6 +416,16 @@ pub async fn run() -> anyhow::Result<()> {
     }
     if saas {
         tokio::spawn(holds::run(state.clone()));
+    }
+    if let Some(config) = state.platform.as_ref().clone() {
+        match config.client()? {
+            Some(client) => {
+                tokio::spawn(ses_sync::run(state.clone(), config, client));
+            }
+            None => eprintln!(
+                "Platform SES has no FAY_PLATFORM_SES_KEYS_FILE, so new domains cannot send through it"
+            ),
+        }
     }
     let router = Router::new()
         .route("/healthz", get(healthz))
@@ -492,6 +506,10 @@ pub async fn run() -> anyhow::Result<()> {
         .route(
             "/v1/callbacks/ses/{tenant}",
             post(callbacks::ses).layer(DefaultBodyLimit::max(524288)),
+        )
+        .route(
+            "/v1/callbacks/ses-platform",
+            post(callbacks::ses_platform).layer(DefaultBodyLimit::max(524288)),
         )
         .layer(DefaultBodyLimit::max(16384))
         .layer(axum::middleware::map_response(

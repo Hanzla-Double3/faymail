@@ -200,6 +200,7 @@ function holdBanner(key) {
   const why = {
     bounces: `${held.bounces} of the ${held.recipients} recipients in the last 7 days bounced.`,
     complaints: `${held.complaints} of the ${held.recipients} recipients in the last 7 days marked your mail as spam.`,
+    provider: "Our sending provider paused mail from this account because of its delivery record.",
   }[held.reason] ?? "The service has held sending for this account.";
   return h("div", { class: "border-b border-line bg-bad-tint px-6 py-3 md:px-12", role: "status" },
     h("p", { class: "max-w-5xl" },

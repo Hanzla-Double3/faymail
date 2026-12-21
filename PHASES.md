@@ -237,10 +237,23 @@
 - The operator can hold an account's sending when too many of its recipients bounce or complain. **Hold at hard bounces, %** and **Hold at spam complaints, %** are off until set. Each check counts recipients of sends from the last 7 days, or since the last release, once there are at least 50 (**Recipients before checking**). The complaint check also needs 2 complaints (**Complaints before checking**). Only permanent bounces count, and `not-spam` reports do not.
 - A hold stops sending only. The API and mail apps refuse new mail with `403 sending_held`, and queued mail waits. Receiving and reading keep working. The dashboard shows a banner with the numbers, and the owner is emailed. An automatic hold is also emailed to **Alert address**.
 - The tenant's page in the platform console shows its last 7 days, holds or releases sending, and lifts the ramp. Releasing restarts the count, so the same bounces cannot hold an account twice.
-- New accounts can ramp up. With **Ramp-up days** set, an account's daily limit starts at **First week's daily limit** (100 by default) and doubles every week until the ramp ends. The account's own daily limit still applies when lower. The overview shows the lower limit.
+- New accounts can ramp up. With **Ramp-up days** set, an account's daily limit starts at **First week's daily limit** (100 by default) and doubles every week until the ramp ends. The account's own daily limit still applies when lower. The overview shows the lower limit. Only accounts made after the ramp is turned on are covered, so existing accounts keep their limits.
 
 **Evidence** — The [SaaS suite](tests/saas.py) checks the ramp and lifting it; that nothing is held while off; the bounce threshold with soft bounces ignored; the `403` refusal; that queued mail is not claimed while held; both emails; the console's numbers; release restarting the count; the complaint threshold with `not-spam` ignored and the 2-complaint minimum; and that an operator hold emails only the owner.
 
-**Operational limits** — Holds run only in hosted mode (`FAY_MODE=saas`). Emails need the system send key. Rates depend on provider callbacks, so a tenant without them is never held for bounces. Sends older than `FAY_RETENTION_DAYS` are gone, so a retention under 7 days shortens the window. The ramp also applies to the operator's own tenant while it is new; lift it there. The numbers are FayMail's own and separate from any provider's enforcement.
+**Operational limits** — Holds run only in hosted mode (`FAY_MODE=saas`). Emails need the system send key. Rates depend on provider callbacks, so a tenant without them is never held for bounces. Sends older than `FAY_RETENTION_DAYS` are gone, so a retention under 7 days shortens the window. The numbers are FayMail's own and separate from any provider's enforcement.
+
+## Phase 16 · Platform sending through Amazon SES · Complete locally
+
+- An operator can let tenants without relay settings send through the operator's own SES account. Each FayMail tenant becomes an SES tenant with its own suppression list and reputation, so SES pauses one tenant instead of the whole account. See [the deployment guide](docs/deployment.md#send-for-your-tenants-through-your-own-amazon-ses) for the IAM policy and settings.
+- Each verified domain becomes an SES identity with Easy DKIM. The dashboard and AI assistants list its three DKIM records, and the domain shows **Sending: waiting for DKIM** until SES finds them. Until then sends get `409 sending_domain_pending` (`451 4.7.0` from mail apps). A domain that is already an SES identity outside FayMail is never used or removed.
+- Mail carries the SES tenant, the shared configuration set and message tags naming the send and the tenant. Events arrive on one SNS topic and are matched under that tenant like any other.
+- When SES pauses a tenant, FayMail holds its sending with reason `provider` and SES's cause, and emails the owner and **Alert address**. SES lifting the pause releases only that hold.
+- Deleting a domain or an account removes what FayMail made in SES.
+- The new-account ramp now starts when it is turned on, so it never covers accounts made before.
+
+**Evidence** — The [sending suite](tests/sending.py) runs a fake SES API and checks the SES tenant and its configuration set, the tagged identity, the DKIM records in the dashboard, `sending_domain_pending`, the platform login and headers through the real relay, platform events with topic pinning and tenant tags, a pause holding and its end releasing only itself, a foreign identity marked as a conflict and left alone, and cleanup after deleting a domain and an account. The [SaaS suite](tests/saas.py) checks that the ramp leaves older accounts alone.
+
+**Operational limits** — Not yet tested against a live SES account. Pauses are read every 10 minutes (`FAY_SES_STATUS_SECONDS`) and the sync runs every minute (`FAY_SES_SYNC_SECONDS`). Only one region and one configuration set are supported.
 
 See the [architecture](ARCHITECTURE.md) for release gates and the [setup guide](SETUP.md#10-repeatable-checks) for verification commands.

@@ -300,7 +300,7 @@ def exercise():
         print("PASS a trial without a free allowance pauses: notices, reading grace, refusals and un-pausing")
 
         deletion(bearer)
-        holds(bearer)
+        holds(bearer, ops)
 
         opened, res = api("POST", "platform/session", headers=bearer)
         console = cookie_of(res)
@@ -404,9 +404,12 @@ def deletion(bearer):
     print("PASS paused trials: reading-ends notice, opt-in deletion with 30/7/1-day warnings, cancel on payment, full removal")
 
 
-def holds(bearer):
+def holds(bearer, ops):
     """Sending holds for bounces and complaints, operator holds, and the
     new-account ramp. All are off until the operator sets them."""
+    # The ramp covers only accounts made after it is turned on.
+    api("PUT", "platform/settings", {"ramp_days": 14, "ramp_daily_recipients": 2}, headers=bearer)
+    assert call(ops, "GET", "admin")["daily_limit"] == 1000
     admin = json.loads(cli("tenant-create", "Sender", "1000000"))["token"]
     tenant = sql("SELECT tenant_id FROM tenants WHERE name='Sender'")
     path = f"platform/tenants/{tenant}"
@@ -420,9 +423,11 @@ def holds(bearer):
     key, key_id = made["token"], made["key_id"]
 
     # The ramp: a new account starts low until the operator lifts it.
-    assert call(admin, "GET", "admin")["daily_limit"] == 1000
-    api("PUT", "platform/settings", {"ramp_days": 14, "ramp_daily_recipients": 2}, headers=bearer)
     assert call(admin, "GET", "admin")["daily_limit"] == 2
+    # Changing the first week's limit does not restart the ramp.
+    api("PUT", "platform/settings", {"ramp_daily_recipients": 3}, headers=bearer)
+    assert call(admin, "GET", "admin")["daily_limit"] == 3
+    api("PUT", "platform/settings", {"ramp_daily_recipients": 2}, headers=bearer)
     send(key, "Ramp one", 202)
     send(key, "Ramp two", 202)
     send(key, "Ramp three", 429)

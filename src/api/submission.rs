@@ -305,6 +305,11 @@ fn refusal(error: Error) -> Refusal {
             "4.3.1",
             "Too many large messages are waiting. Try again shortly",
         ),
+        "sending_domain_pending" => Refusal(
+            451,
+            "4.7.0",
+            "This domain cannot send yet. Add its DKIM records, then try again",
+        ),
         "relay_not_configured" => {
             Refusal(554, "5.7.0", "Sending is not set up for this account yet")
         }

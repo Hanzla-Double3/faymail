@@ -23,6 +23,7 @@ import subprocess as sp
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 from foundation import BIN, ROOT, call, cli, prepare, run
@@ -34,6 +35,9 @@ TOPIC = "arn:aws:sns:us-west-2:123456789012:mail"
 SNS = "sns.us-west-2.amazonaws.com"
 SES = "email-smtp.us-west-2.amazonaws.com"
 USER = "reader@outside.test"
+PLATFORM_TOPIC = "arn:aws:sns:us-west-2:123456789012:platform"
+PLATFORM_SET = "faymail-platform"
+ACCOUNT = "123456789012"
 
 
 def request(path, body, headers, status):
@@ -151,6 +155,87 @@ def fake_sns():
         server.shutdown()
 
 
+@contextmanager
+def fake_ses():
+    """The SES v2 API calls FayMail makes for platform sending, kept in memory."""
+    state = {"tenants": {}, "identities": {}, "status": {}, "links": [], "calls": [], "auth": set()}
+    lock = threading.Lock()
+
+    class Api(socketserver.StreamRequestHandler):
+        def answer(self, code, body=None, kind=None):
+            data = json.dumps(body if body is not None else {}).encode()
+            head = f"HTTP/1.1 {code} X\r\nContent-Type: application/json\r\nContent-Length: {len(data)}\r\n"
+            if kind:
+                head += f"x-amzn-ErrorType: {kind}:http://internal.amazon.com/\r\n"
+            self.wfile.write(head.encode() + b"Connection: close\r\n\r\n" + data)
+
+        def handle(self):
+            method, path, _ = self.rfile.readline().decode().split(" ", 2)
+            headers = {}
+            while (line := self.rfile.readline().decode().strip()):
+                name, value = line.split(":", 1)
+                headers[name.lower()] = value.strip()
+            raw = self.rfile.read(int(headers.get("content-length", 0)))
+            body = json.loads(raw) if raw else {}
+            with lock:
+                state["calls"].append((method, path))
+                state["auth"].add(headers["authorization"].split("/")[0])
+                self.route(method, urllib.parse.unquote(path), body)
+
+        def route(self, method, path, body):
+            tenants, identities = state["tenants"], state["identities"]
+            if (method, path) == ("POST", "/v2/email/tenants"):
+                name = body["TenantName"]
+                if name in tenants:
+                    return self.answer(400, kind="AlreadyExistsException")
+                assert body["SuppressionAttributes"]["SuppressionScope"] == "TENANT", body
+                tenants[name] = f"arn:aws:ses:us-west-2:{ACCOUNT}:tenant/{name}/tn-{os.urandom(4).hex()}"
+                return self.answer(200, {"TenantArn": tenants[name]})
+            if (method, path) == ("POST", "/v2/email/tenants/get"):
+                return self.answer(200, {"Tenant": {"TenantArn": tenants[body["TenantName"]]}})
+            if (method, path) == ("POST", "/v2/email/tenants/delete"):
+                if not tenants.pop(body["TenantName"], None):
+                    return self.answer(404, kind="NotFoundException")
+                return self.answer(200)
+            if (method, path) == ("POST", "/v2/email/tenants/resources"):
+                state["links"].append((body["TenantName"], body["ResourceArn"]))
+                return self.answer(200)
+            if (method, path) == ("POST", "/v2/email/identities"):
+                domain = body["EmailIdentity"]
+                if domain in identities:
+                    return self.answer(400, kind="AlreadyExistsException")
+                identities[domain] = {"set": body["ConfigurationSetName"], "tags": body["Tags"], "verified": False,
+                                      "tokens": [f"{domain.split('.')[0]}{n}" for n in range(3)]}
+                return self.answer(200, self.identity(domain))
+            if path.startswith("/v2/email/identities/"):
+                domain = path.rsplit("/", 1)[1]
+                if domain not in identities:
+                    return self.answer(404, kind="NotFoundException")
+                if method == "DELETE":
+                    del identities[domain]
+                    return self.answer(200)
+                return self.answer(200, self.identity(domain))
+            if path.startswith("/v2/email/reputation/entities/RESOURCE/"):
+                arn = path.removeprefix("/v2/email/reputation/entities/RESOURCE/")
+                status = state["status"].get(arn, "ENABLED")
+                managed = {"Status": status, "Cause": "Bounce rate above the limit"} if status == "DISABLED" else {"Status": "ENABLED"}
+                return self.answer(200, {"ReputationEntity": {"SendingStatusAggregate": status, "AwsSesManagedStatus": managed}})
+            self.answer(404, kind="UnknownOperationException")
+
+        def identity(self, domain):
+            found = state["identities"][domain]
+            return {"VerifiedForSendingStatus": found["verified"], "Tags": found["tags"],
+                    "DkimAttributes": {"Tokens": found["tokens"], "Status": "SUCCESS" if found["verified"] else "PENDING"}}
+
+    class Server(socketserver.ThreadingTCPServer):
+        daemon_threads = True
+
+    with Server(("127.0.0.1", 0), Api) as server:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        yield f"http://127.0.0.1:{server.server_address[1]}", state, lock
+        server.shutdown()
+
+
 def now():
     return datetime.now(timezone.utc).isoformat()
 
@@ -165,7 +250,7 @@ def resend_event(tenant, secret, kind, job, to=USER, event_id=None, status=200, 
     return request("callbacks/resend/" + tenant, body, headers, status)
 
 
-def sns_event(tenant, message, kind="Notification", topic=TOPIC, status=200, tamper=False, **extra):
+def sns_event(tenant, message, kind="Notification", topic=TOPIC, status=200, tamper=False, path=None, **extra):
     value = {"Type": kind, "MessageId": os.urandom(8).hex(), "TopicArn": topic, "Timestamp": now(),
              "Message": message if isinstance(message, str) else json.dumps(message), **extra}
     signed = "".join(f"{k}\n{value[k]}\n" for k in sorted(value))
@@ -174,7 +259,7 @@ def sns_event(tenant, message, kind="Notification", topic=TOPIC, status=200, tam
                  SigningCertURL=f"https://{SNS}/SimpleNotificationService-0123.pem")
     if tamper:
         value["Message"] += " "
-    return request("callbacks/ses/" + tenant, json.dumps(value).encode(), {"Content-Type": "text/plain"}, status)
+    return request(path or "callbacks/ses/" + tenant, json.dumps(value).encode(), {"Content-Type": "text/plain"}, status)
 
 
 def b64(data):
@@ -327,7 +412,7 @@ def threading_headers(admin, mailbox, alice):
     return job
 
 
-def exercise(worker, sns_paths):
+def exercise(worker, sns_paths, ses, lock):
     a, mailbox, reader, alice = provision("one.test", ALICE)
     b, _, _, bob = provision("two.test", BOB)
     one, two = (call(k, "GET", "me")["tenant_id"] for k in (a, b))
@@ -495,7 +580,8 @@ def exercise(worker, sns_paths):
     assert "X-SES-CONFIGURATION-SET: faymail-events\r\n" in copy["raw"]
     assert "CONFIGURATION-SET" not in received(flight)[0]["raw"]
     settled(bob, submit(bob, "after-restart"), "accepted")
-    wait_for(lambda: len(list(Path(".local/relay/sockets").glob("*.sock"))) == 2)
+    # One per tenant relay and one for platform sending.
+    wait_for(lambda: len(list(Path(".local/relay/sockets").glob("*.sock"))) == 3)
     assert "key-one" not in config.read_text()
     call(b, "PUT", "admin/relay", {"provider": "resend", "password": "revoked"})
     relay("apply")
@@ -562,6 +648,93 @@ def exercise(worker, sns_paths):
     sql(f"UPDATE tenants SET monthly_recipients=NULL WHERE tenant_id='{tenant['tenant_id']}'")
     print("PASS monthly recipient limit and its reset at the start of a month")
 
+    platform(ses, lock)
+
+
+def platform(ses, lock):
+    """A tenant without a relay of its own sends through the operator's SES account."""
+    admin = json.loads(cli("tenant-create", "three.test", "5000000"))["token"]
+    tenant = call(admin, "GET", "me")["tenant_id"]
+    name, box = "faymail-" + tenant.replace("-", ""), "6f1c2c1e-0000-4000-8000-000000000033"
+    sql(f"""INSERT INTO domains(tenant_id,domain,challenge,verified_at) VALUES('{tenant}','three.test','x',now());
+        INSERT INTO mailboxes(tenant_id,mailbox_id,domain,address) VALUES('{tenant}','{box}','three.test','news@three.test')""")
+    key = call(admin, "POST", "admin/keys", {"mailbox_id": box, "scope": "mail:send"})["token"]
+    wait_for(lambda: sql(f"SELECT ses_state FROM domains WHERE domain='three.test'") == "pending")
+    arn = sql(f"SELECT ses_tenant_arn FROM tenants WHERE tenant_id='{tenant}'")
+    with lock:
+        assert ses["tenants"] == {name: arn}, ses["tenants"]
+        assert ses["auth"] == {"AWS4-HMAC-SHA256 Credential=AKIAKEYS"}, ses["auth"]
+        found = ses["identities"]["three.test"]
+        assert found["set"] == PLATFORM_SET and found["tags"] == [{"Key": "faymail-tenant", "Value": tenant}], found
+        assert (name, f"arn:aws:ses:us-west-2:{ACCOUNT}:configuration-set/{PLATFORM_SET}") in ses["links"]
+        assert (name, f"arn:aws:ses:us-west-2:{ACCOUNT}:identity/three.test") in ses["links"]
+    [domain] = call(admin, "GET", "admin")["domains"]
+    assert domain["ses_state"] == "pending" and domain["ses_dkim"] == ["three0", "three1", "three2"], domain
+    submit(key, "platform", 409, "sending_domain_pending")
+    with lock:
+        ses["identities"]["three.test"]["verified"] = True
+    wait_for(lambda: sql("SELECT ses_state FROM domains WHERE domain='three.test'") == "verified")
+    job = submit(key, "platform")
+    settled(key, job, "accepted")
+    [copy] = received(job)
+    raw = copy["raw"].replace("\r\n\t", " ").replace("\r\n ", " ")
+    assert (copy["host"], copy["login"]) == (SES, ["AKIAPLATFORM", "platform/pass+1="]), copy
+    assert f"X-SES-TENANT: {name}\r\n" in raw and f"X-SES-CONFIGURATION-SET: {PLATFORM_SET}\r\n" in raw, raw
+    assert f"X-SES-MESSAGE-TAGS: faymail={job}, faymail-tenant={tenant}\r\n" in raw, raw
+    print("PASS platform SES tenant, DKIM identity, domain readiness and platform relay")
+
+    mail = {"timestamp": now(), "messageId": "0101-platform-0000", "destination": [USER],
+            "tags": {"faymail": [job], "faymail-tenant": [tenant]}}
+    delivery = {"eventType": "Delivery", "mail": mail, "delivery": {"timestamp": now(), "recipients": [USER]}}
+    hook = "callbacks/ses-platform"
+    sns_event(None, delivery, topic=TOPIC, path=hook, status=401)
+    sns_event(None, delivery, topic=PLATFORM_TOPIC, path=hook, tamper=True, status=401)
+    one = sql("SELECT tenant_id FROM domains WHERE domain='one.test'")
+    other = {**delivery, "mail": {**mail, "tags": {"faymail": [job], "faymail-tenant": [one]}}}
+    assert not sns_event(None, other, topic=PLATFORM_TOPIC, path=hook)["matched"]
+    assert sns_event(None, delivery, topic=PLATFORM_TOPIC, path=hook)["matched"]
+    assert call(key, "GET", "send/" + job)["recipients"][0]["delivery"] == "delivered"
+    print("PASS platform SES events pinned to the platform topic and found by tenant tag")
+
+    with lock:
+        ses["status"][arn] = "DISABLED"
+    wait_for(lambda: sql(f"SELECT send_hold->>'reason' FROM tenants WHERE tenant_id='{tenant}'") == "provider")
+    assert sql(f"SELECT send_hold->>'cause' FROM tenants WHERE tenant_id='{tenant}'") == "Bounce rate above the limit"
+    submit(key, "paused", 403, "sending_held")
+    with lock:
+        ses["status"][arn] = "ENABLED"
+    wait_for(lambda: sql(f"SELECT send_held_at IS NULL FROM tenants WHERE tenant_id='{tenant}'") == "t")
+    settled(key, submit(key, "paused"), "accepted")
+    # A hold the operator set is not lifted by SES.
+    sql(f"""UPDATE tenants SET send_held_at=now(), send_hold='{{"reason":"bounces"}}' WHERE tenant_id='{tenant}'""")
+    sql(f"UPDATE tenants SET ses_checked_at=NULL WHERE tenant_id='{tenant}'")
+    wait_for(lambda: sql(f"SELECT ses_checked_at IS NOT NULL FROM tenants WHERE tenant_id='{tenant}'") == "t")
+    assert sql(f"SELECT send_hold->>'reason' FROM tenants WHERE tenant_id='{tenant}'") == "bounces"
+    sql(f"UPDATE tenants SET send_held_at=NULL, send_hold=NULL WHERE tenant_id='{tenant}'")
+    print("PASS an SES pause holds sending and its end releases only that hold")
+
+    with lock:
+        ses["identities"]["taken.test"] = {"set": "other", "tags": [], "verified": True, "tokens": []}
+    sql(f"""INSERT INTO domains(tenant_id,domain,challenge,verified_at) VALUES
+        ('{tenant}','taken.test','x',now()), ('{tenant}','gone.test','x',now())""")
+    wait_for(lambda: sql("SELECT string_agg(ses_state,',' ORDER BY domain) FROM domains WHERE domain IN ('taken.test','gone.test')") == "pending,conflict")
+    sql("DELETE FROM domains WHERE domain IN ('taken.test','gone.test')")
+    wait_for(lambda: sql("SELECT count(*) FROM ses_cleanup") == "0")
+    with lock:
+        assert "gone.test" not in ses["identities"] and "taken.test" in ses["identities"], ses["identities"]
+        assert ("DELETE", "/v2/email/identities/taken.test") not in ses["calls"]
+    sql(f"UPDATE tenants SET deleting_at=now() WHERE tenant_id='{tenant}'")
+    maintain = sp.Popen([BIN, "maintain"])
+    try:
+        wait_for(lambda: sql(f"SELECT count(*) FROM tenants WHERE tenant_id='{tenant}'") == "0")
+    finally:
+        maintain.terminate()
+        maintain.wait()
+    wait_for(lambda: sql("SELECT count(*) FROM ses_cleanup") == "0")
+    with lock:
+        assert name not in ses["tenants"] and "three.test" not in ses["identities"], ses
+    print("PASS an identity outside FayMail is never used or removed; deleted domains and accounts leave SES")
+
 
 class Worker:
     def start(self):
@@ -578,7 +751,7 @@ def checks():
     certificates()
     shutil.copy(ROOT / "tests/provider.py", LAB)
     accounts = [["smtp.resend.com", "resend", "key-one"], ["smtp.resend.com", "resend", "key-two"],
-                [SES, "AKIASYNTHETIC", "ses/pass+1="]]
+                [SES, "AKIASYNTHETIC", "ses/pass+1="], [SES, "AKIAPLATFORM", "platform/pass+1="]]
     (LAB / "accounts.json").write_text(json.dumps(accounts))
     fault()
     Path("override.json").write_text(json.dumps({
@@ -591,10 +764,17 @@ def checks():
         "networks": {"default": {"internal": True}}}))
     os.environ.update(FAY_RELAY_OVERRIDE="override.json", FAY_RELAY_PROJECT=f"fayrelay{os.getpid()}",
                       FAY_BIN=str(BIN), FAY_SEND_RETRY_SECONDS="0.5")
+    Path("platform-smtp.json").write_text(json.dumps({"username": "AKIAPLATFORM", "password": "platform/pass+1="}))
+    Path("platform-keys.json").write_text(json.dumps({"access_key_id": "AKIAKEYS", "secret_access_key": "synthetic"}))
+    os.environ.update(FAY_PLATFORM_SES_REGION="us-west-2", FAY_PLATFORM_SES_CONFIGURATION_SET=PLATFORM_SET,
+                      FAY_PLATFORM_SES_TOPIC_ARN=PLATFORM_TOPIC,
+                      FAY_PLATFORM_SES_SMTP_FILE=str(Path("platform-smtp.json").resolve()),
+                      FAY_PLATFORM_SES_KEYS_FILE=str(Path("platform-keys.json").resolve()))
     cli("migrate")
     worker = Worker()
-    with fake_sns() as (proxy, paths):
-        env = dict(os.environ, HTTPS_PROXY=proxy, SSL_CERT_FILE=str((LAB / "ca.pem").resolve()))
+    with fake_sns() as (proxy, paths), fake_ses() as (endpoint, ses, lock):
+        env = dict(os.environ, HTTPS_PROXY=proxy, SSL_CERT_FILE=str((LAB / "ca.pem").resolve()),
+                   FAY_PLATFORM_SES_ENDPOINT=endpoint, FAY_SES_SYNC_SECONDS="1", FAY_SES_STATUS_SECONDS="1")
         api = sp.Popen([BIN, "api"], env=env)
         worker.start()
         try:
@@ -605,7 +785,7 @@ def checks():
                 except urllib.error.URLError:
                     return False
             wait_for(up)
-            exercise(worker, paths)
+            exercise(worker, paths, ses, lock)
         except BaseException:
             sp.run(["./relay", "logs", "--tail", "60"])
             raise
