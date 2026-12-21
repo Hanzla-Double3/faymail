@@ -200,7 +200,8 @@ def browse(page, view, a, box, reader, sender, base):
     page.get_by_label("Recovery address").fill("team.home@example.test")
     page.get_by_role("button", name="Add mailbox user").click()
     # This server sends no mail, so the admin passes the link on.
-    expect(page.locator(".code", has_text="#/password/fl_")).to_be_visible()
+    expect(page.locator(".code", has_text="#/password/fl_")).to_have_text(re.compile(r"^http://127\.0\.0\.1:\d+/app#/password/fl_[0-9a-f]{64}$"))
+    expect(page.get_by_text("No password yet")).to_be_visible()
     view.show("people-link")
     page.get_by_role("link", name="Your account").click()
     expect(page.get_by_text("Signed in as admin@one.test")).to_be_visible()

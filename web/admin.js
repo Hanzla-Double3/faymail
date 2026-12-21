@@ -318,17 +318,25 @@ async function keys(key, _, { reload, signIn }) {
     old.length > 0 && section("Revoked and expired", null, keyTable(old, d, { change }))) };
 }
 
+/** A link to show once on the next render of the People page. */
+let shownLink = null;
+
 /** People who sign in with a password: admins, and mailbox users whose password also opens mail apps. */
 async function people(key, _, { reload }) {
   const { call, change } = context(key, reload), d = await call("GET", "");
   const boxes = d.mailboxes.filter((m) => m.active);
-  const result = h("div", { role: "status" });
-  // Without system mail the server hands back the link; show it once.
+  const result = h("div", { role: "status", class: "empty:hidden mb-10" });
+  // Without system mail the server hands back the link: show it once, above the updated list.
+  if (shownLink) {
+    result.append(secret({ title: `Password link for ${shownLink.who}`, value: shownLink.link,
+      text: "This server cannot send email, so pass this link on yourself. It works once, within 7 days." }));
+    shownLink = null;
+  }
   const told = (value, who) => {
     const sent = value.password_link ?? value;
     if (sent?.emailed_to) toast(`Password link sent to ${sent.emailed_to}`);
-    else if (sent?.link) result.replaceChildren(secret({ title: `Password link for ${who}`, value: sent.link,
-      text: "This server cannot send email, so pass this link on yourself. It works once, within 7 days." }));
+    // Without FAY_PUBLIC_URL the server only knows the path; this page knows its own address.
+    else if (sent?.link) shownLink = { who, link: new URL(sent.link, location.origin).href };
     else toast(`${who} can now sign in here`);
   };
   const role = (p) => p.admin ? badge("Admin", "info") : h("span", { class: "break-all" }, addressOf(d, p.mailbox_id));
@@ -352,7 +360,7 @@ async function people(key, _, { reload }) {
     const value = await call("POST", "/people", body);
     form.reset();
     told(value, who);
-    if (!value.password_link?.link) reload();
+    reload();
   };
   return { node: page("People",
     h("p", { class: "-mt-5 mb-6 max-w-[68ch] text-muted" }, "People sign in to the dashboard with their email address and a password. API keys on the Keys page are for programs."),
