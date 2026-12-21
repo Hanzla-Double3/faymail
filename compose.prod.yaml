@@ -196,6 +196,8 @@ services:
       FAY_HOSTNAME:
       FAY_API_PORT: ${FAY_API_PORT:-8080}
       FAY_CADDY_OPTIONS: ${FAY_CADDY_OPTIONS:-}
+      FAY_TRUSTED_PROXIES: ${FAY_TRUSTED_PROXIES:-}
+      FAY_CLIENT_IP_HEADER: ${FAY_CLIENT_IP_HEADER:-}
     volumes:
       - ./config/Caddyfile:/etc/caddy/Caddyfile:ro
       - ./.local/caddy:/data
