@@ -180,6 +180,44 @@ pub(super) struct Settings {
         skip_serializing_if = "Option::is_none"
     )]
     delete_paused_days: Option<Option<i32>>,
+    /// Hold sending when hard bounces in the last 7 days pass this percentage
+    /// of recipients. Null turns the check off.
+    #[serde(
+        default,
+        deserialize_with = "double",
+        skip_serializing_if = "Option::is_none"
+    )]
+    hold_bounce_percent: Option<Option<f64>>,
+    /// The same for spam complaints.
+    #[serde(
+        default,
+        deserialize_with = "double",
+        skip_serializing_if = "Option::is_none"
+    )]
+    hold_complaint_percent: Option<Option<f64>>,
+    /// Recipients in the window before either check applies.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    hold_min_recipients: Option<i32>,
+    /// Complaints needed before the complaint check applies.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    hold_min_complaints: Option<i32>,
+    /// Days that a new account's daily limit ramps up. Null turns the ramp off.
+    #[serde(
+        default,
+        deserialize_with = "double",
+        skip_serializing_if = "Option::is_none"
+    )]
+    ramp_days: Option<Option<i32>>,
+    /// The first week's daily limit during the ramp. It doubles each week.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ramp_daily_recipients: Option<i32>,
+    /// Where automatic holds are reported.
+    #[serde(
+        default,
+        deserialize_with = "double",
+        skip_serializing_if = "Option::is_none"
+    )]
+    alert_email: Option<Option<String>>,
 }
 
 /// A plan as the product page shows it. Display text only: FayMail does not
@@ -223,6 +261,15 @@ fn link(url: &str) -> bool {
         && !url.chars().any(|c| c.is_control() || c.is_whitespace())
 }
 
+/// One plain address, as the database check expects.
+fn address(value: &str) -> bool {
+    value.len() <= 320
+        && !value.chars().any(|c| c.is_control() || c.is_whitespace())
+        && value
+            .split_once('@')
+            .is_some_and(|(l, d)| !l.is_empty() && !d.is_empty() && !d.contains('@'))
+}
+
 impl Settings {
     fn valid(&self) -> bool {
         let plans = self.plans.as_deref().unwrap_or_default();
@@ -252,6 +299,28 @@ impl Settings {
             && self
                 .delete_paused_days
                 .is_none_or(|d| d.is_none_or(|d| (31..=3650).contains(&d)))
+            && self
+                .hold_bounce_percent
+                .is_none_or(|p| p.is_none_or(|p| (0.01..=100.0).contains(&p)))
+            && self
+                .hold_complaint_percent
+                .is_none_or(|p| p.is_none_or(|p| (0.001..=100.0).contains(&p)))
+            && self
+                .hold_min_recipients
+                .is_none_or(|n| (1..=1_000_000).contains(&n))
+            && self
+                .hold_min_complaints
+                .is_none_or(|n| (1..=1000).contains(&n))
+            && self
+                .ramp_days
+                .is_none_or(|d| d.is_none_or(|d| (1..=365).contains(&d)))
+            && self
+                .ramp_daily_recipients
+                .is_none_or(|n| (1..=1_000_000).contains(&n))
+            && self
+                .alert_email
+                .as_ref()
+                .is_none_or(|a| a.as_deref().is_none_or(address))
     }
 }
 
@@ -326,6 +395,12 @@ pub(super) struct Change {
     /// False ends a pause, as billing does after payment.
     #[serde(skip_serializing_if = "Option::is_none")]
     paused: Option<bool>,
+    /// True holds sending; false releases a hold, automatic or not.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    send_held: Option<bool>,
+    /// True gives a new account its full daily limit at once.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ramp_lifted: Option<bool>,
 }
 
 pub(super) async fn update(

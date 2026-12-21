@@ -57,7 +57,7 @@ paths:
     get:
       tags: [keys]
       summary: Describe the key in use
-      description: "`paused` is null, or the pause's start, the end of reading (`reading_until`), whether reading still works, the upgrade link and when the account will be deleted (`deletes_at`, null when it will not). Session lists carry the same field per key."
+      description: "`paused` is null, or the pause's start, the end of reading (`reading_until`), whether reading still works, the upgrade link and when the account will be deleted (`deletes_at`, null when it will not). `sending_held` is null, or why sending is held: `reason` (bounces, complaints or operator), `since` and, for automatic holds, the 7-day `recipients`, `bounces` and `complaints`. Session lists carry the same fields per key."
       responses: &read
         "200": {$ref: "#/components/responses/Done"}
         default: {$ref: "#/components/responses/Error"}
@@ -650,6 +650,13 @@ paths:
                 pause_grace_days: {type: integer, minimum: 0, maximum: 365, description: "Days a paused account can still read its mail. After that, reading stops and new mail is refused for now."}
                 upgrade_url: {type: [string, "null"], maxLength: 500, description: "An https or site-relative link for the dashboard's Upgrade button. ?tenant= and the account's ID are added."}
                 delete_paused_days: {type: [integer, "null"], minimum: 31, maximum: 3650, description: "Days after pausing that an unpaid trial account is deleted with its mail. Owners are emailed 30, 7 and 1 day before, and the date never moves earlier once announced. Null, the default, keeps paused accounts."}
+                hold_bounce_percent: {type: [number, "null"], minimum: 0.01, maximum: 100, description: "Hold an account's sending when hard bounces pass this share of its recipients over the last 7 days. Null, the default, turns the check off. Hosted mode only."}
+                hold_complaint_percent: {type: [number, "null"], minimum: 0.001, maximum: 100, description: "The same for spam complaints. Null, the default, turns the check off."}
+                hold_min_recipients: {type: integer, minimum: 1, maximum: 1000000, default: 50, description: "Fewer recipients than this in the window never cause a hold."}
+                hold_min_complaints: {type: integer, minimum: 1, maximum: 1000, default: 2, description: "Complaints needed before the complaint check applies."}
+                alert_email: {type: [string, "null"], maxLength: 320, description: "Told by email about every automatic hold, through the system send key."}
+                ramp_days: {type: [integer, "null"], minimum: 1, maximum: 365, description: "Days after an account is created that its daily limit ramps up. Null, the default, turns the ramp off."}
+                ramp_daily_recipients: {type: integer, minimum: 1, maximum: 1000000, default: 100, description: "The daily limit in the ramp's first week. It doubles every week, and the account's own daily limit applies when lower."}
                 plans:
                   type: array
                   maxItems: 4
@@ -684,7 +691,7 @@ paths:
     get:
       tags: [platform]
       summary: List every tenant with its plan and usage
-      description: No credentials, mailbox addresses or mail.
+      description: "No credentials, mailbox addresses or mail. Each tenant carries `daily_limit` (lower than `daily_recipients` during the ramp), `send_held_at`, `send_hold`, `ramp_lifted` and `sending`: recipients, hard bounces and complaints over the last 7 days or since sending was last released."
       security: [{key: []}, {session: []}]
       responses: *read
   /v1/platform/tenants/{id}:
@@ -713,6 +720,8 @@ paths:
                 max_domains: {type: [integer, "null"], minimum: 0, description: Null removes the limit.}
                 suspended: {type: boolean}
                 paused: {type: boolean, description: "True pauses the account. False ends a pause, as billing does after payment; refused for a trial that has ended, which needs a new plan or a later trial end. A new plan or a later trial end also ends a pause."}
+                send_held: {type: boolean, description: "True holds sending; queued mail waits. False releases any hold and restarts the 7-day count, so the same bounces cannot hold again."}
+                ramp_lifted: {type: boolean, description: "True gives a new account its full daily limit at once."}
       responses: *read
   /v1/callbacks/resend/{tenant}:
     parameters: &tenant
@@ -749,7 +758,8 @@ components:
       description: |
         400 invalid request, 401 invalid key, 402 account_paused (a paused
         account may sign in, look and, during its grace period, read mail, but
-        not send or change anything), 403 wrong scope, 404 not found or not
+        not send or change anything), 403 wrong scope or sending_held (too many
+        bounces or complaints, or held by the operator), 404 not found or not
         yours, 409 conflict, 422 suppressed recipient, 429 limit reached, 503 a
         dependency is down.
       content:

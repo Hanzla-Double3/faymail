@@ -232,4 +232,15 @@
 
 **Operational limits** — Accounts with relay settings need `./relay apply` afterwards to drop their relay block; `maintain` prints a reminder. Accounts paused before this release are warned on the next notice run; their date is at least 30 days later. Copies kept by object versioning or backups expire on their own schedule.
 
+## Phase 15 · Sending holds and new-account ramp · Complete locally
+
+- The operator can hold an account's sending when too many of its recipients bounce or complain. **Hold at hard bounces, %** and **Hold at spam complaints, %** are off until set. Each check counts recipients of sends from the last 7 days, or since the last release, once there are at least 50 (**Recipients before checking**). The complaint check also needs 2 complaints (**Complaints before checking**). Only permanent bounces count, and `not-spam` reports do not.
+- A hold stops sending only. The API and mail apps refuse new mail with `403 sending_held`, and queued mail waits. Receiving and reading keep working. The dashboard shows a banner with the numbers, and the owner is emailed. An automatic hold is also emailed to **Alert address**.
+- The tenant's page in the platform console shows its last 7 days, holds or releases sending, and lifts the ramp. Releasing restarts the count, so the same bounces cannot hold an account twice.
+- New accounts can ramp up. With **Ramp-up days** set, an account's daily limit starts at **First week's daily limit** (100 by default) and doubles every week until the ramp ends. The account's own daily limit still applies when lower. The overview shows the lower limit.
+
+**Evidence** — The [SaaS suite](tests/saas.py) checks the ramp and lifting it; that nothing is held while off; the bounce threshold with soft bounces ignored; the `403` refusal; that queued mail is not claimed while held; both emails; the console's numbers; release restarting the count; the complaint threshold with `not-spam` ignored and the 2-complaint minimum; and that an operator hold emails only the owner.
+
+**Operational limits** — Holds run only in hosted mode (`FAY_MODE=saas`). Emails need the system send key. Rates depend on provider callbacks, so a tenant without them is never held for bounces. Sends older than `FAY_RETENTION_DAYS` are gone, so a retention under 7 days shortens the window. The ramp also applies to the operator's own tenant while it is new; lift it there. The numbers are FayMail's own and separate from any provider's enforcement.
+
 See the [architecture](ARCHITECTURE.md) for release gates and the [setup guide](SETUP.md#10-repeatable-checks) for verification commands.

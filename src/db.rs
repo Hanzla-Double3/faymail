@@ -106,7 +106,8 @@ pub async fn migrate() -> Result<()> {
             fay_platform_configure(jsonb),fay_platform_tenants(),fay_platform_update(uuid,jsonb),
             fay_email_token(text,bytea,text),fay_sign_up(bytea,uuid,text),fay_sign_in(bytea),
             fay_trial_notices(),fay_trial_noticed(uuid,smallint),fay_pause_notices(),
-            fay_pause_noticed(uuid,smallint,timestamptz),fay_deleted_notices(),fay_deleted_noticed(uuid) TO {role};
+            fay_pause_noticed(uuid,smallint,timestamptz),fay_deleted_notices(),fay_deleted_noticed(uuid),
+            fay_daily_limit(uuid),fay_hold_senders(),fay_hold_notices(),fay_hold_noticed(uuid,timestamptz) TO {role};
         GRANT SELECT,INSERT,UPDATE ON sends,callback_settings TO {role};
         GRANT SELECT,INSERT ON send_events TO {role};
         GRANT SELECT,INSERT,DELETE ON suppressions TO {role};

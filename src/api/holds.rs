@@ -1,0 +1,175 @@
+//! Sending holds. When an account's hard bounces or spam complaints pass the
+//! operator's limits, its sending stops until the operator releases it. The
+//! owner and the operator are told by email.
+use super::{App, Error, send};
+use serde_json::Value;
+use uuid::Uuid;
+
+/// Checks every few minutes. Tests shorten the wait.
+pub(super) async fn run(app: App) {
+    let every = std::env::var("FAY_HOLD_CHECK_SECONDS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(300);
+    loop {
+        if let Err(e) = check(&app).await {
+            eprintln!("Sending holds not checked: {e}");
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(every)).await;
+    }
+}
+
+async fn check(app: &App) -> Result<(), sqlx::Error> {
+    let held: i32 = sqlx::query_scalar("SELECT fay_hold_senders()")
+        .fetch_one(&app.pool)
+        .await?;
+    if held > 0 {
+        eprintln!("Held sending for {held} account(s) over the bounce or complaint limit");
+    }
+    // Without a system key nobody can be told, so the hold stays unnoticed.
+    if app.site.system_key.is_none() {
+        return Ok(());
+    }
+    type Due = (
+        Uuid,
+        Option<String>,
+        String,
+        String,
+        i64,
+        Value,
+        Option<String>,
+    );
+    // Microseconds: a release and a new hold can fall in the same second.
+    let due: Vec<Due> = sqlx::query_as(
+        "SELECT tenant_id,owner_email,name,held_at::text,(extract(epoch FROM held_at)*1000000)::bigint,hold,alert_email
+        FROM fay_hold_notices()",
+    )
+    .fetch_all(&app.pool)
+    .await?;
+    for (tenant, owner, account, at, stamp, hold, alert) in due {
+        if let Err(Error(code, e)) = notify(app, tenant, owner, &account, stamp, &hold, alert).await
+        {
+            eprintln!("Hold notice not sent: {code} {e}");
+            continue;
+        }
+        sqlx::query("SELECT fay_hold_noticed($1,$2::timestamptz)")
+            .bind(tenant)
+            .bind(at)
+            .execute(&app.pool)
+            .await?;
+    }
+    Ok(())
+}
+
+async fn notify(
+    app: &App,
+    tenant: Uuid,
+    owner: Option<String>,
+    account: &str,
+    stamp: i64,
+    hold: &Value,
+    alert: Option<String>,
+) -> Result<(), Error> {
+    let name = &app.site.name;
+    let url = app.site.public_url.as_deref().unwrap_or_default();
+    let reason = hold["reason"].as_str().unwrap_or_default();
+    if let Some(owner) = owner {
+        let (subject, text) = owner_text(name, url, account, hold);
+        let key = format!("faymail-hold-{tenant}-{stamp}");
+        send::system(app, &owner, &subject, &text, key).await?;
+    }
+    // The operator made operator holds, so only automatic ones are reported.
+    if let (Some(alert), true) = (alert, reason != "operator") {
+        let (subject, text) = alert_text(name, url, tenant, account, hold);
+        let key = format!("faymail-hold-alert-{tenant}-{stamp}");
+        send::system(app, &alert, &subject, &text, key).await?;
+    }
+    Ok(())
+}
+
+fn count(hold: &Value, field: &str) -> i64 {
+    hold[field].as_i64().unwrap_or_default()
+}
+
+fn owner_text(name: &str, url: &str, account: &str, hold: &Value) -> (String, String) {
+    let (recipients, bounces, complaints) = (
+        count(hold, "recipients"),
+        count(hold, "bounces"),
+        count(hold, "complaints"),
+    );
+    let why = match hold["reason"].as_str() {
+        Some("bounces") => format!(
+            "In the last 7 days, {bounces} of the {recipients} recipients of mail from {account} \
+            bounced because the address does not exist or refused mail. That is above the limit \
+            in our acceptable use policy. Remove addresses that bounce and only send to people \
+            who asked for your mail."
+        ),
+        Some("complaints") => format!(
+            "In the last 7 days, {complaints} of the {recipients} recipients of mail from {account} \
+            marked it as spam. That is above the limit in our acceptable use policy. Only send to \
+            people who asked for your mail, and make it easy to unsubscribe."
+        ),
+        _ => format!("The {name} team has held sending for {account}."),
+    };
+    (
+        format!("Sending is held for {account}"),
+        format!(
+            "{why}\n\nTo protect delivery for everyone, sending from {account} is held. Mail keeps \
+            arriving and you can still read it. Contact us once the cause is fixed and we will \
+            release it.\n\nYour dashboard: {url}/app"
+        ),
+    )
+}
+
+fn alert_text(
+    name: &str,
+    url: &str,
+    tenant: Uuid,
+    account: &str,
+    hold: &Value,
+) -> (String, String) {
+    let reason = hold["reason"].as_str().unwrap_or_default();
+    (
+        format!("{name}: sending held for {account}"),
+        format!(
+            "Sending for {account} ({tenant}) was held automatically for {reason}: {} hard bounces \
+            and {} spam complaints out of {} recipients in the last 7 days.\n\n\
+            Release it on the Platform page once the cause is fixed: {url}/app",
+            count(hold, "bounces"),
+            count(hold, "complaints"),
+            count(hold, "recipients"),
+        ),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn texts_name_the_cause() {
+        let hold = json!({"reason":"bounces","recipients":60,"bounces":5,"complaints":0});
+        let (subject, text) = owner_text("FayMail", "https://x.test", "Acme", &hold);
+        assert_eq!(subject, "Sending is held for Acme");
+        assert!(text.contains("5 of the 60 recipients"));
+        assert!(text.contains("https://x.test/app"));
+        let hold = json!({"reason":"complaints","recipients":100,"bounces":0,"complaints":2});
+        assert!(
+            owner_text("FayMail", "", "Acme", &hold)
+                .1
+                .contains("marked it as spam")
+        );
+        let hold = json!({"reason":"operator"});
+        assert!(
+            owner_text("FayMail", "", "Acme", &hold)
+                .1
+                .contains("FayMail team")
+        );
+        let id = Uuid::nil();
+        let hold = json!({"reason":"bounces","recipients":60,"bounces":5,"complaints":1});
+        let (subject, text) = alert_text("FayMail", "https://x.test", id, "Acme", &hold);
+        assert_eq!(subject, "FayMail: sending held for Acme");
+        assert!(text.contains("5 hard bounces and 1 spam complaints out of 60 recipients"));
+    }
+}

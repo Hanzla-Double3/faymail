@@ -30,6 +30,8 @@ const MAX_UPLOADS: usize = 4;
 const MAX_WAITING: i64 = 250 * 1024 * 1024;
 const TOO_LARGE: Error = Error(StatusCode::PAYLOAD_TOO_LARGE, "content_too_large");
 const SUPPRESSED: Error = Error(StatusCode::UNPROCESSABLE_ENTITY, "recipient_suppressed");
+/// Too many bounces or complaints, or the operator held sending.
+const HELD: Error = Error(StatusCode::FORBIDDEN, "sending_held");
 
 #[derive(Deserialize, Default)]
 #[serde(deny_unknown_fields)]
@@ -433,10 +435,11 @@ pub(super) async fn enqueue(
     } = validated;
     let attached: usize = files.iter().map(Vec::len).sum();
     let mailbox = g.outbox()?;
-    let (spent, month_spent, monthly, paused): (i32, i32, Option<i32>, bool) = sqlx::query_as(
+    type Usage = (i32, i32, Option<i32>, bool, bool);
+    let (spent, month_spent, monthly, paused, held): Usage = sqlx::query_as(
         "SELECT CASE WHEN sent_on=(clock_timestamp() AT TIME ZONE 'UTC')::date THEN sent_recipients ELSE 0 END,
         CASE WHEN sent_month=date_trunc('month',clock_timestamp() AT TIME ZONE 'UTC')::date THEN month_recipients ELSE 0 END,
-        monthly_recipients,paused_at IS NOT NULL
+        monthly_recipients,paused_at IS NOT NULL,send_held_at IS NOT NULL
         FROM tenants WHERE tenant_id=$1 FOR UPDATE",
     )
     .bind(g.tenant)
@@ -464,11 +467,14 @@ pub(super) async fn enqueue(
     if paused {
         return Err(super::PAUSED);
     }
+    if held {
+        return Err(HELD);
+    }
     let (relay, blocked, limit, waiting, from_name): (bool, bool, i32, i64, Option<String>) = sqlx::query_as(
         "SELECT EXISTS(SELECT 1 FROM relay_settings WHERE tenant_id=$1),
         EXISTS(SELECT 1 FROM suppressions WHERE tenant_id=$1
             AND address IN (SELECT lower(r) FROM unnest($2::text[]||$4::text[]) r)),
-        daily_recipients,
+        fay_daily_limit($1),
         (SELECT coalesce(sum(attachment_bytes),0)::bigint FROM sends WHERE tenant_id=$1 AND attachment_bytes>0),
         (SELECT from_name FROM api_keys WHERE tenant_id=$1 AND key_id=$3)
         FROM tenants WHERE tenant_id=$1",

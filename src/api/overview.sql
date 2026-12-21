@@ -1,5 +1,6 @@
 SELECT jsonb_build_object(
   'tenant', to_jsonb(t),
+  'daily_limit', fay_daily_limit(t.tenant_id),
   'domains', (SELECT coalesce(jsonb_agg(d), '[]') FROM domains d),
   'mailboxes', (SELECT coalesce(jsonb_agg(m), '[]') FROM mailboxes m),
   'recovery', (SELECT coalesce(jsonb_agg(h),'[]') FROM
