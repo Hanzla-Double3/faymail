@@ -46,6 +46,7 @@ Pick FayMail when you want an API-first mail service on your own domain and serv
 - **Send** — Queue a message with CC, Reply-To and up to 10 MB of attachments, using an idempotency key. FayMail retries safe failures, and never resends a message whose outcome is unknown.
 - **Delivery status** — Signed Resend and SES events update each recipient. Bounces and complaints block further mail to that address.
 - **Notifications** — Signed webhooks or browser push announce new mail without revealing its content.
+- **Sign-in** — People sign in to the dashboard with an email and password, with optional two-step sign-in by emailed code and backup codes. Admins add other admins and mailbox users, whose password also opens mail apps. API keys are for programs.
 - **Tenant isolation** — PostgreSQL row-level security, separate read and send keys, storage limits and daily sending limits.
 - **Storage** — Raw mail stays on local disk or in a private S3-compatible bucket.
 - **Mail apps, if you want them** — Turn on IMAP and SMTP submission next to the API, and connect Outlook, Apple Mail, Thunderbird or a phone to chosen mailboxes with their own mail-app passwords. Mail sent from an app follows the same limits, suppressions and delivery tracking as the API.

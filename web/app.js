@@ -122,6 +122,7 @@ function signInCode(step, email, password) {
       const again = await request(null, "POST", "signin", { body: { email, password } });
       if (again.two_factor) node.replaceWith(signInCode(again.two_factor, email, password));
     } });
+  node.append(h("button", { type: "button", class: "text-accent text-[13px]", onclick: () => render() }, "Use a different account"));
   return node;
 }
 

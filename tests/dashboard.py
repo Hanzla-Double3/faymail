@@ -209,6 +209,8 @@ def browse(page, view, a, box, reader, sender, base):
     page.get_by_label("Current password").last.fill("purple otter umbrella")
     page.get_by_role("button", name="Save recovery address").click()
     expect(page.locator("#toasts")).to_contain_text("Recovery address saved")
+    # Codes go by email, which this server cannot send.
+    expect(page.get_by_text("two-step sign-in is not available")).to_be_visible()
     print("PASS people and account settings in the browser")
 
     for credential in (reader, sender):

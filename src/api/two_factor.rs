@@ -11,7 +11,7 @@ use super::{
 use axum::{Extension, http::HeaderMap, response::AppendHeaders};
 use rand::Rng;
 
-pub(super) const WRONG_CODE: Error = Error(StatusCode::UNAUTHORIZED, "wrong_code");
+pub(super) const WRONG_CODE: Error = Error(StatusCode::FORBIDDEN, "wrong_code");
 const CODE_EXPIRED: Error = Error(StatusCode::GONE, "code_expired");
 const OFF: Error = Error(StatusCode::CONFLICT, "two_factor_off");
 const PREFIX: &str = "fc_";
@@ -209,7 +209,7 @@ pub(super) async fn sign_in(
 ) -> Result<impl IntoResponse, Error> {
     accounts::throttle(&client)?;
     let (identity, backup) = match check(&app.pool, &req.challenge, "signin", &req.code).await {
-        Err(e @ Error(StatusCode::UNAUTHORIZED, _)) => {
+        Err(e @ Error(_, "wrong_code")) => {
             accounts::failed(&client, 0);
             return Err(e);
         }

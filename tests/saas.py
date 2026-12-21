@@ -159,7 +159,7 @@ def two_step(ops):
     step = api("POST", "account/two-factor/start", {"password": password}, 200, mine)[0]
     assert step["sent_to"] == "n•••@user.test" and step["reason"] is None and step["challenge"].startswith("fc_"), step
     assert "turn on two-step sign-in" in last_mail(home)[0]
-    api("POST", "account/two-factor", {"challenge": step["challenge"], "code": "000000" if code(home) != "000000" else "111111"}, 401, mine)
+    api("POST", "account/two-factor", {"challenge": step["challenge"], "code": "000000" if code(home) != "000000" else "111111"}, 403, mine)
     api("POST", "account/backup-codes", {"password": password}, 409, mine)
     backup = api("POST", "account/two-factor", {"challenge": step["challenge"], "code": code(home)}, 200, mine)[0]["backup_codes"]
     assert len(backup) == 10 and all(re.fullmatch(r"[2-9a-z]{5}-[2-9a-z]{5}", c) for c in backup), backup
@@ -180,13 +180,13 @@ def two_step(ops):
     used = api("POST", "signin/code", {"challenge": step["challenge"], "code": backup[0].upper().replace("-", " ")})[0]
     assert used["backup_codes_left"] == 9, used
     step = api("POST", "signin", {"email": "hello@one.test", "password": password})[0]["two_factor"]
-    assert api("POST", "signin/code", {"challenge": step["challenge"], "code": backup[0]}, 401)[0]["error"] == "wrong_code"
+    assert api("POST", "signin/code", {"challenge": step["challenge"], "code": backup[0]}, 403)[0]["error"] == "wrong_code"
     # Five wrong codes end the challenge.
     step = api("POST", "signin", {"email": "hello@one.test", "password": password})[0]["two_factor"]
     for _ in range(4):
-        api("POST", "signin/code", {"challenge": step["challenge"], "code": "12345x"}, 401)
+        api("POST", "signin/code", {"challenge": step["challenge"], "code": "12345x"}, 403)
     right = code(home)
-    api("POST", "signin/code", {"challenge": step["challenge"], "code": "000000" if right != "000000" else "111111"}, 401)
+    api("POST", "signin/code", {"challenge": step["challenge"], "code": "000000" if right != "000000" else "111111"}, 403)
     api("POST", "signin/code", {"challenge": step["challenge"], "code": right}, 410)
     # Past five codes an hour no more are sent, but backup codes still finish.
     sent = last_mail(home)[1]
@@ -208,7 +208,7 @@ def two_step(ops):
     assert len(set(renewed) - set(backup)) == 10 and api("GET", "account", headers=mine)[0]["two_factor"]["backup_codes_left"] == 10
     sql("DELETE FROM sign_in_codes")
     step = api("POST", "signin", {"email": "hello@one.test", "password": password})[0]["two_factor"]
-    api("POST", "signin/code", {"challenge": step["challenge"], "code": backup[2]}, 401)
+    api("POST", "signin/code", {"challenge": step["challenge"], "code": backup[2]}, 403)
 
     # Admins reset people who sign in only here; the operator resets anyone.
     members = call(ops, "GET", "admin")["members"]

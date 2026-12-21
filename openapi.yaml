@@ -771,7 +771,7 @@ paths:
     post:
       tags: [accounts]
       summary: Finish a two-step sign-in
-      description: "When two-step sign-in is on, POST /v1/signin answers `two_factor` instead of signing in: `challenge`, `sent_to` (a masked address, or null) and `reason` when no code was sent (too_many_codes after five in an hour, mail_unavailable). Send the `challenge` with the six-digit `code` from the email, which works for 10 minutes, or an unused backup code. Then this signs in like POST /v1/signin and adds `backup_codes_left` when a backup code was used. 401 wrong_code, counted toward the sign-in lock; five wrong codes end the challenge; 410 code_expired."
+      description: "When two-step sign-in is on, POST /v1/signin answers `two_factor` instead of signing in: `challenge`, `sent_to` (a masked address, or null) and `reason` when no code was sent (too_many_codes after five in an hour, mail_unavailable). Send the `challenge` with the six-digit `code` from the email, which works for 10 minutes, or an unused backup code. Then this signs in like POST /v1/signin and adds `backup_codes_left` when a backup code was used. 403 wrong_code, counted toward the sign-in lock; five wrong codes end the challenge; 410 code_expired."
       security: []
       requestBody:
         required: true
@@ -883,7 +883,7 @@ paths:
     post:
       tags: [accounts]
       summary: Turn on two-step sign-in
-      description: "Send the `challenge` and `code` from the start step. Returns ten single-use `backup_codes`, shown only this once. 401 wrong_code, 410 code_expired."
+      description: "Send the `challenge` and `code` from the start step. Returns ten single-use `backup_codes`, shown only this once. 403 wrong_code, 410 code_expired."
       security: [{session: []}]
       requestBody:
         required: true

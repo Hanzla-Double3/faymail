@@ -317,3 +317,17 @@ Step two of the login rework.
 - Also fixed: link requests cleaned up every link older than a day, which would have cut invitation links short.
 
 **Evidence** — The [IMAP suite](tests/imap.py) signs in to IMAP and SMTP with a mailbox user's password, refuses it for another mailbox and after removal, and adds the person back without a new link. The [SaaS suite](tests/saas.py) covers adding admins and mailbox users, links at recovery addresses, refusals, removing others but not oneself, account settings with the current password, the notice to the old recovery address, and a password change ending sessions. The [dashboard suite](tests/dashboard.py) adds a mailbox user and changes a recovery address in the browser, and renders both pages at both widths.
+
+## Phase 22 · Two-step sign-in · Complete locally
+
+Step three of the login rework.
+
+- **Your account** turns on two-step sign-in. After the password, a six-digit code goes to the recovery address, or the sign-in address without one. It works once, within 10 minutes. Turning it on needs the password and a code, so a mistyped address cannot lock anyone out.
+- Ten single-use backup codes are shown once, to copy or download. They finish a sign-in when no code arrives. **Make new backup codes** replaces them.
+- Five wrong codes end a challenge, and wrong codes count toward the same lock as wrong passwords. At most five codes are sent per person and hour; after that only backup codes work until the hour passes.
+- It protects dashboard sign-in only. Mail apps keep using the password, and the page says so.
+- A password reset link no longer signs in past the second step.
+- Admins can turn it off for people who sign in to their tenant alone, which is audited. The operator can turn it off for anyone from the console. The person is emailed either way, and when they turn it off themselves.
+- It is available when the server can send mail (`FAY_SYSTEM_SEND_KEY`).
+
+**Evidence** — The [SaaS suite](tests/saas.py) turns it on with a confirmation code, signs in with emailed codes and with loosely typed backup codes, refuses a reused backup code, ends a challenge after five wrong codes, stops sending past five codes an hour while backup codes still work, stops a reset link at the second step, renews backup codes, and checks the admin reset (refused for someone who also runs another account), the operator reset, turning it off oneself, and each notice email. The [dashboard suite](tests/dashboard.py) checks that the account page says it is unavailable without system mail. A unit test covers reading codes and backup codes.
