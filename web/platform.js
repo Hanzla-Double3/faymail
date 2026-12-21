@@ -187,7 +187,7 @@ function sending(t, save) {
     const hold = t.send_hold ?? {};
     const counted = hold.reason !== "operator" && hold.recipients != null
       ? `At the time, ${hold.bounces.toLocaleString()} hard bounces and ${hold.complaints.toLocaleString()} spam complaints came from ${hold.recipients.toLocaleString()} recipients. ` : "";
-    return section("Sending held", ["Since ", when(t.send_held_at, true), `, because ${REASONS[hold.reason] ?? "of a limit"}. `, counted,
+    return section("Sending held", ["Since ", when(t.send_held_at), `, because ${REASONS[hold.reason] ?? "of a limit"}. `, counted,
       "It can still receive and read mail. Releasing starts the 7-day count again. ", ...stats],
       h("div", { class: "flex flex-wrap gap-3" },
         h("button", { class: "btn btn-primary", onclick: () => act({ send_held: false }, "Sending released") }, "Release sending"), lift));
