@@ -82,7 +82,7 @@ curl https://mail.example.org/v1/mail/sync \
   -d '{"last_email_id":"0","limit":50}'
 ```
 
-The From address comes from the key, so a key cannot send as anyone else. See the [OpenAPI file](openapi.yaml), the [sync client](examples/sync.py) and the [webhook receiver](examples/webhook.py).
+The From address comes from the key, so a key cannot send as anyone else. See the [OpenAPI file](openapi.yaml), the sync client ([Python](examples/sync.py), [Node.js](examples/sync.mjs)) and the webhook receiver ([Python](examples/webhook.py), [Node.js](examples/webhook.mjs)).
 
 ## Install
 
