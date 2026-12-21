@@ -330,7 +330,7 @@ curl -sS "$API/v1/admin/keys" -H "Authorization: Bearer $ADMIN_KEY" \
   -H 'Content-Type: application/json' -d "{\"mailbox_id\":\"$MAILBOX_ID\",\"scope\":\"mail:imap\"}"
 ```
 
-Log in with the mailbox address as the username and the returned token as the password, for both incoming and outgoing mail. Add `"can_send":false` for a password that can only read. Passwords made before sending existed stay read-only. The mailbox page in the dashboard shows the server details.
+Log in with the mailbox address as the username and the returned token as the password, for both incoming and outgoing mail. A mailbox user added with `POST /v1/admin/people` (`{"mailbox_id":"…","recovery_email":"…"}`) can instead use their own sign-in password. Add `"can_send":false` for a password that can only read. Passwords made before sending existed stay read-only. The mailbox page in the dashboard shows the server details.
 
 Sending needs a relay, as the API does. The From header must be the mailbox address, every To and Cc address must be in the envelope, and envelope recipients missing from the headers become Bcc. The app's Message-ID is kept and makes a resend after a lost reply harmless. When a message fails or bounces, a short "Not delivered" notice arrives in the sender's inbox.
 

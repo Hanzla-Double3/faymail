@@ -79,6 +79,70 @@ def cookie_of(res):
     return value.split(";")[0]
 
 
+def signed_in(email, password):
+    keys, res = api("POST", "signin", {"email": email, "password": password})
+    return keys["keys"], "; ".join(c.split(";")[0] for c in res.headers.get_all("Set-Cookie"))
+
+
+def team(ops, tenant):
+    """Admins add people; each person manages their own password and recovery address."""
+    call(ops, "POST", "admin/people", {"email": "not an address"}, 400)
+    call(ops, "POST", "admin/people", {"email": "a@user.test", "mailbox_id": tenant}, 400)
+    added = call(ops, "POST", "admin/people", {"email": "Helper@User.test"})
+    assert added["password_link"] == {"emailed_to": "helper@user.test"} and added["created"], added
+    call(ops, "POST", "admin/people", {"email": "helper@user.test"}, 409)
+    api("POST", "password", {"token": link("helper@user.test", "password"), "password": "trusty blue kettle"})
+    keys, cookies = signed_in("helper@user.test", "trusty blue kettle")
+    assert [k["scope"] for k in keys] == ["admin"] and keys[0]["tenant_id"] == tenant
+    helper = {"Cookie": cookies, "X-FayMail-Key": keys[0]["key_id"]}
+    members = call(ops, "GET", "admin")["members"]
+    me = next(m for m in members if m["email"] == "helper@user.test")
+    assert me["admin"] and me["mailbox_id"] is None and me["recovery_email"] is None
+    assert api("DELETE", f"admin/people/{me['identity_id']}", headers=helper, status=409)[0]["error"] == "cannot_remove_self"
+    # A link the admin asks for goes to the person; it is never handed to the admin.
+    sent = call(ops, "POST", f"admin/people/{me['identity_id']}/link")
+    assert sent == {"emailed_to": "helper@user.test"}, sent
+    call(ops, "POST", "admin/people/" + "0" * 8 + "-0000-4000-8000-" + "0" * 12 + "/link", status=404)
+
+    box = sql("SELECT mailbox_id FROM mailboxes WHERE address='hello@one.test'")
+    call(ops, "POST", "admin/people", {"mailbox_id": box, "recovery_email": "hello@one.test"}, 400)
+    user = call(ops, "POST", "admin/people", {"mailbox_id": box, "recovery_email": "Home@User.test"})
+    assert user["password_link"] == {"emailed_to": "home@user.test"}, user
+    api("POST", "password", {"token": link("home@user.test", "password"), "password": "mailbox person secret"})
+    keys, cookies = signed_in("hello@one.test", "mailbox person secret")
+    assert sorted(k["scope"] for k in keys) == ["mail:read", "mail:send"], keys
+    assert all(k["mailbox_id"] == box for k in keys)
+    mine = {"Cookie": cookies, "X-FayMail-Key": keys[0]["key_id"]}
+    # Reset links for a mailbox go to its recovery address.
+    api("POST", "password/forgot", {"email": "hello@one.test"}, 202)
+    assert "choose a new" in last_mail("home@user.test")[0]
+
+    account = api("GET", "account", headers=mine)[0]
+    assert account == {"email": "hello@one.test", "recovery_email": "home@user.test",
+                       "password_set_at": account["password_set_at"]} and account["password_set_at"], account
+    api("GET", "account", headers={"Cookie": cookie_of(api("POST", "session", headers={"Authorization": "Bearer " + ops})[1]),
+                                   "X-FayMail-Key": call(ops, "GET", "me")["key_id"]}, status=404)
+    api("PUT", "account/recovery", {"password": "a wrong guess here", "recovery_email": "new.home@user.test"}, 403, mine)
+    api("PUT", "account/recovery", {"password": "mailbox person secret", "recovery_email": "hello@one.test"}, 400, mine)
+    _, told = last_mail("home@user.test")
+    changed = api("PUT", "account/recovery", {"password": "mailbox person secret", "recovery_email": "New.Home@user.test"}, 200, mine)[0]
+    assert changed == {"recovery_email": "new.home@user.test"}
+    text, count = last_mail("home@user.test")
+    assert count == told + 1 and "was changed to new.home@user.test" in text, text
+    api("PUT", "account/password", {"current": "a wrong guess here", "password": "another long secret"}, 403, mine)
+    api("PUT", "account/password", {"current": "mailbox person secret", "password": "short"}, 400, mine)
+    renewed, res = api("PUT", "account/password", {"current": "mailbox person secret", "password": "another long secret"}, 200, mine)
+    assert len(renewed["keys"]) == 2 and len(res.headers.get_all("Set-Cookie")) == 2
+    api("GET", "account", headers=mine, status=401)
+    signed_in("hello@one.test", "another long secret")
+    assert "people" in call(ops, "GET", "admin") and "person.added" in [a["action"] for a in call(ops, "GET", "admin")["audit"]]
+
+    call(ops, "DELETE", f"admin/people/{me['identity_id']}")
+    api("POST", "signin", {"email": "helper@user.test", "password": "trusty blue kettle"}, 403)
+    api("GET", "admin", headers=helper, status=401)
+    print("PASS admins add and remove people, mailbox users get links at their recovery address, and people change their own settings")
+
+
 def invite(*args, env=None):
     return sp.run([BIN, "invite", *args], env={**os.environ, **(env or {})}, capture_output=True, text=True)
 
@@ -149,6 +213,7 @@ def passwords(ops, system):
         api("POST", "signin", {"email": "owner@user.test", "password": "correct horse battery staple"}, 401)
         api("POST", "signin", {"email": "owner@user.test", "password": "a brand new passphrase"})
         print("PASS lockout after ten wrong passwords, reset by email, and sessions end on a new password")
+        team(ops, tenant)
     finally:
         proc.terminate()
         proc.wait()

@@ -335,7 +335,39 @@ paths:
     get:
       tags: [admin]
       summary: Get all tenant settings, usage and recent activity
-      description: "With platform sending, each domain has `ses_state` (null, pending, verified or conflict) and `ses_dkim`, the tokens of its three DKIM CNAME records: `TOKEN._domainkey.DOMAIN` pointing to `TOKEN.dkim.amazonses.com`. `people` lists who signs in to this tenant with a password (`email`, `scope`, `last_sign_in_at`); their keys are not in `keys`. `relay_active` is null without an own provider, false until `./relay apply` starts the saved settings, then true."
+      description: "With platform sending, each domain has `ses_state` (null, pending, verified or conflict) and `ses_dkim`, the tokens of its three DKIM CNAME records: `TOKEN._domainkey.DOMAIN` pointing to `TOKEN.dkim.amazonses.com`. `members` lists who signs in to this tenant with a password, one entry per person (`identity_id`, `email`, `recovery_email`, `admin`, `mailbox_id`, `password_set`, `last_sign_in_at`, `key_ids`); their keys are not in `keys`. `people` is the same per key, kept for older dashboards. `relay_active` is null without an own provider, false until `./relay apply` starts the saved settings, then true."
+      responses: *read
+  /v1/admin/people:
+    post:
+      tags: [admin]
+      summary: Let a person sign in to this tenant
+      description: "Send `email` to add an admin, or `mailbox_id` to let someone sign in as that mailbox's address; its password also signs in IMAP and SMTP. `recovery_email` is where password links go (required in the dashboard for mailbox users; 400 recovery_is_sign_in when it is the sign-in itself). A new person, or one without a password, gets a set-password link that works once within 7 days: `password_link` is `{emailed_to}`, or `{link}` when this server cannot send mail and the person signs in nowhere else. Someone who already has a password just gains the access. 409 already_exists."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                email: {type: string, maxLength: 254}
+                mailbox_id: {type: string, format: uuid}
+                recovery_email: {type: string, maxLength: 254}
+      responses: *read
+  /v1/admin/people/{id}:
+    parameters: &person
+      - {name: id, in: path, required: true, schema: {type: string, format: uuid}, description: The person's identity_id from `members` in GET /v1/admin.}
+    delete:
+      tags: [admin]
+      summary: Take away a person's access to this tenant
+      description: Their sign-in stays for any other tenant. 409 cannot_remove_self.
+      responses: *read
+  /v1/admin/people/{id}/link:
+    parameters: *person
+    post:
+      tags: [admin]
+      summary: Email a person a new set-password link
+      description: "Goes to their recovery address, or their sign-in address without one; it is never returned to the admin. 503 system_mail_unavailable when this server cannot send mail. 429 too_many_links after three in an hour."
       responses: *read
   /v1/admin/server:
     get:
@@ -704,6 +736,49 @@ paths:
       security: []
       requestBody: *email
       responses: *accepted
+  /v1/account:
+    get:
+      tags: [accounts]
+      summary: See the signed-in person's own settings
+      description: "`email`, `recovery_email` and `password_set_at` for the person behind the session named in X-FayMail-Key. 404 not_a_person for a session from a pasted key."
+      security: [{session: []}]
+      responses: *read
+  /v1/account/password:
+    put:
+      tags: [accounts]
+      summary: Change your password
+      description: "Needs the current password (403 wrong_password, counted toward the lock). The same rules as POST /v1/password. Ends every session, then signs this browser in again and returns `keys`. For a mailbox user it is also the mail-app password."
+      security: [{session: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [current, password]
+              properties:
+                current: {type: string, writeOnly: true}
+                password: {type: string, minLength: 12, maxLength: 128, writeOnly: true}
+      responses: *read
+  /v1/account/recovery:
+    put:
+      tags: [accounts]
+      summary: Change where password reset links go
+      description: "Needs the current password. `null` removes the recovery address, so links go to the sign-in address. 400 recovery_is_sign_in when it equals the sign-in. The previous recovery address is emailed about the change when the server can send mail."
+      security: [{session: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [password]
+              properties:
+                password: {type: string, writeOnly: true}
+                recovery_email: {type: [string, "null"], maxLength: 254}
+      responses: *read
   /v1/platform/identities:
     get:
       tags: [platform]

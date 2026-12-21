@@ -196,6 +196,21 @@ def browse(page, view, a, box, reader, sender, base):
     call(token, "GET", "mail")
     print("PASS sign-in, domain, mailbox, webhook and key setup in the browser")
 
+    page.get_by_role("link", name="People").click()
+    page.get_by_label("Recovery address").fill("team.home@example.test")
+    page.get_by_role("button", name="Add mailbox user").click()
+    # This server sends no mail, so the admin passes the link on.
+    expect(page.locator(".code", has_text="#/password/fl_")).to_have_text(re.compile(r"^http://127\.0\.0\.1:\d+/app#/password/fl_[0-9a-f]{64}$"))
+    expect(page.get_by_text("No password yet")).to_be_visible()
+    view.show("people-link")
+    page.get_by_role("link", name="Your account").click()
+    expect(page.get_by_text("Signed in as admin@one.test")).to_be_visible()
+    page.get_by_label("Recovery address").fill("admin.home@example.test")
+    page.get_by_label("Current password").last.fill("purple otter umbrella")
+    page.get_by_role("button", name="Save recovery address").click()
+    expect(page.locator("#toasts")).to_contain_text("Recovery address saved")
+    print("PASS people and account settings in the browser")
+
     for credential in (reader, sender):
         add_key(page, credential)
         expect(page).to_have_url(re.compile("#/mail/"))
@@ -318,7 +333,7 @@ def everything(page, view, tenant, box, send):
     admin = f"#/admin/{tenant}/"
     pages = {"overview": admin + "overview", "domains": admin + "domains", "mailboxes": admin + "mailboxes",
              "mailbox": admin + "mailboxes/" + box, "keys": admin + "keys", "sending": admin + "sending",
-             "notifications": admin + "notifications", "activity": admin + "activity", "server": admin + "server", "inbox": f"#/mail/{box}/inbox",
+             "notifications": admin + "notifications", "activity": admin + "activity", "server": admin + "server", "people": admin + "people", "account": "#/account", "inbox": f"#/mail/{box}/inbox",
              "message": f"#/mail/{box}/inbox/2", "compose": f"#/mail/{box}/compose", "sent": f"#/mail/{box}/sent",
              "job": f"#/mail/{box}/sent/{send}", "add-key": "#/signin"}
     for size in [(1280, 820), (390, 780)]:

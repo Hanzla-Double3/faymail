@@ -318,6 +318,67 @@ async function keys(key, _, { reload, signIn }) {
     old.length > 0 && section("Revoked and expired", null, keyTable(old, d, { change }))) };
 }
 
+/** A link to show once on the next render of the People page. */
+let shownLink = null;
+
+/** People who sign in with a password: admins, and mailbox users whose password also opens mail apps. */
+async function people(key, _, { reload }) {
+  const { call, change } = context(key, reload), d = await call("GET", "");
+  const boxes = d.mailboxes.filter((m) => m.active);
+  const result = h("div", { role: "status", class: "empty:hidden mb-10" });
+  // Without system mail the server hands back the link: show it once, above the updated list.
+  if (shownLink) {
+    result.append(secret({ title: `Password link for ${shownLink.who}`, value: shownLink.link,
+      text: "This server cannot send email, so pass this link on yourself. It works once, within 7 days." }));
+    shownLink = null;
+  }
+  const told = (value, who) => {
+    const sent = value.password_link ?? value;
+    if (sent?.emailed_to) toast(`Password link sent to ${sent.emailed_to}`);
+    // Without FAY_PUBLIC_URL the server only knows the path; this page knows its own address.
+    else if (sent?.link) shownLink = { who, link: new URL(sent.link, location.origin).href };
+    else toast(`${who} can now sign in here`);
+  };
+  const role = (p) => p.admin ? badge("Admin", "info") : h("span", { class: "break-all" }, addressOf(d, p.mailbox_id));
+  const row = (p) => [
+    h("div", { class: "min-w-0" }, h("p", { class: "break-all font-medium" }, p.email),
+      p.recovery_email && h("p", { class: "hint break-all" }, "Recovery: " + p.recovery_email)),
+    role(p),
+    p.password_set ? (p.last_sign_in_at ? when(p.last_sign_in_at) : "Never") : badge("No password yet", "warn"),
+    h("div", { class: "flex flex-wrap gap-2" },
+      button("Send password link", async () => {
+        if (await confirm({ title: `Send ${p.email} a password link?`, action: "Send link",
+          text: `The link goes to ${p.recovery_email ?? p.email} and lets them choose a new password. Their current password keeps working until they do.` }))
+          told(await call("POST", `/people/${p.identity_id}/link`), p.email);
+      }),
+      !p.key_ids.includes(key.key_id) && button("Remove", async () => {
+        if (await confirm({ title: `Remove ${p.email}?`, danger: true, action: "Remove",
+          text: p.admin ? "They can no longer manage this tenant. Their sign-in still opens any other account." : "They can no longer sign in to this mailbox, in the dashboard or in mail apps." }))
+          await change("Removed", "DELETE", `/people/${p.identity_id}`);
+      }))];
+  const add = async (body, who, form) => {
+    const value = await call("POST", "/people", body);
+    form.reset();
+    told(value, who);
+    reload();
+  };
+  return { node: page("People",
+    h("p", { class: "-mt-5 mb-6 max-w-[68ch] text-muted" }, "People sign in to the dashboard with their email address and a password. API keys on the Keys page are for programs."),
+    result,
+    section("Who can sign in", null, table(["Person", "Opens", "Last sign-in", ""], d.members.map(row), "Nobody signs in with a password yet.")),
+    h("div", { class: "columns" },
+      section("Add an admin", "Admins manage domains, mailboxes, keys and people. They cannot read mail.",
+        form({ wide: true, action: "Add admin", fields: [field({ label: "Email", name: "email", type: "email", required: true, autocomplete: "off" })],
+          save: ({ email }, node) => add({ email: email.trim() }, email.trim(), node) })),
+      section("Let someone use a mailbox", "They sign in with the mailbox's address. The same password signs in mail apps, if the mailbox allows them.",
+        boxes.length ? form({ wide: true, action: "Add mailbox user", fields: [
+          field({ label: "Mailbox", name: "mailbox", options: boxes.map((m) => [m.mailbox_id, m.address]) }),
+          field({ label: "Recovery address", name: "recovery", type: "email", required: true, autocomplete: "off",
+            hint: "Somewhere else they read mail. Password links go here, since they may not be able to open the mailbox." })],
+          save: ({ mailbox, recovery }, node) => add({ mailbox_id: mailbox, recovery_email: recovery.trim() }, addressOf(d, mailbox), node) })
+        : h("p", { class: "text-muted" }, "Create a mailbox first.")))) };
+}
+
 async function sending(key, _, { reload }) {
   const { call, change } = context(key, reload), d = await call("GET", "");
   const settle = (s, action, done, text, label) => button(label, async () => {
@@ -387,7 +448,8 @@ async function notifications(key, [filter = ""], { reload }) {
 }
 
 const ACTIONS = {
-  "admin.issued": "Admin key issued", "admin.invited": "Admin invited", "callback.updated": "Delivery reports changed", "domain.claimed": "Domain added", "domain.verified": "Domain verified",
+  "admin.issued": "Admin key issued", "admin.invited": "Admin invited", "person.added": "Person added", "person.removed": "Person removed",
+  "person.link": "Password link sent", "callback.updated": "Delivery reports changed", "domain.claimed": "Domain added", "domain.verified": "Domain verified",
   "key.issued": "Key created", "key.revoked": "Key revoked", "mailbox.created": "Mailbox created", "mailbox.updated": "Mailbox settings changed",
   "mailbox.recovered": "Held mail released", "mailbox.notifications.off": "Notifications turned off", "mailbox.notifications.push": "Push notifications turned on",
   "mailbox.notifications.webhook": "Webhook saved", "notification.replayed": "Notification replayed", "relay.updated": "Sending provider changed",
@@ -399,7 +461,7 @@ const ACTIONS = {
 async function activity(key, _, { reload }) {
   const { call } = context(key, reload), d = await call("GET", "");
   const prefix = new Map(d.keys.map((k) => [k.key_id, k.prefix]));
-  const person = new Map((d.people ?? []).map((p) => [p.key_id, p.email]));
+  const person = new Map((d.members ?? []).flatMap((p) => p.key_ids.map((id) => [id, p.email])));
   const subject = (a) => d.mailboxes.find((m) => m.mailbox_id === a.subject)?.address ?? (prefix.has(a.subject) ? prefix.get(a.subject) + "…" : a.action.startsWith("tenant.") || a.action.startsWith("platform.") ? "" : a.subject);
   return { node: page("Activity", h("p", { class: "-mt-5 mb-6 text-muted" }, "The last 50 changes to this tenant."),
     table(["Change", "Subject", "By", "When"], d.audit.map((a) => [ACTIONS[a.action] ?? a.action, h("span", { class: "break-all" }, subject(a)),
@@ -421,4 +483,4 @@ async function server(key, _, { reload }) {
     section("Operator console", "Tenants, plans and server-wide settings are in the operator console. It opens next to this tenant when you sign in with an operator account: run ./deploy invite with --operator for your email.")) };
 }
 
-export const adminViews = { overview, domains, mailboxes, keys, sending, notifications, activity, server };
+export const adminViews = { overview, domains, mailboxes, keys, people, sending, notifications, activity, server };

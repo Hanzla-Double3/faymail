@@ -59,7 +59,7 @@ fn verify(password: &str, stored: &str) -> bool {
 
 /// Checks a password off the async threads. Unknown addresses check against
 /// a throwaway hash, so they take as long as known ones.
-async fn checks(password: String, stored: Option<String>) -> bool {
+pub(super) async fn checks(password: String, stored: Option<String>) -> bool {
     static DECOY: OnceLock<String> = OnceLock::new();
     tokio::task::spawn_blocking(move || match stored {
         Some(stored) => verify(&password, &stored),
@@ -173,7 +173,7 @@ type Cookies = Vec<(HeaderName, HeaderValue)>;
 
 /// Opens a session for every key the identity holds. Suspended tenants are
 /// left out, as their keys would be.
-async fn open(pool: &PgPool, identity: Uuid) -> Result<(Cookies, Vec<Value>), Error> {
+pub(super) async fn open(pool: &PgPool, identity: Uuid) -> Result<(Cookies, Vec<Value>), Error> {
     let keys: Vec<(Option<Uuid>, Uuid)> =
         sqlx::query_as("SELECT tenant_id,key_id FROM fay_identity_keys($1)")
             .bind(identity)
@@ -197,6 +197,8 @@ async fn open(pool: &PgPool, identity: Uuid) -> Result<(Cookies, Vec<Value>), Er
             continue;
         };
         let mut g = match Grant::member(pool, tenant, key).await {
+            // Mail-app keys open mail apps only, never a browser session.
+            Ok(g) if g.scope == "mail:imap" => continue,
             Ok(g) => g,
             Err(Error(StatusCode::FORBIDDEN | StatusCode::UNAUTHORIZED, _)) => continue,
             Err(e) => return Err(e),
@@ -206,6 +208,71 @@ async fn open(pool: &PgPool, identity: Uuid) -> Result<(Cookies, Vec<Value>), Er
         g.tx.commit().await?;
     }
     Ok((cookies, found))
+}
+
+/// What a mail-app password opens, when it is a person's password rather
+/// than a key.
+pub enum AppPassword {
+    /// The tenant and the person's mail-app key for that mailbox.
+    Found(Uuid, Uuid),
+    Locked,
+    Invalid,
+}
+
+/// Checks a mailbox user's password for IMAP or SMTP. Wrong passwords count
+/// toward the same lock as dashboard sign-ins.
+pub async fn app_password(
+    pool: &PgPool,
+    user: &str,
+    password: &str,
+) -> Result<AppPassword, sqlx::Error> {
+    if password.len() > 1024 {
+        return Ok(AppPassword::Invalid);
+    }
+    let row: Option<(Uuid, String, bool)> =
+        sqlx::query_as("SELECT identity_id,password_hash,locked FROM fay_identity_password($1)")
+            .bind(user)
+            .fetch_optional(pool)
+            .await?;
+    let Some((identity, stored, locked)) = row else {
+        checks(password.into(), None).await;
+        return Ok(AppPassword::Invalid);
+    };
+    if locked {
+        return Ok(AppPassword::Locked);
+    }
+    let ok = checks(password.into(), Some(stored)).await;
+    let _: i32 = sqlx::query_scalar("SELECT fay_identity_attempt($1,$2)")
+        .bind(identity)
+        .bind(ok)
+        .fetch_one(pool)
+        .await?;
+    if !ok {
+        return Ok(AppPassword::Invalid);
+    }
+    let keys: Vec<(Option<Uuid>, Uuid)> =
+        sqlx::query_as("SELECT tenant_id,key_id FROM fay_identity_keys($1)")
+            .bind(identity)
+            .fetch_all(pool)
+            .await?;
+    for (tenant, key) in keys {
+        let Some(tenant) = tenant else { continue };
+        let mut tx = db::begin(pool, tenant).await?;
+        let found: Option<Uuid> = sqlx::query_scalar(
+            "SELECT k.key_id FROM api_keys k JOIN mailboxes m USING (tenant_id,mailbox_id)
+            WHERE k.tenant_id=$1 AND k.key_id=$2 AND k.scope='mail:imap' AND m.address=$3",
+        )
+        .bind(tenant)
+        .bind(key)
+        .bind(user)
+        .fetch_optional(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        if found.is_some() {
+            return Ok(AppPassword::Found(tenant, key));
+        }
+    }
+    Ok(AppPassword::Invalid)
 }
 
 #[derive(Deserialize)]
@@ -360,21 +427,23 @@ pub(super) async fn forgot(
     let address = signup::email(&req.email).ok_or(INVALID)?;
     signup::throttle(client)?;
     let (token, digest) = signup::new_token();
-    let status: String = sqlx::query_scalar("SELECT fay_password_token($1,$2)")
-        .bind(&address)
-        .bind(&digest)
-        .fetch_one(&app.pool)
-        .await?;
-    match status.as_str() {
-        "throttled" => return Err(Error(StatusCode::TOO_MANY_REQUESTS, "too_many_links")),
-        "sent" => {
+    // Mailbox users get the link at their recovery address.
+    let (status, to): (String, Option<String>) =
+        sqlx::query_as("SELECT status,send_to FROM fay_password_reset($1,$2,1)")
+            .bind(&address)
+            .bind(&digest)
+            .fetch_one(&app.pool)
+            .await?;
+    match (status.as_str(), to) {
+        ("throttled", _) => return Err(Error(StatusCode::TOO_MANY_REQUESTS, "too_many_links")),
+        ("sent", Some(to)) => {
             let (subject, text) = letter(
                 &app.site.name,
                 &format!("{url}/app#/password/{token}"),
                 false,
             );
             let key = format!("faymail-password-{}", hex::encode(&digest[..16]));
-            send::system(&app, &address, &subject, &text, key).await?;
+            send::system(&app, &to, &subject, &text, key).await?;
         }
         _ => (),
     }

@@ -41,6 +41,8 @@ const PATHS = {
   down: "M12 4v11M7 11l5 5 5-5M5 20h14",
   sync: "M20 11a8 8 0 00-14-4L4 9M4 4v5h5M4 13a8 8 0 0014 4l2-2M20 20v-5h-5",
   server: "M4 4h16v6H4zM4 14h16v6H4zM8 7h.01M8 17h.01",
+  users: "M9 11a4 4 0 100-8 4 4 0 000 8zM2 21v-1a6 6 0 0112 0v1M16 3.5a4 4 0 010 7M22 21v-1a6 6 0 00-4-5.6",
+  user: "M12 12a4 4 0 100-8 4 4 0 000 8zM5 21v-1a7 7 0 0114 0v1",
 };
 export function icon(name) {
   const ns = "http://www.w3.org/2000/svg";
@@ -77,6 +79,9 @@ const ERRORS = {
   password_has_email: "Don't use your email address in the password.",
   password_too_common: "That password is too common. Choose another one; a few unrelated words work well.",
   reset_unavailable: "Password reset is not set up on this server. Ask its operator to send you a new link.",
+  recovery_is_sign_in: "Use a different address from the sign-in, somewhere you can read mail if this one is lost.",
+  not_a_person: "This session comes from a pasted key, which has no account settings. Sign in with your email to change them.",
+  cannot_remove_self: "You cannot remove yourself. Ask another admin.",
   key_sign_in_off: "Signing in with a key is turned off on this server. Sign in with your email and password.",
   attachment_backlog_full: "Too many attachments are still waiting to be sent. Wait for earlier messages, or ask an admin to settle those marked unknown.",
   content_too_large: "The message is too large. The limits are 1 MB of text and 10 MB of attachments.",

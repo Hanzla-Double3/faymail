@@ -2,12 +2,12 @@
 import { adminViews } from "./admin.js";
 import { mailViews, onPush } from "./mail.js";
 import { platformViews } from "./platform.js";
-import { ApiError, bones, button, confirm, field, form, h, icon, page, request, secret, session, toast } from "./ui.js";
+import { ApiError, bones, button, confirm, field, form, h, icon, page, request, secret, section, session, toast } from "./ui.js";
 
 const root = document.getElementById("app");
 const SECTIONS = [
   ["overview", "Overview", "home"], ["domains", "Domains", "globe"], ["mailboxes", "Mailboxes", "box"],
-  ["keys", "Keys", "key"], ["sending", "Sending", "send"], ["notifications", "Notifications", "bell"],
+  ["keys", "Keys", "key"], ["people", "People", "users"], ["sending", "Sending", "send"], ["notifications", "Notifications", "bell"],
   ["activity", "Activity", "list"], ["server", "Server", "server"],
 ];
 
@@ -180,6 +180,52 @@ function forgotView() {
     body, done, h("p", { class: "mt-6 text-[13px]" }, h("a", { href: "#/signin" }, "Back to sign in")));
 }
 
+/** The signed-in person's own settings. Pasted keys have none. */
+async function accountView() {
+  let me, key;
+  for (const k of session.keys) {
+    try {
+      me = await request(k, "GET", "account");
+      key = k;
+      break;
+    } catch (e) {
+      if (e.code !== "not_a_person") throw e;
+    }
+  }
+  if (!me) return page("Your account", h("p", { class: "max-w-[68ch] text-muted" },
+    "You signed in with a pasted key, which has no account settings. Sign out and sign in with your email and password to change them."));
+  const mailbox = session.keys.some((k) => k.address === me.email);
+  return page("Your account",
+    h("p", { class: "-mt-5 mb-6 max-w-[68ch] text-muted" }, "Signed in as ", h("strong", { class: "font-medium text-ink" }, me.email),
+      me.password_set_at && `. Password last changed ${new Date(me.password_set_at).toLocaleDateString()}.`),
+    h("div", { class: "columns" },
+      section("Password", mailbox ? "This password also signs in mail apps for this mailbox. Changing it signs you out everywhere, mail apps included at their next sign-in." : "Changing it signs you out on other devices.",
+        form({ wide: true, action: "Change password", fields: [
+          h("input", { type: "email", name: "username", value: me.email, autocomplete: "username", hidden: true }),
+          field({ label: "Current password", name: "current", type: "password", required: true, autocomplete: "current-password" }),
+          field({ label: "New password", name: "password", type: "password", required: true, minlength: "12", maxlength: "128", autocomplete: "new-password",
+            hint: "At least 12 characters." }),
+          field({ label: "Repeat it", name: "again", type: "password", required: true, autocomplete: "new-password" })],
+        save: async ({ current, password, again }, node) => {
+          if (password !== again) throw new ApiError(400, "passwords_differ");
+          await request(key, "PUT", "account/password", { body: { current, password } });
+          node.reset();
+          await reload();
+          toast("Password changed. Other devices are signed out.");
+        } })),
+      section("Recovery address", "Password reset links go here instead of to your sign-in address. Changing it tells the old address.",
+        form({ wide: true, action: "Save recovery address", fields: [
+          field({ label: "Recovery address", name: "recovery", type: "email", value: me.recovery_email ?? "", autocomplete: "email",
+            hint: me.recovery_email ? "Leave empty to send reset links to your sign-in address." : "None yet, so reset links go to your sign-in address." }),
+          field({ label: "Current password", name: "password", type: "password", required: true, autocomplete: "current-password" })],
+        save: async ({ recovery, password }, node) => {
+          await request(key, "PUT", "account/recovery", { body: { password, recovery_email: recovery.trim() || null } });
+          node.querySelector("[name=password]").value = "";
+          toast("Recovery address saved");
+          render();
+        } }))));
+}
+
 /** The link from a sign-up email: name the account, then show its admin key once. */
 function joinView(token) {
   const out = h("div", { class: "w-full max-w-sm" },
@@ -236,6 +282,7 @@ function sidebar(path) {
     h("div", { class: "flex items-center gap-2 px-2.5 font-semibold" }, h("img", { src: "/icon.svg", alt: "", class: "size-5" }), info.name),
     h("nav", { "aria-label": "Main", class: "flex-1" }, consoles, boxes, admin),
     h("div", { class: "mt-5 space-y-0.5 border-t border-line pt-3" },
+      link("#/account", "Your account", "user"),
       link("#/signin", "Add another account", "plus"),
       h("button", { class: "nav w-full", onclick: async () => {
         if (await confirm({ title: "Sign out?", text: "This ends the session for every key in this browser. The keys keep working.", action: "Sign out" }))
@@ -315,6 +362,21 @@ async function render() {
     root.replaceChildren(node);
     document.title = `${node.querySelector("h1").textContent} · ${info.name}`;
     return (node.querySelector("input:not([hidden])") ?? node.querySelector("h1")).focus();
+  }
+  if (area === "account" && session.keys.length) {
+    current?.stop?.();
+    current = { id: "account" };
+    frame(path, bones());
+    let node;
+    try {
+      node = await accountView();
+    } catch (e) {
+      node = page("This page could not load", h("p", { class: "mb-4 text-muted" }, e.message), button("Try again", render));
+    }
+    if (mine !== turn) return;
+    root.querySelector("[data-page]").replaceChildren(node);
+    document.title = `Your account · ${info.name}`;
+    return node.querySelector("h1")?.focus({ preventScroll: true });
   }
   const box = area === "mail" && mailboxes().find((b) => b.id === owner);
   const key = area === "admin" && tenants().find((k) => k.tenant_id === owner);

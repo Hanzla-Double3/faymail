@@ -39,6 +39,7 @@ pub(super) async fn overview(Admin(mut g): Admin, State(app): State<App>) -> Rep
     value["sending_managed"] = json!(app.site.saas);
     value["platform_sending"] = json!(app.platform.is_some());
     value["relay_active"] = json!(relay_active(&mut g).await?);
+    value["members"] = super::people::members(&mut g).await?;
     // People who sign in with a password. Their keys are not in `keys`.
     value["people"] = sqlx::query_scalar("SELECT fay_tenant_people($1)")
         .bind(g.tenant)
