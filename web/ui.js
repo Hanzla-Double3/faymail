@@ -185,8 +185,18 @@ export function field({ label, hint, options, rows, ...props }) {
   const input = options
     ? h("select", { ...attrs, value: undefined }, options.map(([value, text]) => h("option", { value, selected: value === props.value }, text)))
     : h(rows ? "textarea" : "input", { ...attrs, rows });
+  // Secrets can be checked before sending. The input keeps its type when hidden.
+  const shown = props.type === "password" && h("div", { class: "relative" }, input,
+    h("button", { type: "button", class: "absolute inset-y-0 right-0 px-3 text-[13px] text-muted hover:text-ink", "aria-controls": id, "aria-pressed": "false",
+      onclick: (e) => {
+        const show = input.type === "password";
+        input.type = show ? "text" : "password";
+        e.currentTarget.textContent = show ? "Hide" : "Show";
+        e.currentTarget.setAttribute("aria-pressed", String(show));
+      } }, "Show"));
+  if (shown) input.classList.add("pr-16");
   return h("div", { class: "space-y-1.5" },
-    h("label", { for: id, class: "block font-medium" }, label), input,
+    h("label", { for: id, class: "block font-medium" }, label), shown || input,
     hint && h("p", { id: id + "h", class: "hint" }, hint));
 }
 
