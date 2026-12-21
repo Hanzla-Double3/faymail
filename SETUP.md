@@ -78,7 +78,7 @@ All admin paths require the tenant's admin key. Never pass a tenant ID in the re
 | PUT /v1/admin/relay | Self-hosted only; in hosted mode the operator sets it from the console. Resend uses `{"provider":"resend","password":"API_KEY"}`. SES uses `{"provider":"ses","region":"us-east-1","username":"SMTP_USER","password":"SMTP_PASSWORD"}` |
 | DELETE /v1/admin/keys/{id} | Revoke a key by its UUID |
 
-Use positive integer byte limits. The tenant cap always applies. Delivery checks both limits atomically. Relay credentials are encrypted with XChaCha20-Poly1305 and bound to tenant, provider and region. Saving settings does not contact the provider. They take effect after `./relay apply`, described in [section 6](#6-send). Credentials cannot contain quotes, backslashes, dollar signs or braces.
+Use positive integer byte limits. The tenant cap always applies. Delivery checks both limits atomically. Relay credentials are encrypted with XChaCha20-Poly1305 and bound to tenant, provider and region. Saving settings does not contact the provider. They take effect after `./relay apply`, described in [section 6](#6-send). Until then the dashboard's Sending page shows the provider as **Waiting for relay restart**, and the Server page lists the commands. Credentials cannot contain quotes, backslashes, dollar signs or braces.
 
 Run `target/debug/faymail routes-db` after provisioning to export active, verified recipients and mock relay sender lists to the [offline lab](docs/transport-lab.md). This replaces the lab's generated TOML-based lists. Stop Maddy before changing relay assignments. A mailbox without a relay remains receive-only in the lab.
 

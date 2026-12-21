@@ -278,3 +278,12 @@
 **Evidence** — The [SaaS suite](tests/saas.py) checks the refusals and the overview flags, key and tenant checks on the console routes, a provider set, removed and set again, callbacks with their registration path, that no credential comes back, the audit trail, owner email changes, and the server card. The [dashboard suite](tests/dashboard.py) covers the self-hosted Sending page.
 
 See the [architecture](ARCHITECTURE.md) for release gates and the [setup guide](SETUP.md#10-repeatable-checks) for verification commands.
+
+## Phase 19 · Self-hosted Server page · Complete locally
+
+- On a self-hosted server each tenant's dashboard has a **Server** page: where mail is stored, whether mail apps and platform sending are on, the tenant's own provider, and the commands that apply changes (`./deploy relay`, `./relay apply`, `./deploy up`). It points the admin to the operator console for server-wide settings.
+- The Sending page shows whether the saved provider is running: **Waiting for relay restart** until `./relay apply` or `./deploy relay` starts the relay with the current credentials. The API reports this as `relay_active` in `GET /v1/admin` and in `GET /v1/admin/server`.
+- In hosted mode the page is hidden and `GET /v1/admin/server` returns `403 managed_by_operator`, because it shows the operator's setup.
+- Signing in to the operator console still uses the platform key with **Add another key**; both stay signed in together.
+
+**Evidence** — The [sending suite](tests/sending.py) checks the server summary before any provider, `relay_active` false after saving and true once `./relay apply` runs, that no credential comes back, and that a mailbox key is refused. The [SaaS suite](tests/saas.py) checks the hosted refusal. The [dashboard suite](tests/dashboard.py) renders the page at desktop and phone widths.

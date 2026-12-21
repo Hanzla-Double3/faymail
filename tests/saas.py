@@ -113,6 +113,8 @@ def exercise():
         # In hosted mode only the operator sets limits, even for tenants it made.
         for path, body in (("admin/quota", {"quota_bytes": 3000000}), ("admin/sending", {"daily_recipients": 5})):
             assert call(ops, "PUT", path, body, 403)["error"] == "managed_by_operator"
+        # The self-hosted Server page shows the operator's setup, so hosted tenants don't get it.
+        assert call(ops, "GET", "admin/server", None, 403)["error"] == "managed_by_operator"
 
         platform = json.loads(cli("platform-key"))
         assert platform["scope"] == "platform"

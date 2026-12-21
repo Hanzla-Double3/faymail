@@ -40,6 +40,7 @@ const PATHS = {
   copy: "M9 9h11v11H9zM5 15H4V4h11v1",
   down: "M12 4v11M7 11l5 5 5-5M5 20h14",
   sync: "M20 11a8 8 0 00-14-4L4 9M4 4v5h5M4 13a8 8 0 0014 4l2-2M20 20v-5h-5",
+  server: "M4 4h16v6H4zM4 14h16v6H4zM8 7h.01M8 17h.01",
 };
 export function icon(name) {
   const ns = "http://www.w3.org/2000/svg";
