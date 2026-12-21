@@ -31,7 +31,7 @@ pub async fn runtime() -> Result<PgPool> {
     );
     // Platform tables are reached only through functions, schema_support only by the owner.
     let sealed: bool = sqlx::query_scalar("SELECT NOT bool_or(has_table_privilege(tbl,'SELECT,INSERT,UPDATE,DELETE'))
-        FROM unnest(ARRAY['platform_settings','email_tokens','platform_keys','platform_sessions','schema_support','deleted_tenants']) tbl")
+        FROM unnest(ARRAY['platform_settings','email_tokens','platform_keys','platform_sessions','schema_support','deleted_tenants','platform_relay','ses_cleanup','identities']) tbl")
         .fetch_one(&pool).await?;
     ensure!(
         sealed,
@@ -100,13 +100,23 @@ pub async fn migrate() -> Result<()> {
         GRANT SELECT,UPDATE(quota_bytes,used_bytes,daily_recipients,sent_on,sent_recipients,sent_month,month_recipients) ON tenants TO {role};
         GRANT SELECT,INSERT,UPDATE ON domains,mailboxes,api_keys,relay_settings TO {role};
         GRANT SELECT,INSERT ON audit_events,mail_events TO {role};
+        -- The operator moves a hosted tenant back to platform sending.
+        GRANT DELETE ON relay_settings TO {role};
         GRANT SELECT,INSERT,DELETE,UPDATE(state,email_id,flags,modseq) ON mail TO {role};
         GRANT EXECUTE ON FUNCTION fay_route(text),fay_promote(uuid,uuid,uuid),fay_claim_send(),fay_claim_notification(),fay_pending_notices(),
             fay_platform_auth(uuid,bytea),fay_platform_session(uuid,bytea,boolean),fay_platform_settings(),
             fay_platform_configure(jsonb),fay_platform_tenants(),fay_platform_update(uuid,jsonb),
             fay_email_token(text,bytea,text),fay_sign_up(bytea,uuid,text),fay_sign_in(bytea),
             fay_trial_notices(),fay_trial_noticed(uuid,smallint),fay_pause_notices(),
-            fay_pause_noticed(uuid,smallint,timestamptz),fay_deleted_notices(),fay_deleted_noticed(uuid) TO {role};
+            fay_pause_noticed(uuid,smallint,timestamptz),fay_deleted_notices(),fay_deleted_noticed(uuid),
+            fay_daily_limit(uuid),fay_hold_senders(),fay_hold_notices(),fay_hold_noticed(uuid,timestamptz),
+            fay_platform_relay(),fay_ses_tenants(),fay_ses_tenant_made(uuid,text,text),fay_ses_domains(),
+            fay_ses_domain_seen(uuid,text,text,text[]),fay_ses_status(uuid,text,text),
+            fay_ses_cleanups(),fay_ses_cleaned(bigint),fay_identity_password(text),
+            fay_identity_attempt(uuid,boolean),fay_identity_keys(uuid),fay_password_token(text,bytea),
+            fay_set_password(bytea,text),fay_password_link(bytea),fay_tenant_people(uuid),fay_identities(),
+            fay_password_reset(text,bytea,integer),fay_identity_ensure(text,text),fay_key_identity(uuid,uuid),
+            fay_account_password(uuid,text),fay_account_recovery(uuid,text),fay_tenant_members(uuid) TO {role};
         GRANT SELECT,INSERT,UPDATE ON sends,callback_settings TO {role};
         GRANT SELECT,INSERT ON send_events TO {role};
         GRANT SELECT,INSERT,DELETE ON suppressions TO {role};

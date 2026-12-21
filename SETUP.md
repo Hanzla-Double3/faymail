@@ -75,10 +75,10 @@ All admin paths require the tenant's admin key. Never pass a tenant ID in the re
 | GET /v1/admin | Tenant, domains, mailboxes, key metadata, relay settings and last 50 audit entries |
 | PUT /v1/admin/quota | `{"quota_bytes":1073741824}` |
 | PUT /v1/admin/mailboxes/{id} | Replace settings with `{"active":true,"quota_bytes":null}`. Null or omitted quota clears the mailbox cap |
-| PUT /v1/admin/relay | Resend uses `{"provider":"resend","password":"API_KEY"}`. SES uses `{"provider":"ses","region":"us-east-1","username":"SMTP_USER","password":"SMTP_PASSWORD"}` |
+| PUT /v1/admin/relay | Self-hosted only; in hosted mode the operator sets it from the console. Resend uses `{"provider":"resend","password":"API_KEY"}`. SES uses `{"provider":"ses","region":"us-east-1","username":"SMTP_USER","password":"SMTP_PASSWORD"}` |
 | DELETE /v1/admin/keys/{id} | Revoke a key by its UUID |
 
-Use positive integer byte limits. The tenant cap always applies. Delivery checks both limits atomically. Relay credentials are encrypted with XChaCha20-Poly1305 and bound to tenant, provider and region. Saving settings does not contact the provider. They take effect after `./relay apply`, described in [section 6](#6-send). Credentials cannot contain quotes, backslashes, dollar signs or braces.
+Use positive integer byte limits. The tenant cap always applies. Delivery checks both limits atomically. Relay credentials are encrypted with XChaCha20-Poly1305 and bound to tenant, provider and region. Saving settings does not contact the provider. They take effect after `./relay apply`, described in [section 6](#6-send). Until then the dashboard's Sending page shows the provider as **Waiting for relay restart**, and the Server page lists the commands. Credentials cannot contain quotes, backslashes, dollar signs or braces.
 
 Run `target/debug/faymail routes-db` after provisioning to export active, verified recipients and mock relay sender lists to the [offline lab](docs/transport-lab.md). This replaces the lab's generated TOML-based lists. Stop Maddy before changing relay assignments. A mailbox without a relay remains receive-only in the lab.
 
@@ -173,6 +173,16 @@ curl --fail-with-body -sS http://127.0.0.1:8080/v1/send \
 curl --fail-with-body -sS http://127.0.0.1:8080/v1/send/SEND_UUID -H "Authorization: Bearer $SEND_KEY"
 ```
 
+To queue up to 100 messages in one request, post an array to `/v1/send/batch`. The answer lists the jobs in order as `{"data":[…]}`. The batch is queued whole or not at all, and an error names the failing message: `{"error":"recipient_suppressed","index":2}`. Each message's idempotency key is the batch key plus `/` and its position, so `order-123/0` is the first. Batches take no attachments.
+
+```bash
+curl --fail-with-body -sS http://127.0.0.1:8080/v1/send/batch \
+    -H "Authorization: Bearer $SEND_KEY" -H "Content-Type: application/json" \
+    -H "Idempotency-Key: reminders-2026-12-21" \
+    -d '[{"to":["a@example.net"],"subject":"Reminder","text":"See you at 10."},
+         {"to":["b@example.net"],"subject":"Reminder","text":"See you at 11."}]'
+```
+
 Supply `text`, `html` or both, up to 1 MiB together. `Idempotency-Key` is required. Reuse it when retrying a request whose response you missed.
 
 | Optional field | Value |
@@ -203,9 +213,11 @@ FayMail deletes its copy of the files once the outcome is final. Providers have 
 | 202 | Queued, or the existing job for a repeated key |
 | 409 `idempotency_key_reused` | The key was used with different content |
 | 413 `content_too_large` | The text or the files are over their limit |
-| 409 `relay_not_configured` | The tenant has no relay settings |
+| 409 `relay_not_configured` | The tenant has no relay settings and the operator offers no platform sending |
+| 409 `sending_domain_pending` | The tenant sends through the operator's SES, and SES has not yet found the domain's DKIM records |
 | 422 `recipient_suppressed` | A recipient bounced, complained or was blocked |
-| 429 `daily_recipient_limit` | The tenant reached its UTC daily limit |
+| 403 `sending_held` | Sending is held after too many bounces or complaints, or by the operator. Receiving and reading still work |
+| 429 `daily_recipient_limit` | The tenant reached its UTC daily limit, which is lower for new accounts while a ramp is set |
 | 429 `attachment_backlog_full` | The tenant has 250 MiB of files in unfinished sends. Settle unknown sends or wait |
 | 429 `too_many_uploads` | The tenant has four requests over 3 MiB in progress. Try again shortly |
 
@@ -318,7 +330,7 @@ curl -sS "$API/v1/admin/keys" -H "Authorization: Bearer $ADMIN_KEY" \
   -H 'Content-Type: application/json' -d "{\"mailbox_id\":\"$MAILBOX_ID\",\"scope\":\"mail:imap\"}"
 ```
 
-Log in with the mailbox address as the username and the returned token as the password, for both incoming and outgoing mail. Add `"can_send":false` for a password that can only read. Passwords made before sending existed stay read-only. The mailbox page in the dashboard shows the server details.
+Log in with the mailbox address as the username and the returned token as the password, for both incoming and outgoing mail. A mailbox user added with `POST /v1/admin/people` (`{"mailbox_id":"…","recovery_email":"…"}`) can instead use their own sign-in password. Add `"can_send":false` for a password that can only read. Passwords made before sending existed stay read-only. The mailbox page in the dashboard shows the server details.
 
 Sending needs a relay, as the API does. The From header must be the mailbox address, every To and Cc address must be in the envelope, and envelope recipients missing from the headers become Bcc. The app's Message-ID is kept and makes a resend after a lost reply harmless. When a message fails or bounces, a short "Not delivered" notice arrives in the sender's inbox.
 
@@ -329,7 +341,7 @@ FAY_MODE=saas FAY_PUBLIC_URL=http://localhost:8080 FAY_SYSTEM_SEND_KEY=fs_... fa
 faymail platform-key
 ```
 
-`FAY_PUBLIC_URL` is the address put into emailed links. `FAY_SYSTEM_SEND_KEY` is an ordinary send key for the mailbox that sends sign-up and sign-in mail. `platform-key` prints the operator's key once. Sign in with it at `/app` to open sign-up, set trial and free allowances, and write the product page's plan cards and footer links. Revoke it with `faymail platform-key revoke KEY_ID`. `FAY_PRODUCT_NAME` renames the product page.
+`FAY_PUBLIC_URL` is the address put into emailed links. `FAY_SYSTEM_SEND_KEY` is an ordinary send key for the mailbox that sends sign-up and sign-in mail. `platform-key` prints the operator's key once, for programs. To sign in to the console with a password, run `faymail invite you@example.org --operator` (add `--print` to print the link instead of emailing it). In the console you can open sign-up, set trial and free allowances, and write the product page's plan cards and footer links. Revoke it with `faymail platform-key revoke KEY_ID`. `FAY_PRODUCT_NAME` renames the product page.
 
 ## 9. AI assistants (MCP)
 

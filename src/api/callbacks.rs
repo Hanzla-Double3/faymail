@@ -326,10 +326,6 @@ async fn record(app: &App, tenant: Uuid, provider: &str, event: Event) -> Reply 
         })
         .filter(|(r, _)| r.contains('@') && r.len() <= 320 && !r.contains('\0'))
         .unzip();
-    if let Some(reason) = event.suppress {
-        sqlx::query("INSERT INTO suppressions(tenant_id,address,reason) SELECT $1,a,$3 FROM unnest($2::text[]) a ON CONFLICT DO NOTHING")
-            .bind(tenant).bind(&addresses).bind(reason).execute(&mut *tx).await?;
-    }
     // Row-level security hides a send owned by any other tenant.
     let owned: Option<Uuid> = sqlx::query_scalar(
         "SELECT send_id FROM sends WHERE tenant_id=$1 AND send_id=$2 FOR UPDATE",
@@ -339,6 +335,13 @@ async fn record(app: &App, tenant: Uuid, provider: &str, event: Event) -> Reply 
     .fetch_optional(&mut *tx)
     .await?;
     if let Some(id) = owned {
+        // Only for this tenant's own sends: one SNS topic can serve several
+        // tenants, so an event about another tenant's mail must not block
+        // addresses here.
+        if let Some(reason) = event.suppress {
+            sqlx::query("INSERT INTO suppressions(tenant_id,address,reason) SELECT $1,a,$3 FROM unnest($2::text[]) a ON CONFLICT DO NOTHING")
+                .bind(tenant).bind(&addresses).bind(reason).execute(&mut *tx).await?;
+        }
         let added = sqlx::query(
             "INSERT INTO send_events(tenant_id,provider,event_id,recipient,send_id,kind,occurred_at,reason)
             SELECT $1,$2,$3,r,$4,$5,$6::text::timestamptz,x.reason::jsonb FROM sends s,unnest(s.recipients||s.bcc) r
@@ -403,21 +406,26 @@ pub(super) fn context(tenant: Uuid) -> String {
     format!("{tenant}:callback:resend")
 }
 
-pub(super) async fn ses(State(app): State<App>, Path(tenant): Path<Uuid>, body: Bytes) -> Reply {
-    let mut tx = db::begin(&app.pool, tenant).await?;
-    let topic: String = sqlx::query_scalar(
-        "SELECT topic_arn FROM callback_settings WHERE tenant_id=$1 AND provider='ses'",
-    )
-    .bind(tenant)
-    .fetch_one(&mut *tx)
-    .await?;
-    tx.commit().await?;
-    let value: Value = serde_json::from_slice(&body).map_err(|_| INVALID)?;
+/// A signed SNS message from an expected topic.
+enum Signed {
+    /// A subscription that is now confirmed.
+    Confirmed,
+    Notification {
+        id: String,
+        message: String,
+        region: String,
+    },
+    Other,
+}
+
+/// Checks an SNS message against the topic we expect, and confirms subscriptions.
+async fn verify(app: &App, topic: &str, body: &[u8]) -> Result<Signed, Error> {
+    let value: Value = serde_json::from_slice(body).map_err(|_| INVALID)?;
     // Anyone can make AWS sign a message from their own topic. Pin ours first.
-    if value["TopicArn"] != topic.as_str() || value["SignatureVersion"] != "2" {
+    if value["TopicArn"] != topic || value["SignatureVersion"] != "2" {
         return Err(FORGED);
     }
-    let region = topic_region(&topic).ok_or(FORGED)?;
+    let region = topic_region(topic).ok_or(FORGED)?;
     let kind = value["Type"].as_str().ok_or(FORGED)?;
     let fields: &[&str] = match kind {
         "Notification" => &[
@@ -470,15 +478,73 @@ pub(super) async fn ses(State(app): State<App>, Path(tenant): Path<Uuid>, body: 
                 .as_str()
                 .and_then(|u| sns_url(u, region));
             app.sns.get(url.ok_or(FORGED)?).await?;
-            return Ok(Json(json!({"received":true,"confirmed":true})));
+            Ok(Signed::Confirmed)
         }
-        "Notification" => {
-            let message = value["Message"].as_str().unwrap_or_default();
-            if let Some(event) = ses_event(text(&value["MessageId"]), message, region) {
+        "Notification" => Ok(Signed::Notification {
+            id: text(&value["MessageId"]),
+            message: value["Message"].as_str().unwrap_or_default().to_owned(),
+            region: region.to_owned(),
+        }),
+        _ => Ok(Signed::Other),
+    }
+}
+
+pub(super) async fn ses(State(app): State<App>, Path(tenant): Path<Uuid>, body: Bytes) -> Reply {
+    let mut tx = db::begin(&app.pool, tenant).await?;
+    let topic: String = sqlx::query_scalar(
+        "SELECT topic_arn FROM callback_settings WHERE tenant_id=$1 AND provider='ses'",
+    )
+    .bind(tenant)
+    .fetch_one(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    match verify(&app, &topic, &body).await? {
+        Signed::Confirmed => return Ok(Json(json!({"received":true,"confirmed":true}))),
+        Signed::Notification {
+            id,
+            message,
+            region,
+        } => {
+            if let Some(event) = ses_event(id, &message, &region) {
                 return record(&app, tenant, "ses", event).await;
             }
         }
-        _ => (),
+        Signed::Other => (),
+    }
+    Ok(Json(json!({"received":true,"matched":false})))
+}
+
+/// The tenant a platform message was sent for, from the tag the worker adds.
+fn platform_tenant(message: &str) -> Option<Uuid> {
+    let value: Value = serde_json::from_str(message).ok()?;
+    value["mail"]["tags"]["faymail-tenant"][0]
+        .as_str()?
+        .parse()
+        .ok()
+}
+
+/// Events from the platform relay's configuration set, for every tenant on it.
+pub(super) async fn ses_platform(State(app): State<App>, body: Bytes) -> Reply {
+    let topic = (*app.platform)
+        .as_ref()
+        .and_then(|p| p.topic_arn.clone())
+        .ok_or(MISSING)?;
+    match verify(&app, &topic, &body).await? {
+        Signed::Confirmed => return Ok(Json(json!({"received":true,"confirmed":true}))),
+        Signed::Notification {
+            id,
+            message,
+            region,
+        } => {
+            // The tag only chooses the tenant; record() still finds the send
+            // under that tenant's row security.
+            if let (Some(tenant), Some(event)) =
+                (platform_tenant(&message), ses_event(id, &message, &region))
+            {
+                return record(&app, tenant, "ses", event).await;
+            }
+        }
+        Signed::Other => (),
     }
     Ok(Json(json!({"received":true,"matched":false})))
 }
@@ -486,6 +552,16 @@ pub(super) async fn ses(State(app): State<App>, Path(tenant): Path<Uuid>, body: 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn platform_events_name_their_tenant() {
+        let id = Uuid::new_v4();
+        let message = json!({"mail":{"tags":{"faymail":["x"],"faymail-tenant":[id.to_string()]}}})
+            .to_string();
+        assert_eq!(platform_tenant(&message), Some(id));
+        assert_eq!(platform_tenant(r#"{"mail":{"tags":{}}}"#), None);
+        assert_eq!(platform_tenant("not json"), None);
+    }
 
     #[test]
     fn published_svix_vector() {

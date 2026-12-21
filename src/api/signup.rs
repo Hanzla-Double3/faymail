@@ -16,7 +16,7 @@ static REQUESTS: Mutex<Option<(Instant, HashMap<IpAddr, u32>)>> = Mutex::new(Non
 
 /// Ten link requests per client address and hour, on top of the database's
 /// three per email address.
-fn throttle(client: limit::Client) -> Result<(), Error> {
+pub(super) fn throttle(client: limit::Client) -> Result<(), Error> {
     let Some(ip) = client.0 else {
         return Ok(());
     };
@@ -35,7 +35,7 @@ fn throttle(client: limit::Client) -> Result<(), Error> {
 }
 
 /// A deliverable address in lowercase, or None.
-fn email(value: &str) -> Option<String> {
+pub(super) fn email(value: &str) -> Option<String> {
     let value = value.trim().to_ascii_lowercase();
     let (local, domain) = value.rsplit_once('@')?;
     let ok = value.len() <= 254
@@ -57,13 +57,13 @@ fn hosted(app: &App) -> Result<&str, Error> {
     }
 }
 
-fn new_token() -> (String, Vec<u8>) {
+pub(super) fn new_token() -> (String, Vec<u8>) {
     let token = format!("fl_{}", hex::encode(rand::random::<[u8; 32]>()));
     let digest = Sha256::digest(token.as_bytes()).to_vec();
     (token, digest)
 }
 
-fn token_digest(token: &str) -> Result<Vec<u8>, Error> {
+pub(super) fn token_digest(token: &str) -> Result<Vec<u8>, Error> {
     let secret = token.strip_prefix("fl_").ok_or(INVALID)?;
     if secret.len() != 64 || !secret.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(INVALID);
@@ -76,7 +76,7 @@ pub(super) async fn info(State(app): State<App>) -> Reply {
     let imap = app.site.mail_apps();
     if !app.site.saas {
         return Ok(Json(
-            json!({"mode":"self-hosted","name":app.site.name,"imap":imap}),
+            json!({"mode":"self-hosted","name":app.site.name,"imap":imap,"key_signin":app.site.key_signin}),
         ));
     }
     let settings: Value = sqlx::query_scalar("SELECT fay_platform_settings()")
@@ -91,7 +91,7 @@ pub(super) async fn info(State(app): State<App>) -> Reply {
     };
     let trial_days = settings["trial_days"].as_i64().unwrap_or(0);
     Ok(Json(json!({
-        "mode":"saas","name":app.site.name,"imap":imap,
+        "mode":"saas","name":app.site.name,"imap":imap,"key_signin":app.site.key_signin,
         "signups_open":settings["signups_open"],"trial_days":trial_days,
         "trial":(trial_days > 0).then(|| allowance("trial")),
         "free":settings["free_enabled"].as_bool().unwrap_or(false).then(|| allowance("free")),
@@ -145,7 +145,7 @@ pub(super) async fn sign_up(
     Ok((StatusCode::ACCEPTED, Json(json!({"sent":true}))))
 }
 
-type Accepted = Result<(StatusCode, Json<Value>), Error>;
+pub(super) type Accepted = Result<(StatusCode, Json<Value>), Error>;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]

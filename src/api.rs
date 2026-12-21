@@ -1,14 +1,19 @@
+mod accounts;
 mod admin;
 mod callbacks;
+mod holds;
 mod mail;
 mod mcp;
 mod notifications;
+mod people;
 mod platform;
 mod send;
+mod ses_sync;
 mod session;
 mod signup;
 pub mod submission;
 use crate::db::{self, Tx};
+pub use accounts::{AppPassword, app_password, invite};
 use axum::{
     Json, Router,
     extract::{DefaultBodyLimit, FromRequestParts, Path, State},
@@ -36,6 +41,8 @@ struct App {
     guard: Arc<crate::guard::Guard>,
     vapid: Arc<Option<crate::push::Vapid>>,
     site: Arc<Site>,
+    /// Platform sending through the operator's SES, when configured.
+    platform: Arc<Option<crate::platform_ses::Config>>,
     /// This router itself, for the MCP tools to call REST routes.
     api: Arc<std::sync::OnceLock<Router>>,
 }
@@ -54,6 +61,8 @@ struct Site {
     smtp: (Option<u16>, Option<u16>),
     /// The host that domains' MX records name, when known.
     mx: Option<String>,
+    /// Whether a pasted key may still start a dashboard session.
+    key_signin: bool,
 }
 
 impl Site {
@@ -95,6 +104,11 @@ impl Site {
                 .ok()
                 .map(|v| v.trim().trim_end_matches('.').to_ascii_lowercase())
                 .filter(|v| crate::valid_address(&format!("mx@{v}"))),
+            key_signin: match env::var("FAY_KEY_SIGNIN").as_deref() {
+                Err(_) | Ok("" | "on") => true,
+                Ok("off") => false,
+                Ok(other) => anyhow::bail!("FAY_KEY_SIGNIN must be on or off, not {other}"),
+            },
             imap: crate::imap::public()?,
             smtp: match crate::imap::enabled()? {
                 true => crate::imap::submission_ports()?,
@@ -113,7 +127,7 @@ impl Site {
     }
 
     fn access(&self) -> Value {
-        json!({"mode":if self.saas {"saas"} else {"self-hosted"},"imap":self.mail_apps(),
+        json!({"mode":if self.saas {"saas"} else {"self-hosted"},"imap":self.mail_apps(),"key_signin":self.key_signin,
             "name":self.name,"mx":self.mx,"public_url":self.public_url})
     }
 }
@@ -231,6 +245,16 @@ impl Grant {
             json!({"since":since,"reading_until":until,"upgrade_url":upgrade,"deletes_at":deletes,
             "reading":self.paused == Pause::Reading}),
         )
+    }
+
+    /// When sending is held: since when, why, and the numbers behind it.
+    async fn held(&mut self) -> Result<Value, sqlx::Error> {
+        sqlx::query_scalar(
+            "SELECT coalesce(send_hold||jsonb_build_object('since',send_held_at),'null') FROM tenants WHERE tenant_id=$1",
+        )
+        .bind(self.tenant)
+        .fetch_one(&mut *self.tx)
+        .await
     }
 
     fn admit(self, method: &Method, path: &str) -> Result<Self, Error> {
@@ -351,8 +375,9 @@ pub async fn health_check() -> anyhow::Result<()> {
 
 async fn me(mut g: Grant) -> Reply {
     let paused = g.pause().await?;
+    let held = g.held().await?;
     let result = json!({"tenant_id":g.tenant,"key_id":g.key,"mailbox_id":g.mailbox,"scope":g.scope,
-        "push_register":g.push,"paused":paused});
+        "push_register":g.push,"paused":paused,"sending_held":held});
     g.finish(result).await
 }
 
@@ -391,12 +416,26 @@ pub async fn run() -> anyhow::Result<()> {
         guard: Arc::new(crate::guard::Guard::configured()?),
         sns: Arc::new(callbacks::Sns::new()?),
         site: Arc::new(Site::configured()?),
+        platform: Arc::new(crate::platform_ses::Config::configured()?),
         api: Arc::default(),
     };
     let api = state.api.clone();
     let saas = state.site.saas;
     if saas && state.site.system_key.is_some() {
         tokio::spawn(signup::trial_notices(state.clone()));
+    }
+    if saas {
+        tokio::spawn(holds::run(state.clone()));
+    }
+    if let Some(config) = state.platform.as_ref().clone() {
+        match config.client()? {
+            Some(client) => {
+                tokio::spawn(ses_sync::run(state.clone(), config, client));
+            }
+            None => eprintln!(
+                "Platform SES has no FAY_PLATFORM_SES_KEYS_FILE, so new domains cannot send through it"
+            ),
+        }
     }
     let router = Router::new()
         .route("/healthz", get(healthz))
@@ -445,6 +484,7 @@ pub async fn run() -> anyhow::Result<()> {
         .route("/v1/admin/keys", post(admin::issue))
         .route("/v1/admin/keys/{id}", delete(admin::revoke))
         .route("/v1/admin/sending", put(admin::sending))
+        .route("/v1/admin/server", get(admin::server))
         .route("/v1/admin/callbacks", put(admin::callbacks))
         .route("/v1/admin/suppressions", post(admin::suppress))
         .route(
@@ -454,10 +494,22 @@ pub async fn run() -> anyhow::Result<()> {
         .route("/v1/admin/sends/{id}/resolve", post(admin::resolve))
         // Reads its own larger body after checking the key.
         .route("/v1/send", post(send::submit).get(send::list))
+        .route("/v1/send/batch", post(send::batch))
         .route("/v1/send/{id}", get(send::status))
         .route("/v1/info", get(signup::info))
         .route("/v1/signup", post(signup::sign_up))
         .route("/v1/signup/complete", post(signup::join))
+        .route("/v1/signin", post(accounts::sign_in))
+        .route("/v1/password", post(accounts::set_password))
+        .route("/v1/password/link", post(accounts::link))
+        .route("/v1/password/forgot", post(accounts::forgot))
+        .route("/v1/platform/identities", get(accounts::identities))
+        .route("/v1/account", get(people::account))
+        .route("/v1/account/password", put(people::password))
+        .route("/v1/account/recovery", put(people::recovery))
+        .route("/v1/admin/people", post(people::add))
+        .route("/v1/admin/people/{id}", delete(people::remove))
+        .route("/v1/admin/people/{id}/link", post(people::send_link))
         .route("/v1/signin/email", post(signup::sign_in))
         .route("/v1/signin/email/complete", post(signup::enter))
         .route(
@@ -470,6 +522,16 @@ pub async fn run() -> anyhow::Result<()> {
         )
         .route("/v1/platform/tenants", get(platform::tenants))
         .route("/v1/platform/tenants/{id}", put(platform::update))
+        .route("/v1/platform/tenants/{id}/sending", get(platform::sending))
+        .route(
+            "/v1/platform/tenants/{id}/relay",
+            put(platform::relay).delete(platform::unrelay),
+        )
+        .route(
+            "/v1/platform/tenants/{id}/callbacks",
+            put(platform::callbacks),
+        )
+        .route("/v1/platform/server", get(platform::server))
         .route(
             "/v1/callbacks/resend/{tenant}",
             post(callbacks::resend).layer(DefaultBodyLimit::max(524288)),
@@ -477,6 +539,10 @@ pub async fn run() -> anyhow::Result<()> {
         .route(
             "/v1/callbacks/ses/{tenant}",
             post(callbacks::ses).layer(DefaultBodyLimit::max(524288)),
+        )
+        .route(
+            "/v1/callbacks/ses-platform",
+            post(callbacks::ses_platform).layer(DefaultBodyLimit::max(524288)),
         )
         .layer(DefaultBodyLimit::max(16384))
         .layer(axum::middleware::map_response(

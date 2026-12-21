@@ -1,6 +1,6 @@
 [package]
 name = "faymail"
-version = "0.1.8"
+version = "0.1.13"
 edition = "2024"
 license = "MIT"
 repository = "https://github.com/Hanzla-Double3/faymail"
@@ -36,6 +36,7 @@ tokio-rustls = { version = "0.26", default-features = false, features = ["ring",
 hkdf = "0.13"
 aes-gcm = "0.11"
 p256 = { version = "0.14", features = ["ecdh", "ecdsa"] }
+argon2 = { version = "0.5", features = ["std"] }
 
 [profile.dev]
 debug = 0

@@ -108,18 +108,62 @@ class Pages:
             page.screenshot(path=f"{self.shots}/{name}-{size[0]}.png")
 
 
+def add_key(page, token):
+    """Pasting a key, while the server still allows it."""
+    page.get_by_role("link", name="Add another account").click()
+    page.get_by_role("button", name="Use an API key instead").click()
+    page.get_by_label("API key").fill(token)
+    page.get_by_role("button", name="Add key").click()
+
+
 def browse(page, view, a, box, reader, sender, base):
+    tenant = call(a, "GET", "me")["tenant_id"]
+    printed = sp.check_output([BIN, "invite", "admin@one.test", "--tenant", tenant, "--print"], text=True)
+    token = re.search(r"#/password/(fl_[0-9a-f]{64})", printed).group(1)
     page.goto(base)
-    page.get_by_label("API key").fill("fm_wrong")
-    page.get_by_role("button", name="Sign in").click()
-    expect(page.get_by_role("alert")).to_contain_text("not valid")
+    page.get_by_label("Email").fill("admin@one.test")
+    page.get_by_label("Password").fill("not the password at all")
+    page.get_by_role("button", name="Sign in", exact=True).click()
+    expect(page.get_by_role("alert")).to_contain_text("Wrong email or password")
     view.show("signin")
     view.show("signin", size=(390, 780))
+    page.get_by_role("button", name="Sign in with an API key").click()
+    page.get_by_label("API key").fill("fm_wrong")
+    page.get_by_role("button", name="Sign in", exact=True).last.click()
+    expect(page.get_by_role("alert").last).to_contain_text("not valid")
+    view.show("signin-key")
+    view.show("forgot", "#/forgot")
+    view.show("forgot", "#/forgot", size=(390, 780))
     page.set_viewport_size({"width": 1280, "height": 820})
-    page.get_by_label("API key").fill(a)
-    page.get_by_role("button", name="Sign in").click()
+    page.goto(base + "#/password/" + token)
+    expect(page.get_by_text("For admin@one.test")).to_be_visible()
+    view.show("password")
+    view.show("password", size=(390, 780))
+    page.set_viewport_size({"width": 1280, "height": 820})
+    page.get_by_label("New password").fill("q1w2e3r4t5y6")
+    page.get_by_label("Repeat it").fill("q1w2e3r4t5y6")
+    page.get_by_role("button", name="Save and sign in").click()
+    expect(page.get_by_role("alert")).to_contain_text("too common")
+    page.get_by_label("New password").fill("purple otter umbrella")
+    page.get_by_role("button", name="Show").first.click()
+    expect(page.get_by_label("New password")).to_have_attribute("type", "text")
+    page.get_by_role("button", name="Hide").click()
+    expect(page.get_by_label("New password")).to_have_attribute("type", "password")
+    page.get_by_label("Repeat it").fill("purple otter umbrella!")
+    page.get_by_role("button", name="Save and sign in").click()
+    expect(page.get_by_role("alert")).to_contain_text("don't match")
+    page.get_by_label("Repeat it").fill("purple otter umbrella")
+    page.get_by_role("button", name="Save and sign in").click()
     expect(page.get_by_role("heading", level=1)).to_have_text("one.test")
     assert page.evaluate("document.cookie + JSON.stringify(localStorage) + JSON.stringify(sessionStorage)") == "{}{}"
+    assert "#/password/" not in page.url
+    # Signing out and back in with the new password.
+    page.get_by_role("button", name="Sign out").click()
+    page.get_by_role("dialog").get_by_role("button", name="Sign out").click()
+    page.get_by_label("Email").fill("Admin@One.test")
+    page.get_by_label("Password").fill("purple otter umbrella")
+    page.get_by_role("button", name="Sign in", exact=True).click()
+    expect(page.get_by_role("heading", level=1)).to_have_text("one.test")
 
     page.get_by_role("link", name="Domains").click()
     page.get_by_label("Domain", exact=True).fill("second.test")
@@ -152,10 +196,23 @@ def browse(page, view, a, box, reader, sender, base):
     call(token, "GET", "mail")
     print("PASS sign-in, domain, mailbox, webhook and key setup in the browser")
 
+    page.get_by_role("link", name="People").click()
+    page.get_by_label("Recovery address").fill("team.home@example.test")
+    page.get_by_role("button", name="Add mailbox user").click()
+    # This server sends no mail, so the admin passes the link on.
+    expect(page.locator(".code", has_text="#/password/fl_")).to_have_text(re.compile(r"^http://127\.0\.0\.1:\d+/app#/password/fl_[0-9a-f]{64}$"))
+    expect(page.get_by_text("No password yet")).to_be_visible()
+    view.show("people-link")
+    page.get_by_role("link", name="Your account").click()
+    expect(page.get_by_text("Signed in as admin@one.test")).to_be_visible()
+    page.get_by_label("Recovery address").fill("admin.home@example.test")
+    page.get_by_label("Current password").last.fill("purple otter umbrella")
+    page.get_by_role("button", name="Save recovery address").click()
+    expect(page.locator("#toasts")).to_contain_text("Recovery address saved")
+    print("PASS people and account settings in the browser")
+
     for credential in (reader, sender):
-        page.get_by_role("link", name="Add another key").click()
-        page.get_by_label("API key").fill(credential)
-        page.get_by_role("button", name="Add key").click()
+        add_key(page, credential)
         expect(page).to_have_url(re.compile("#/mail/"))
     view.show("inbox-list", f"#/mail/{box}/inbox")
     page.get_by_role("link", name=re.compile("Invoice")).click()
@@ -236,9 +293,7 @@ BROWSER_PUSH = """(keys) => {
 def push(page, view, a, box, base):
     page.context.grant_permissions(["notifications"], origin=base.rstrip("/"))
     token = call(a, "POST", "admin/keys", {"mailbox_id": box, "scope": "mail:read", "push_register": True})["token"]
-    view.go("#/signin")
-    page.get_by_label("API key").fill(token)
-    page.get_by_role("button", name="Add key").click()
+    add_key(page, token)
     expect(page.get_by_role("heading", name="Inbox")).to_be_visible()
     point = ec.generate_private_key(ec.SECP256R1()).public_key().public_bytes(
         serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint)
@@ -278,7 +333,7 @@ def everything(page, view, tenant, box, send):
     admin = f"#/admin/{tenant}/"
     pages = {"overview": admin + "overview", "domains": admin + "domains", "mailboxes": admin + "mailboxes",
              "mailbox": admin + "mailboxes/" + box, "keys": admin + "keys", "sending": admin + "sending",
-             "notifications": admin + "notifications", "activity": admin + "activity", "inbox": f"#/mail/{box}/inbox",
+             "notifications": admin + "notifications", "activity": admin + "activity", "server": admin + "server", "people": admin + "people", "account": "#/account", "inbox": f"#/mail/{box}/inbox",
              "message": f"#/mail/{box}/inbox/2", "compose": f"#/mail/{box}/compose", "sent": f"#/mail/{box}/sent",
              "job": f"#/mail/{box}/sent/{send}", "add-key": "#/signin"}
     for size in [(1280, 820), (390, 780)]:

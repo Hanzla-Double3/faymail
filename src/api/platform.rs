@@ -83,6 +83,9 @@ pub(super) async fn open(
     if !headers.contains_key(header::AUTHORIZATION) {
         return Err(UNAUTHORIZED);
     }
+    if !app.site.key_signin {
+        return Err(session::KEY_SIGNIN_OFF);
+    }
     let token = format!(
         "{SESSION_PREFIX}{}",
         hex::encode(rand::random::<[u8; 32]>())
@@ -180,6 +183,44 @@ pub(super) struct Settings {
         skip_serializing_if = "Option::is_none"
     )]
     delete_paused_days: Option<Option<i32>>,
+    /// Hold sending when hard bounces in the last 7 days pass this percentage
+    /// of recipients. Null turns the check off.
+    #[serde(
+        default,
+        deserialize_with = "double",
+        skip_serializing_if = "Option::is_none"
+    )]
+    hold_bounce_percent: Option<Option<f64>>,
+    /// The same for spam complaints.
+    #[serde(
+        default,
+        deserialize_with = "double",
+        skip_serializing_if = "Option::is_none"
+    )]
+    hold_complaint_percent: Option<Option<f64>>,
+    /// Recipients in the window before either check applies.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    hold_min_recipients: Option<i32>,
+    /// Complaints needed before the complaint check applies.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    hold_min_complaints: Option<i32>,
+    /// Days that a new account's daily limit ramps up. Null turns the ramp off.
+    #[serde(
+        default,
+        deserialize_with = "double",
+        skip_serializing_if = "Option::is_none"
+    )]
+    ramp_days: Option<Option<i32>>,
+    /// The first week's daily limit during the ramp. It doubles each week.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ramp_daily_recipients: Option<i32>,
+    /// Where automatic holds are reported.
+    #[serde(
+        default,
+        deserialize_with = "double",
+        skip_serializing_if = "Option::is_none"
+    )]
+    alert_email: Option<Option<String>>,
 }
 
 /// A plan as the product page shows it. Display text only: FayMail does not
@@ -223,6 +264,15 @@ fn link(url: &str) -> bool {
         && !url.chars().any(|c| c.is_control() || c.is_whitespace())
 }
 
+/// One plain address, as the database check expects.
+fn address(value: &str) -> bool {
+    value.len() <= 320
+        && !value.chars().any(|c| c.is_control() || c.is_whitespace())
+        && value
+            .split_once('@')
+            .is_some_and(|(l, d)| !l.is_empty() && !d.is_empty() && !d.contains('@'))
+}
+
 impl Settings {
     fn valid(&self) -> bool {
         let plans = self.plans.as_deref().unwrap_or_default();
@@ -252,6 +302,28 @@ impl Settings {
             && self
                 .delete_paused_days
                 .is_none_or(|d| d.is_none_or(|d| (31..=3650).contains(&d)))
+            && self
+                .hold_bounce_percent
+                .is_none_or(|p| p.is_none_or(|p| (0.01..=100.0).contains(&p)))
+            && self
+                .hold_complaint_percent
+                .is_none_or(|p| p.is_none_or(|p| (0.001..=100.0).contains(&p)))
+            && self
+                .hold_min_recipients
+                .is_none_or(|n| (1..=1_000_000).contains(&n))
+            && self
+                .hold_min_complaints
+                .is_none_or(|n| (1..=1000).contains(&n))
+            && self
+                .ramp_days
+                .is_none_or(|d| d.is_none_or(|d| (1..=365).contains(&d)))
+            && self
+                .ramp_daily_recipients
+                .is_none_or(|n| (1..=1_000_000).contains(&n))
+            && self
+                .alert_email
+                .as_ref()
+                .is_none_or(|a| a.as_deref().is_none_or(address))
     }
 }
 
@@ -326,13 +398,21 @@ pub(super) struct Change {
     /// False ends a pause, as billing does after payment.
     #[serde(skip_serializing_if = "Option::is_none")]
     paused: Option<bool>,
+    /// True holds sending; false releases a hold, automatic or not.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    send_held: Option<bool>,
+    /// True gives a new account its full daily limit at once.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ramp_lifted: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    owner_email: Option<String>,
 }
 
 pub(super) async fn update(
     State(app): State<App>,
     _: Platform,
     Path(id): Path<Uuid>,
-    Json(req): Json<Change>,
+    Json(mut req): Json<Change>,
 ) -> Reply {
     if req
         .plan
@@ -341,6 +421,14 @@ pub(super) async fn update(
     {
         return Err(INVALID);
     }
+    if req
+        .owner_email
+        .as_deref()
+        .is_some_and(|e| e.len() > 254 || !address(e) || !e.contains('.'))
+    {
+        return Err(INVALID);
+    }
+    req.owner_email = req.owner_email.map(|e| e.to_lowercase());
     let changes = serde_json::to_value(&req).map_err(|_| INVALID)?;
     if changes.as_object().is_none_or(|o| o.is_empty()) {
         return Err(INVALID);
@@ -351,4 +439,98 @@ pub(super) async fn update(
         .fetch_one(&app.pool)
         .await?;
     value.map(Json).ok_or(MISSING)
+}
+
+/// Opens a transaction as `tenant`, or 404 when it does not exist.
+async fn tenant_tx(app: &App, tenant: Uuid) -> Result<crate::db::Tx, Error> {
+    let mut tx = crate::db::begin(&app.pool, tenant).await?;
+    sqlx::query_scalar::<_, i32>(
+        "SELECT 1 FROM tenants WHERE tenant_id=$1 AND deleting_at IS NULL",
+    )
+    .bind(tenant)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or(MISSING)?;
+    Ok(tx)
+}
+
+/// Who sends a tenant's mail, and which provider callbacks it has.
+pub(super) async fn sending(
+    State(app): State<App>,
+    _: Platform,
+    Path(tenant): Path<Uuid>,
+) -> Reply {
+    let mut tx = tenant_tx(&app, tenant).await?;
+    // Credentials never leave the database here.
+    let mut value: Value = sqlx::query_scalar(
+        "SELECT jsonb_build_object(
+            'relay',(SELECT jsonb_build_object('provider',provider,'region',region,
+                'configuration_set',configuration_set,'updated_at',updated_at) FROM relay_settings WHERE tenant_id=$1),
+            'callbacks',(SELECT coalesce(jsonb_agg(jsonb_build_object('provider',provider,'topic_arn',topic_arn,
+                'updated_at',updated_at,'path','/v1/callbacks/'||provider||'/'||tenant_id) ORDER BY provider),'[]')
+                FROM callback_settings WHERE tenant_id=$1))",
+    )
+    .bind(tenant)
+    .fetch_one(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    value["platform_sending"] = json!(app.platform.is_some());
+    Ok(Json(value))
+}
+
+/// Gives a tenant its own provider instead of platform sending.
+pub(super) async fn relay(
+    State(app): State<App>,
+    _: Platform,
+    Path(tenant): Path<Uuid>,
+    Json(req): Json<admin::Relay>,
+) -> Reply {
+    let mut tx = tenant_tx(&app, tenant).await?;
+    admin::save_relay(&mut tx, &app, tenant, None, &req).await?;
+    tx.commit().await?;
+    Ok(Json(json!({"configured":true})))
+}
+
+/// Moves a tenant back to platform sending.
+pub(super) async fn unrelay(
+    State(app): State<App>,
+    _: Platform,
+    Path(tenant): Path<Uuid>,
+) -> Reply {
+    let mut tx = tenant_tx(&app, tenant).await?;
+    let removed = sqlx::query("DELETE FROM relay_settings WHERE tenant_id=$1")
+        .bind(tenant)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+    if removed == 0 {
+        return Err(MISSING);
+    }
+    admin::audit(&mut tx, tenant, None, "relay.removed", "operator").await?;
+    tx.commit().await?;
+    Ok(Json(json!({"configured":false})))
+}
+
+pub(super) async fn callbacks(
+    State(app): State<App>,
+    _: Platform,
+    Path(tenant): Path<Uuid>,
+    Json(req): Json<admin::Callback>,
+) -> Reply {
+    let mut tx = tenant_tx(&app, tenant).await?;
+    let path = admin::save_callback(&mut tx, &app, tenant, None, req).await?;
+    tx.commit().await?;
+    Ok(Json(json!({"path":path})))
+}
+
+/// What the server runs on, without secrets.
+pub(super) async fn server(State(app): State<App>, _: Platform) -> Reply {
+    let storage = std::env::var("FAY_STORAGE").unwrap_or_else(|_| "local".into());
+    let sending = (*app.platform).as_ref().map(|p| p.describe());
+    Ok(Json(json!({
+        "mode": if app.site.saas {"saas"} else {"self-hosted"},
+        "storage": {"backend": storage, "bucket": std::env::var("S3_BUCKET").ok().filter(|_| storage == "s3")},
+        "access": app.site.access(),
+        "platform_sending": sending,
+    })))
 }

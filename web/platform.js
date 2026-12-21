@@ -1,6 +1,7 @@
 // The platform console: every tenant's plan and limits, and sign-up settings.
 // Platform keys reach no mail and no tenant settings beyond these.
 import { badge, bytes, confirm, field, form, h, on, page, request, section, table, toast, when } from "./ui.js";
+import { providerName, providerSection, reportsSection, serverCard } from "./providers.js";
 
 const MB = 1048576;
 const PLANS = { trial: "Trial", free: "Free", custom: "Custom" };
@@ -24,7 +25,7 @@ async function tenants(key, [id], { reload, info }) {
   const { tenants: all } = await call("GET", "/tenants");
   const base = `#/platform/${key.key_id}/tenants`;
   const chosen = id && all.find((t) => t.tenant_id === id);
-  if (chosen) return tenant(chosen, call, base, reload);
+  if (chosen) return tenant(chosen, call, base, reload, await call("GET", `/tenants/${id}/sending`));
   const trials = all.filter((t) => t.plan === "trial").length;
   const suspended = all.filter((t) => t.suspended_at).length;
   const of = (used, limit, show = String) => limit == null ? show(used) : `${show(used)} of ${show(limit)}`;
@@ -35,12 +36,13 @@ async function tenants(key, [id], { reload, info }) {
     table(["Tenant", "Plan", "Storage", "Sent today", "Mailboxes", "Created"], all.map((t) => [
       h("div", { class: "min-w-0" }, h("a", { class: "font-medium", href: `${base}/${t.tenant_id}` }, t.name),
         t.owner_email && h("div", { class: "hint break-all" }, t.owner_email)),
-      h("div", { class: "space-y-1" }, planBadge(t), t.plan === "trial" && h("div", { class: "hint" }, "Ends ", when(t.trial_ends_at))),
+      h("div", { class: "space-y-1" }, planBadge(t), t.send_held_at && badge("Sending held", "bad"),
+        t.plan === "trial" && h("div", { class: "hint" }, "Ends ", when(t.trial_ends_at))),
       of(t.used_bytes, t.quota_bytes, bytes), of(t.sent_today, t.daily_recipients),
       of(t.mailboxes, t.max_mailboxes), when(t.created_at)]), "No tenants yet.")) };
 }
 
-function tenant(t, call, base, reload) {
+function tenant(t, call, base, reload, sent) {
   const save = async (changes, done) => {
     await call("PUT", "/tenants/" + t.tenant_id, changes);
     toast(done);
@@ -90,6 +92,12 @@ function tenant(t, call, base, reload) {
         : " Moving it to another plan, or a later trial end, also ends the pause."],
       !(t.plan === "trial" && new Date(t.trial_ends_at) <= new Date())
         && h("button", { class: "btn btn-primary", onclick: () => save({ paused: false }, "Pause ended").catch((e) => toast(e.message)) }, "End pause")),
+    section("Owner", "Sign-in links and account emails go to this address.",
+      form({ action: "Save owner", fields: [field({ label: "Owner email", name: "owner_email", type: "email", required: true, maxlength: "254",
+        value: t.owner_email ?? "", autocomplete: "off", hint: t.owner_email ? null : "None yet. Accounts made by an operator have no owner until you set one." })],
+      save: ({ owner_email }) => save({ owner_email: owner_email.trim().toLowerCase() }, "Owner email saved") })),
+    sending(t, save),
+    provider(t, call, reload, sent),
     t.suspended_at
       ? section("Suspended", ["Since ", when(t.suspended_at, true), ". Mail still arrives within the storage limit, but its keys, sessions and IMAP do not work."],
         h("button", { class: "btn btn-primary", onclick: () => save({ suspended: false }, "Suspension lifted").catch((e) => toast(e.message)) }, "Lift suspension"))
@@ -98,6 +106,29 @@ function tenant(t, call, base, reload) {
           if (await confirm({ title: `Suspend ${t.name}?`, text: "Everyone using this tenant loses access until you lift the suspension.", action: "Suspend tenant", danger: true }))
             save({ suspended: true }, "Tenant suspended").catch((e) => toast(e.message));
         } }, "Suspend tenant"))) };
+}
+
+/** Who sends this tenant's mail. The operator can give it its own provider. */
+function provider(t, call, reload, s) {
+  const apply = async (method, path, body, done) => {
+    await call(method, `/tenants/${t.tenant_id}${path}`, body);
+    toast(done);
+    reload();
+  };
+  const activate = "Run ./deploy relay on the server to activate it.";
+  const current = s.relay
+    ? h("p", { class: "mb-6 flex flex-wrap items-center gap-3" }, badge("Own provider", "info"), `${providerName(s.relay)}, changed `, when(s.relay.updated_at),
+      s.platform_sending && h("button", { class: "btn", onclick: async () => {
+        if (await confirm({ title: "Use the service's sending?", text: `${t.name} stops sending through its own provider. Its domains then need DKIM records for the service. ${activate}`, action: "Switch" }))
+          apply("DELETE", "/relay", undefined, `Switched. ${activate}`).catch((e) => toast(e.message));
+      } }, "Use the service's sending instead"))
+    : h("p", { class: "mb-6 flex flex-wrap items-center gap-3" },
+      s.platform_sending ? [badge("Service sending", "good"), "Sends through the service's own provider."] : [badge("Not set up", "warn"), "This tenant cannot send until it has a provider."]);
+  return [
+    providerSection(s.relay, [current, s.relay ? "Saving replaces its credentials." : "Give this tenant its own provider, for example a company that brings its own Amazon SES account.", " ", activate],
+      (body) => apply("PUT", "/relay", body, `Provider saved. ${activate}`)),
+    s.relay && reportsSection(s.callbacks, t.tenant_id, (body, done) => apply("PUT", "/callbacks", body, done)),
+  ];
 }
 
 function allowance(prefix, s) {
@@ -168,18 +199,58 @@ function productPage(key, s, reload) {
     } }));
 }
 
+const share = (n, of) => of ? `${+(n * 100 / of).toFixed(2)}%` : "0%";
+const REASONS = { bounces: "of too many hard bounces", complaints: "of too many spam complaints", operator: "you held it",
+  provider: "Amazon SES paused its SES tenant" };
+
+/** The last 7 days of sending, the ramp, and holding or releasing sending. */
+function sending(t, save) {
+  const x = t.sending ?? { recipients: 0, bounces: 0, complaints: 0 };
+  const act = (changes, done) => save(changes, done).catch((e) => toast(e.message));
+  const ramping = t.daily_limit < t.daily_recipients;
+  const stats = [`In the last 7 days${t.send_held_at ? "" : " (or since the last release)"}: ${x.recipients.toLocaleString()} recipients, `,
+    `${x.bounces.toLocaleString()} hard bounces (${share(x.bounces, x.recipients)}), `,
+    `${x.complaints.toLocaleString()} spam complaints (${share(x.complaints, x.recipients)}).`,
+    ramping ? ` New account: it can send ${t.daily_limit.toLocaleString()} a day for now, rising each week up to ${t.daily_recipients.toLocaleString()}.` : ""];
+  const lift = ramping && h("button", { class: "btn", onclick: () => act({ ramp_lifted: true }, "Full daily limit given") }, "Give full daily limit");
+  if (t.send_held_at) {
+    const hold = t.send_hold ?? {};
+    const counted = hold.reason === "provider"
+      ? `SES gave this cause: ${hold.cause ?? "none"}. Resume the tenant in the SES console; the hold then ends within ten minutes. `
+      : hold.reason !== "operator" && hold.recipients != null
+      ? `At the time, ${hold.bounces.toLocaleString()} hard bounces and ${hold.complaints.toLocaleString()} spam complaints came from ${hold.recipients.toLocaleString()} recipients. ` : "";
+    return section("Sending held", ["Since ", when(t.send_held_at), `, because ${REASONS[hold.reason] ?? "of a limit"}. `, counted,
+      "It can still receive and read mail. Releasing starts the 7-day count again. ", ...stats],
+      h("div", { class: "flex flex-wrap gap-3" },
+        h("button", { class: "btn btn-primary", onclick: () => act({ send_held: false }, "Sending released") }, "Release sending"), lift));
+  }
+  return section("Sending", stats, h("div", { class: "flex flex-wrap gap-3" },
+    h("button", { class: "btn btn-danger", onclick: async () => {
+      if (await confirm({ title: `Hold sending for ${t.name}?`, text: "Its mail stops going out, including mail already queued, until you release it. Its owner is emailed. Receiving and reading keep working.", action: "Hold sending", danger: true }))
+        act({ send_held: true }, "Sending held");
+    } }, "Hold sending"), lift));
+}
+
 function toggle(name, label, text, checked) {
   return h("label", { class: "flex items-start gap-3" },
     h("input", { type: "checkbox", name, value: "on", checked, class: "mt-1 shrink-0" }),
     h("span", {}, h("span", { class: "block font-medium" }, label), h("span", { class: "text-muted" }, text)));
 }
 
+/** What the server runs on. Set in its environment, so read-only here. */
 async function settings(key, _, { reload, info }) {
-  const s = await request(key, "GET", "platform/settings");
+  const [s, server, people] = await Promise.all([request(key, "GET", "platform/settings"), request(key, "GET", "platform/server"),
+    request(key, "GET", "platform/identities")]);
   const hosted = info.mode === "saas";
   const group = (title, text, fields) => h("fieldset", { class: "space-y-4" },
     h("legend", { class: "mb-1 text-base font-semibold" }, title), text && h("p", { class: "text-muted" }, text), fields);
   return { node: page("Platform settings",
+    h("div", { class: "mb-10" }, serverCard(server)),
+    h("div", { class: "mb-10" }, section("Sign-ins", `People who sign in with an email and password. Add someone with ./deploy invite. ${info.key_signin === false
+      ? "Signing in with a pasted key is off."
+      : "Pasted keys still sign in too. Set FAY_KEY_SIGNIN=off once everyone here has signed in with a password."}`,
+      table(["Email", "Password", "Last sign-in"], people.data.map((p) => [h("span", { class: "break-all" }, p.email),
+        p.password_set ? "Set" : badge("Link sent", "warn"), p.last_sign_in_at ? when(p.last_sign_in_at) : "Never"]), "Nobody yet."))),
     !hosted && h("p", { class: "notice mb-8 max-w-2xl" }, "This server runs self-hosted, so sign-up is off. Set FAY_MODE=saas to show the product page and let people sign up. The allowances below still apply when you put a tenant on Trial or Free."),
     form({ action: "Save settings", wide: true, fields: [h("div", { class: "grid max-w-3xl gap-10 md:grid-cols-2" },
       hosted && h("div", { class: "md:col-span-2" }, toggle("signups_open", "Allow sign-up", "Anyone with an email address can create an account from the product page.", s.signups_open)),
@@ -199,11 +270,34 @@ async function settings(key, _, { reload, info }) {
         field({ label: "Upgrade link", name: "upgrade_url", type: "url", value: s.upgrade_url ?? "", placeholder: "https://",
           hint: "The banner's Upgrade button. ?tenant= and the account's ID are added. Leave empty to show no button." }),
         field({ label: "Delete after days", name: "delete_paused_days", type: "number", min: "31", max: "3650", step: "1", value: s.delete_paused_days == null ? "" : String(s.delete_paused_days),
-          hint: "Counted from the pause. Owners are emailed 30, 7 and 1 day before, and upgrading cancels it. Leave empty to keep paused accounts forever." })]))],
+          hint: "Counted from the pause. Owners are emailed 30, 7 and 1 day before, and upgrading cancels it. Leave empty to keep paused accounts forever." })]),
+      group("Sending holds", hosted
+        ? "Holds an account's sending when too many of its recipients in the last 7 days bounce or complain. Receiving and reading keep working, and the owner is emailed. You release it on the tenant's page."
+        : "Holds only run when FAY_MODE=saas.", [
+        field({ label: "Hold at hard bounces, %", name: "hold_bounce_percent", type: "number", min: "0.01", max: "100", step: "0.01",
+          value: s.hold_bounce_percent == null ? "" : String(s.hold_bounce_percent), hint: "Leave empty for no bounce check." }),
+        field({ label: "Hold at spam complaints, %", name: "hold_complaint_percent", type: "number", min: "0.001", max: "100", step: "0.001",
+          value: s.hold_complaint_percent == null ? "" : String(s.hold_complaint_percent), hint: "Leave empty for no complaint check." }),
+        field({ label: "Recipients before checking", name: "hold_min_recipients", type: "number", min: "1", step: "1", required: true,
+          value: String(s.hold_min_recipients), hint: "Fewer recipients than this in 7 days never cause a hold." }),
+        field({ label: "Complaints before checking", name: "hold_min_complaints", type: "number", min: "1", max: "1000", step: "1", required: true,
+          value: String(s.hold_min_complaints) }),
+        field({ label: "Alert address", name: "alert_email", type: "email", value: s.alert_email ?? "",
+          hint: "Told about every automatic hold. Needs the system send key." })]),
+      group("New accounts", "Limits how much a new account can send while it builds a record.", [
+        field({ label: "Ramp-up days", name: "ramp_days", type: "number", min: "1", max: "365", step: "1",
+          value: s.ramp_days == null ? "" : String(s.ramp_days), hint: "For accounts made after you turn it on, counted from when each was made. Leave empty for no ramp." }),
+        field({ label: "First week's daily limit", name: "ramp_daily_recipients", type: "number", min: "1", step: "1", required: true,
+          value: String(s.ramp_daily_recipients), hint: "Doubles every week of the ramp. The plan's daily limit still applies when it is lower." })]))],
     save: async (v) => {
       const body = { trial_days: Number(v.trial_days), free_enabled: v.free_enabled === "on", send_only_addresses: Number(v.send_only_addresses),
         pause_grace_days: Number(v.pause_grace_days), upgrade_url: v.upgrade_url.trim() || null,
-        delete_paused_days: v.delete_paused_days === "" ? null : Number(v.delete_paused_days) };
+        delete_paused_days: v.delete_paused_days === "" ? null : Number(v.delete_paused_days),
+        hold_bounce_percent: v.hold_bounce_percent === "" ? null : Number(v.hold_bounce_percent),
+        hold_complaint_percent: v.hold_complaint_percent === "" ? null : Number(v.hold_complaint_percent),
+        hold_min_recipients: Number(v.hold_min_recipients), hold_min_complaints: Number(v.hold_min_complaints),
+        alert_email: v.alert_email.trim() || null, ramp_days: v.ramp_days === "" ? null : Number(v.ramp_days),
+        ramp_daily_recipients: Number(v.ramp_daily_recipients) };
       if (hosted) body.signups_open = v.signups_open === "on";
       for (const p of ["trial", "free"]) Object.assign(body, {
         [p + "_quota_bytes"]: Math.round(Number(v[p + "_mb"]) * MB), [p + "_daily_recipients"]: Number(v[p + "_daily_recipients"]),
