@@ -124,10 +124,12 @@ async function domains(key, _, { reload }) {
           SENDING[x.ses_state] && badge(...SENDING[x.ses_state]),
           !x.verified_at && h("span", { class: "ml-auto" }, button("Verify", () => change("Domain verified", "POST", `/domains/${x.domain}/verify`)))),
         records(x, d.access).length > 0 && h("div", { class: "space-y-3" },
-          h("p", { class: "text-muted" }, x.verified_at ? "Keep this record at your DNS provider." : "Add these records at your DNS provider, then verify."),
-          records(x, d.access).map(record))),
+          h("p", { class: "text-muted" }, !x.verified_at ? "Add these records at your DNS provider, then verify."
+            : x.ses_state === "pending" ? "Add the DKIM records below at your DNS provider."
+            : records(x, d.access).length > 1 ? "Keep these records at your DNS provider." : "Keep this record at your DNS provider."),
+          records(x, d.access).map(record)),
         x.ses_state === "pending" && h("p", { class: "hint" }, "Sending starts once the DKIM records are found. This is checked every few minutes."),
-        x.ses_state === "conflict" && h("p", { class: "hint" }, "This domain is already set up for sending elsewhere on this service, so it cannot send from here. Contact the service.")))
+        x.ses_state === "conflict" && h("p", { class: "hint" }, "This domain is already set up for sending elsewhere on this service, so it cannot send from here. Contact the service."))))
         : h("p", { class: "text-muted" }, "No domains yet. Add the first one below.")),
     section("Add a domain", null, form({ action: "Add domain",
       fields: [field({ label: "Domain", name: "domain", required: true, placeholder: "example.com", autocomplete: "off", spellcheck: "false" })],
