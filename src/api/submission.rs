@@ -54,17 +54,28 @@ const PAUSED_TEXT: &str = "This account is paused. Sign in to the dashboard to u
 pub async fn login(pool: &PgPool, user: &str, password: &str) -> Result<AppLogin, LoginError> {
     let user = user.trim().to_ascii_lowercase();
     let token = password.trim();
-    let tenant = token_tenant(token).ok_or(LoginError::Invalid)?;
     let failed = |_| LoginError::Refused("Temporary problem. Try again shortly");
+    // A mail-app key, or a mailbox user's own password.
+    let (tenant, person) = match token_tenant(token) {
+        Some(tenant) => (tenant, None),
+        None => match super::accounts::app_password(pool, &user, password)
+            .await
+            .map_err(failed)?
+        {
+            super::AppPassword::Found(tenant, key) => (tenant, Some(key)),
+            _ => return Err(LoginError::Invalid),
+        },
+    };
     let mut tx = db::begin(pool, tenant).await.map_err(failed)?;
     let row: Option<(Uuid, Uuid, String, bool, bool, bool, bool)> = sqlx::query_as(&format!(
         "UPDATE api_keys k SET last_used_at=now() FROM mailboxes m, tenants t
-        WHERE k.tenant_id=$1 AND k.digest=$2 AND {ALLOWED}
+        WHERE k.tenant_id=$1 AND CASE WHEN $3::uuid IS NULL THEN k.digest=$2 ELSE k.key_id=$3 END AND {ALLOWED}
         RETURNING k.key_id,m.mailbox_id,m.address,m.active AND m.imap,t.suspended_at IS NOT NULL,k.can_send,
             t.paused_at IS NOT NULL"
     ))
     .bind(tenant)
     .bind(Sha256::digest(token.as_bytes()).to_vec())
+    .bind(person)
     .fetch_optional(&mut *tx)
     .await
     .map_err(|_| LoginError::Refused("Temporary problem. Try again shortly"))?;

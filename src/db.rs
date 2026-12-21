@@ -114,7 +114,9 @@ pub async fn migrate() -> Result<()> {
             fay_ses_domain_seen(uuid,text,text,text[]),fay_ses_status(uuid,text,text),
             fay_ses_cleanups(),fay_ses_cleaned(bigint),fay_identity_password(text),
             fay_identity_attempt(uuid,boolean),fay_identity_keys(uuid),fay_password_token(text,bytea),
-            fay_set_password(bytea,text),fay_password_link(bytea),fay_tenant_people(uuid),fay_identities() TO {role};
+            fay_set_password(bytea,text),fay_password_link(bytea),fay_tenant_people(uuid),fay_identities(),
+            fay_password_reset(text,bytea,integer),fay_identity_ensure(text,text),fay_key_identity(uuid,uuid),
+            fay_account_password(uuid,text),fay_account_recovery(uuid,text),fay_tenant_members(uuid) TO {role};
         GRANT SELECT,INSERT,UPDATE ON sends,callback_settings TO {role};
         GRANT SELECT,INSERT ON send_events TO {role};
         GRANT SELECT,INSERT,DELETE ON suppressions TO {role};

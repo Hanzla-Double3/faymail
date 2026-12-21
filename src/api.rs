@@ -5,6 +5,7 @@ mod holds;
 mod mail;
 mod mcp;
 mod notifications;
+mod people;
 mod platform;
 mod send;
 mod ses_sync;
@@ -12,7 +13,7 @@ mod session;
 mod signup;
 pub mod submission;
 use crate::db::{self, Tx};
-pub use accounts::invite;
+pub use accounts::{AppPassword, app_password, invite};
 use axum::{
     Json, Router,
     extract::{DefaultBodyLimit, FromRequestParts, Path, State},
@@ -503,6 +504,12 @@ pub async fn run() -> anyhow::Result<()> {
         .route("/v1/password/link", post(accounts::link))
         .route("/v1/password/forgot", post(accounts::forgot))
         .route("/v1/platform/identities", get(accounts::identities))
+        .route("/v1/account", get(people::account))
+        .route("/v1/account/password", put(people::password))
+        .route("/v1/account/recovery", put(people::recovery))
+        .route("/v1/admin/people", post(people::add))
+        .route("/v1/admin/people/{id}", delete(people::remove))
+        .route("/v1/admin/people/{id}/link", post(people::send_link))
         .route("/v1/signin/email", post(signup::sign_in))
         .route("/v1/signin/email/complete", post(signup::enter))
         .route(

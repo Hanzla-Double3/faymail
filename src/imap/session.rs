@@ -395,13 +395,23 @@ where
             return no("[AUTHENTICATIONFAILED] Too many failed logins. Try again later");
         }
         let user = String::from_utf8_lossy(user).trim().to_ascii_lowercase();
-        let token = String::from_utf8_lossy(password).trim().to_string();
-        let found = match parse_token(&token) {
-            Some(tenant) => {
+        let raw = String::from_utf8_lossy(password).to_string();
+        let token = raw.trim().to_string();
+        // A mail-app key, or a mailbox user's own password.
+        let target = match parse_token(&token) {
+            Some(tenant) => Some((tenant, None)),
+            None => match crate::api::app_password(&self.shared.pool, &user, &raw).await? {
+                crate::api::AppPassword::Found(tenant, key) => Some((tenant, Some(key))),
+                _ => None,
+            },
+        };
+        let found = match target {
+            Some((tenant, person)) => {
                 let mut tx = db::begin(&self.shared.pool, tenant).await?;
                 let row: Option<(Uuid, Uuid, String, bool, bool, bool)> = sqlx::query_as(
                     "UPDATE api_keys k SET last_used_at=now() FROM mailboxes m, tenants t
-                    WHERE k.tenant_id=$1 AND k.digest=$2 AND k.scope='mail:imap' AND k.revoked_at IS NULL
+                    WHERE k.tenant_id=$1 AND CASE WHEN $3::uuid IS NULL THEN k.digest=$2 ELSE k.key_id=$3 END
+                    AND k.scope='mail:imap' AND k.revoked_at IS NULL
                     AND (k.expires_at IS NULL OR k.expires_at>now())
                     AND m.tenant_id=k.tenant_id AND m.mailbox_id=k.mailbox_id AND t.tenant_id=k.tenant_id
                     RETURNING k.key_id,m.mailbox_id,m.address,m.active AND m.imap,t.suspended_at IS NOT NULL,
@@ -409,6 +419,7 @@ where
                 )
                 .bind(tenant)
                 .bind(Sha256::digest(token.as_bytes()).to_vec())
+                .bind(person)
                 .fetch_optional(&mut *tx)
                 .await?;
                 match row {

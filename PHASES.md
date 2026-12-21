@@ -303,3 +303,17 @@ The first of four steps that replace pasted keys as the way people sign in. API 
 Next: mailbox users with the same password for mail apps (L2), email-code two-step sign-in (L3), and hosted sign-up with a password (L4).
 
 **Evidence** — The [SaaS suite](tests/saas.py) checks invitations, link use and reuse, every password rule, sign-in for both a tenant and the console, case-insensitive addresses, that the bound keys stay out of the key list and cannot be revoked as keys, lockout, reset by email, sessions ending on a new password, and `FAY_KEY_SIGNIN=off`. The [dashboard suite](tests/dashboard.py) signs in with a password in the browser, chooses a password from a link and checks the sign-in, key and reset pages at desktop and phone widths. Unit tests cover the password rules and hashing.
+
+## Phase 21 · People and mailbox users · Complete locally
+
+Step two of the login rework.
+
+- A **People** page lists who signs in to a tenant. Admins add other admins by email, and mailbox users who sign in as a mailbox's address.
+- A mailbox user's password also signs in IMAP and SMTP for that mailbox. Wrong passwords there count toward the same lock as the dashboard. Mail-app keys never open a browser session.
+- New people get a link to choose a password. It is emailed to the recovery address, or the sign-in address without one. When the server cannot send mail and the person signs in nowhere else, the link is shown to the admin once instead. **Send password link** only ever emails.
+- **Forgot password?** for a mailbox goes to its recovery address.
+- **Your account** changes the person's password (which signs them out everywhere) and recovery address (which needs the password and tells the old address).
+- Removing a person takes away their access to this tenant only.
+- Also fixed: link requests cleaned up every link older than a day, which would have cut invitation links short.
+
+**Evidence** — The [IMAP suite](tests/imap.py) signs in to IMAP and SMTP with a mailbox user's password, refuses it for another mailbox and after removal, and adds the person back without a new link. The [SaaS suite](tests/saas.py) covers adding admins and mailbox users, links at recovery addresses, refusals, removing others but not oneself, account settings with the current password, the notice to the old recovery address, and a password change ending sessions. The [dashboard suite](tests/dashboard.py) adds a mailbox user and changes a recovery address in the browser, and renders both pages at both widths.
