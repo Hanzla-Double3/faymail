@@ -51,7 +51,7 @@ Pick FayMail when you want an API-first mail service on your own domain and serv
 - **Storage** — Raw mail stays on local disk or in a private S3-compatible bucket.
 - **Mail apps, if you want them** — Turn on IMAP and SMTP submission next to the API, and connect Outlook, Apple Mail, Thunderbird or a phone to chosen mailboxes with their own mail-app passwords. Mail sent from an app follows the same limits, suppressions and delivery tracking as the API.
 - **AI assistants** — A built-in MCP server at `/mcp` lets ChatGPT, Claude or another assistant set up domains, create addresses, send and read mail with a scoped key. The dashboard's **Copy for AI** button gives an assistant your domains and DNS records without any keys.
-- **Hosted mode** — Set `FAY_MODE=saas` for a product page with your own plan cards and footer links, sign-up by email, trials, a free allowance or a pause with an upgrade link when a trial ends, monthly sending limits and an operator console.
+- **Hosted mode** — Set `FAY_MODE=saas` for a product page with your own plan cards and footer links, sign-up with a confirmed email and a password, trials, a free allowance or a pause with an upgrade link when a trial ends, monthly sending limits and an operator console.
 - **Operations** — One script installs, upgrades, backs up and restores a server.
 
 IMAP has only the inbox: no folders and no saving sent copies yet. There is no spam filter, virus scanner or billing. Outgoing mail cannot have custom headers. BCC is available from mail apps only.

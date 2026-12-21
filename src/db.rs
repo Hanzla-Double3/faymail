@@ -118,7 +118,8 @@ pub async fn migrate() -> Result<()> {
             fay_password_reset(text,bytea,integer),fay_identity_ensure(text,text),fay_key_identity(uuid,uuid),
             fay_account_password(uuid,text),fay_account_recovery(uuid,text),fay_tenant_members(uuid),
             fay_two_factor(uuid),fay_code_start(uuid,text,bytea,bytea),fay_code_check(bytea,text,bytea,bytea),
-            fay_two_factor_on(uuid,bytea[]),fay_two_factor_off(uuid),fay_two_factor_reset(uuid,uuid) TO {role};
+            fay_two_factor_on(uuid,bytea[]),fay_two_factor_off(uuid),fay_two_factor_reset(uuid,uuid),
+            fay_signup_link(bytea),fay_owner_identity(text,text) TO {role};
         GRANT SELECT,INSERT,UPDATE ON sends,callback_settings TO {role};
         GRANT SELECT,INSERT ON send_events TO {role};
         GRANT SELECT,INSERT,DELETE ON suppressions TO {role};

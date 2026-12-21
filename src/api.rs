@@ -483,6 +483,7 @@ pub async fn run() -> anyhow::Result<()> {
         )
         .route("/v1/admin/relay", put(admin::relay))
         .route("/v1/admin/keys", post(admin::issue))
+        .route("/v1/admin/keys/admin", post(admin::admin_key))
         .route("/v1/admin/keys/{id}", delete(admin::revoke))
         .route("/v1/admin/sending", put(admin::sending))
         .route("/v1/admin/server", get(admin::server))
@@ -499,6 +500,7 @@ pub async fn run() -> anyhow::Result<()> {
         .route("/v1/send/{id}", get(send::status))
         .route("/v1/info", get(signup::info))
         .route("/v1/signup", post(signup::sign_up))
+        .route("/v1/signup/link", post(signup::link))
         .route("/v1/signup/complete", post(signup::join))
         .route("/v1/signin", post(accounts::sign_in))
         .route("/v1/signin/code", post(two_factor::sign_in))
@@ -526,8 +528,6 @@ pub async fn run() -> anyhow::Result<()> {
             "/v1/admin/people/{id}/two-factor",
             delete(two_factor::reset),
         )
-        .route("/v1/signin/email", post(signup::sign_in))
-        .route("/v1/signin/email/complete", post(signup::enter))
         .route(
             "/v1/platform/session",
             post(platform::open).delete(platform::close),

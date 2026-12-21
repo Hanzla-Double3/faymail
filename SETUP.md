@@ -76,6 +76,7 @@ All admin paths require the tenant's admin key. Never pass a tenant ID in the re
 | PUT /v1/admin/quota | `{"quota_bytes":1073741824}` |
 | PUT /v1/admin/mailboxes/{id} | Replace settings with `{"active":true,"quota_bytes":null}`. Null or omitted quota clears the mailbox cap |
 | PUT /v1/admin/relay | Self-hosted only; in hosted mode the operator sets it from the console. Resend uses `{"provider":"resend","password":"API_KEY"}`. SES uses `{"provider":"ses","region":"us-east-1","username":"SMTP_USER","password":"SMTP_PASSWORD"}` |
+| POST /v1/admin/keys/admin | `{"password":"..."}` from a signed-in admin's dashboard session only; returns a new admin key once |
 | DELETE /v1/admin/keys/{id} | Revoke a key by its UUID |
 
 Use positive integer byte limits. The tenant cap always applies. Delivery checks both limits atomically. Relay credentials are encrypted with XChaCha20-Poly1305 and bound to tenant, provider and region. Saving settings does not contact the provider. They take effect after `./relay apply`, described in [section 6](#6-send). Until then the dashboard's Sending page shows the provider as **Waiting for relay restart**, and the Server page lists the commands. Credentials cannot contain quotes, backslashes, dollar signs or braces.
@@ -341,7 +342,7 @@ FAY_MODE=saas FAY_PUBLIC_URL=http://localhost:8080 FAY_SYSTEM_SEND_KEY=fs_... fa
 faymail platform-key
 ```
 
-`FAY_PUBLIC_URL` is the address put into emailed links. `FAY_SYSTEM_SEND_KEY` is an ordinary send key for the mailbox that sends sign-up and sign-in mail. `platform-key` prints the operator's key once, for programs. To sign in to the console with a password, run `faymail invite you@example.org --operator` (add `--print` to print the link instead of emailing it). Turn on two-step sign-in afterwards in **Your account**; it needs `FAY_SYSTEM_SEND_KEY`. In the console you can open sign-up, set trial and free allowances, and write the product page's plan cards and footer links. Revoke it with `faymail platform-key revoke KEY_ID`. `FAY_PRODUCT_NAME` renames the product page.
+`FAY_PUBLIC_URL` is the address put into emailed links. `FAY_SYSTEM_SEND_KEY` is an ordinary send key for the mailbox that sends sign-up links, password links and sign-in codes. `platform-key` prints the operator's key once, for programs. To sign in to the console with a password, run `faymail invite you@example.org --operator` (add `--print` to print the link instead of emailing it). Turn on two-step sign-in afterwards in **Your account**; it needs `FAY_SYSTEM_SEND_KEY`. In the console you can open sign-up, set trial and free allowances, and write the product page's plan cards and footer links. Revoke it with `faymail platform-key revoke KEY_ID`. `FAY_PRODUCT_NAME` renames the product page.
 
 ## 9. AI assistants (MCP)
 

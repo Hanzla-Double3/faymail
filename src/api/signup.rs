@@ -1,9 +1,9 @@
-//! Hosted mode: sign-up and sign-in by email link. Links carry a random token
-//! in the URL fragment, so it never reaches server logs. The database keeps
-//! only its digest, for one hour and one use.
-use super::*;
+//! Hosted mode: sign-up by email link, then a password. Links carry a random
+//! token in the URL fragment, so it never reaches server logs. The database
+//! keeps only its digest, for one hour and one use.
+use super::{accounts, *};
 use crate::limit;
-use axum::Extension;
+use axum::{Extension, response::AppendHeaders};
 use std::{
     collections::HashMap,
     net::IpAddr,
@@ -128,7 +128,7 @@ pub(super) async fn sign_up(
             format!("Your {name} account"),
             format!(
                 "Someone asked to create a {name} account for this address, which already has one.\n\n\
-                To sign in, open {url}/app#/signin and choose \"Email me a link\".\n\n\
+                To sign in, open {url}/app and use your password. If you don't have one yet, choose \"Forgot password?\".\n\n\
                 If this was not you, you can ignore this message."
             ),
         ),
@@ -149,14 +149,38 @@ pub(super) type Accepted = Result<(StatusCode, Json<Value>), Error>;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+pub(super) struct Link {
+    token: String,
+}
+
+/// The address a sign-up link confirms, and whether it already has a
+/// password, so the page asks for the right one.
+pub(super) async fn link(State(app): State<App>, Json(req): Json<Link>) -> Reply {
+    hosted(&app)?;
+    let digest = token_digest(&req.token)?;
+    let row: Option<(String, bool)> =
+        sqlx::query_as("SELECT email,has_password FROM fay_signup_link($1)")
+            .bind(digest)
+            .fetch_optional(&app.pool)
+            .await?;
+    let (email, has_password) = row.ok_or(Error(StatusCode::GONE, "link_expired"))?;
+    Ok(Json(json!({"email":email,"has_password":has_password})))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(super) struct Join {
     token: String,
     name: String,
+    password: String,
 }
 
-/// Uses a sign-up link: creates the tenant, its first admin key and a session.
+/// Uses a sign-up link: creates the tenant and signs its owner in with a
+/// password. Someone who already signs in here confirms their password
+/// instead of choosing one. An admin key for programs is returned once.
 pub(super) async fn join(
     State(app): State<App>,
+    Extension(client): Extension<limit::Client>,
     Json(req): Json<Join>,
 ) -> Result<impl IntoResponse, Error> {
     hosted(&app)?;
@@ -165,6 +189,29 @@ pub(super) async fn join(
     if name.is_empty() || name.chars().count() > 120 || name.chars().any(char::is_control) {
         return Err(INVALID);
     }
+    let row: Option<(String, bool)> =
+        sqlx::query_as("SELECT email,has_password FROM fay_signup_link($1)")
+            .bind(&digest)
+            .fetch_optional(&app.pool)
+            .await?;
+    let (email, has_password) = row.ok_or(Error(StatusCode::GONE, "link_expired"))?;
+    let hash = if has_password {
+        accounts::throttle(&client)?;
+        let stored: Option<String> =
+            sqlx::query_scalar("SELECT password_hash FROM fay_identity_password($1)")
+                .bind(&email)
+                .fetch_optional(&app.pool)
+                .await?;
+        if req.password.len() > 1024 || !accounts::checks(req.password, stored).await {
+            return Err(Error(StatusCode::FORBIDDEN, "wrong_password"));
+        }
+        None
+    } else {
+        if let Some(reason) = accounts::weak(&req.password, &email) {
+            return Err(Error(StatusCode::BAD_REQUEST, reason));
+        }
+        Some(accounts::hash_async(req.password).await?)
+    };
     let tenant = Uuid::new_v4();
     let mut tx = db::begin(&app.pool, tenant).await?;
     let owner: Option<String> = sqlx::query_scalar("SELECT fay_sign_up($1,$2,$3)")
@@ -176,120 +223,26 @@ pub(super) async fn join(
     if owner.is_none() {
         return Err(Error(StatusCode::GONE, "link_expired"));
     }
-    let key = db::issue(&mut tx, tenant, None, "admin", false, None).await?;
-    let id: Uuid = key["key_id"]
-        .as_str()
-        .and_then(|k| k.parse().ok())
-        .ok_or(INVALID)?;
-    sqlx::query("INSERT INTO audit_events(tenant_id,actor,action,subject) VALUES($1,$2,'tenant.signed_up',$2::text)")
-        .bind(tenant)
-        .bind(id)
-        .execute(&mut *tx)
-        .await?;
-    let mut g = Grant {
-        tx,
-        tenant,
-        key: id,
-        mailbox: None,
-        scope: "admin".into(),
-        push: false,
-        // Signing in is allowed while paused. Later requests check the pause.
-        paused: super::Pause::No,
-    };
-    let cookie = session::start(&mut g).await?;
-    let mut value = g.describe().await?;
-    value["token"] = key["token"].clone();
-    Ok(([cookie], g.finish(value).await?))
-}
-
-/// Sends a sign-in link to an account owner. Unknown addresses get nothing,
-/// and the answer is the same.
-pub(super) async fn sign_in(
-    State(app): State<App>,
-    Extension(client): Extension<limit::Client>,
-    Json(req): Json<Address>,
-) -> Accepted {
-    let url = hosted(&app)?.to_string();
-    let address = email(&req.email).ok_or(INVALID)?;
-    throttle(client)?;
-    let (token, digest) = new_token();
-    let status: String = sqlx::query_scalar("SELECT fay_email_token($1,$2,'signin')")
-        .bind(&address)
-        .bind(&digest)
-        .fetch_one(&app.pool)
-        .await?;
-    match status.as_str() {
-        "throttled" => return Err(Error(StatusCode::TOO_MANY_REQUESTS, "too_many_links")),
-        "existing" => {
-            let name = &app.site.name;
-            let text = format!(
-                "Open this link to sign in to {name}:\n\n{url}/app#/enter/{token}\n\n\
-                The link works once, within one hour. If you did not ask for it, ignore this message."
-            );
-            let key = format!("faymail-signin-{}", hex::encode(&digest[..16]));
-            send::system(&app, &address, &format!("Sign in to {name}"), &text, key).await?;
-        }
-        _ => (),
-    }
-    Ok((StatusCode::ACCEPTED, Json(json!({"sent":true}))))
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct Link {
-    token: String,
-}
-
-/// Uses a sign-in link. The browser gets a session for a new admin key that
-/// expires with it, so the owner never handles a key.
-pub(super) async fn enter(
-    State(app): State<App>,
-    Json(req): Json<Link>,
-) -> Result<impl IntoResponse, Error> {
-    hosted(&app)?;
-    let digest = token_digest(&req.token)?;
-    // The tenant is unknown until the token is used.
-    let mut tx = app.pool.begin().await?;
-    let tenant: Option<Uuid> = sqlx::query_scalar("SELECT fay_sign_in($1)")
-        .bind(&digest)
+    let identity: Uuid = sqlx::query_scalar("SELECT fay_owner_identity($1,$2)")
+        .bind(&email)
+        .bind(hash)
         .fetch_one(&mut *tx)
         .await?;
-    let tenant = tenant.ok_or(Error(StatusCode::GONE, "link_expired"))?;
-    sqlx::query("SELECT set_config('fay.tenant',$1,true)")
-        .bind(tenant.to_string())
-        .execute(&mut *tx)
-        .await?;
-    let suspended: bool =
-        sqlx::query_scalar("SELECT suspended_at IS NOT NULL FROM tenants WHERE tenant_id=$1")
-            .bind(tenant)
-            .fetch_one(&mut *tx)
-            .await?;
-    if suspended {
-        return Err(SUSPENDED);
-    }
-    let key = db::issue(&mut tx, tenant, None, "admin", false, Some(12 * 3600)).await?;
-    let id: Uuid = key["key_id"]
-        .as_str()
-        .and_then(|k| k.parse().ok())
-        .ok_or(INVALID)?;
-    sqlx::query("INSERT INTO audit_events(tenant_id,actor,action,subject) VALUES($1,$2,'admin.email_sign_in',$2::text)")
-        .bind(tenant)
-        .bind(id)
-        .execute(&mut *tx)
-        .await?;
-    let mut g = Grant {
-        tx,
-        tenant,
-        key: id,
-        mailbox: None,
-        scope: "admin".into(),
-        push: false,
-        // Signing in is allowed while paused. Later requests check the pause.
-        paused: super::Pause::No,
-    };
-    let cookie = session::start(&mut g).await?;
-    let value = g.describe().await?;
-    Ok(([cookie], g.finish(value).await?))
+    let key: Uuid = sqlx::query_scalar(
+        "INSERT INTO api_keys(tenant_id,scope,prefix,digest,identity_id) VALUES($1,'admin','sign-in',$2,$3) RETURNING key_id",
+    )
+    .bind(tenant)
+    .bind(Sha256::digest(rand::random::<[u8; 32]>()).to_vec())
+    .bind(identity)
+    .fetch_one(&mut *tx)
+    .await?;
+    admin::audit(&mut tx, tenant, Some(key), "tenant.signed_up", &email).await?;
+    tx.commit().await?;
+    let (cookies, keys) = accounts::open(&app.pool, identity).await?;
+    Ok((
+        AppendHeaders(cookies),
+        Json(json!({"tenant_id":tenant,"keys":keys})),
+    ))
 }
 
 /// Emails owners a week and a day before a trial ends in a pause, and when

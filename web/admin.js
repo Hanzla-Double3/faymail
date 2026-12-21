@@ -1,6 +1,6 @@
 // Tenant administration. Every page reads one overview and reloads after changes.
 import {
-  badge, button, bytes, confirm, copyButton, field, form, h, on, page, reason, request, secret, section, seen, status, table, toast, when,
+  ApiError, badge, button, bytes, confirm, copyButton, field, form, h, on, page, reason, request, secret, section, seen, status, table, toast, when,
 } from "./ui.js";
 import { prompt, records } from "./assist.js";
 import { providerName, providerSection, relayStatus, reportsSection, serverCard } from "./providers.js";
@@ -307,14 +307,39 @@ function issueForm(boxes, call, signIn) {
   return h("div", { class: "space-y-4" }, node, shown);
 }
 
+/** An admin key for programs. Only a person signed in with a password makes one, typing it again. */
+function adminKeyForm(call) {
+  const shown = h("div", {});
+  const node = form({ action: "Create admin key",
+    fields: [field({ label: "Your password", name: "password", type: "password", required: true, autocomplete: "current-password",
+      hint: "Type it again to confirm it is you." })],
+    save: async ({ password }, el) => {
+      const key = await call("POST", "/keys/admin", { password }).catch((e) => {
+        throw e.code === "wrong_password" ? new ApiError(e.status, "not_your_password") : e;
+      });
+      el.reset();
+      const box = secret({ title: "New admin key", value: key.token,
+        text: "It manages domains, mailboxes and other keys, but cannot read mail. Copy it into the program or a password manager now. It is not shown again." });
+      shown.replaceChildren(box);
+      // Bring the key into view, ready to copy.
+      box.scrollIntoView({ block: "nearest" });
+      box.querySelector("button")?.focus();
+    } });
+  return h("div", { class: "space-y-4" }, node, shown);
+}
+
 async function keys(key, _, { reload, signIn }) {
-  const { base, call, change } = context(key, reload), d = await call("GET", "");
+  const { base, call, change } = context(key, reload);
+  // Pasted keys have no person behind them, so they cannot make admin keys.
+  const [d, person] = await Promise.all([call("GET", ""), request(key, "GET", "account").then(() => true, () => false)]);
   const active = d.mailboxes.filter((m) => m.active);
   const old = d.keys.filter((k) => !live(k));
   return { node: page("Keys",
-    section("Active keys", "Admin keys change settings and cannot read mail. An operator issues them with the admin-key command.", keyTable(d.keys.filter(live), d, { change })),
+    section("Active keys", "Admin keys let programs change settings. They cannot read mail.", keyTable(d.keys.filter(live), d, { change })),
     section("Create a mailbox key", "Each key opens one mailbox, for reading or for sending.", active.length ? issueForm(active, call, signIn)
       : h("p", { class: "text-muted" }, "First ", h("a", { href: base + "mailboxes" }, "create a mailbox"), ".")),
+    section("Create an admin key", person ? "For a program that manages this account: domains, mailboxes and keys."
+      : "Sign in with your email and password to create admin keys.", person && adminKeyForm(call)),
     old.length > 0 && section("Revoked and expired", null, keyTable(old, d, { change }))) };
 }
 

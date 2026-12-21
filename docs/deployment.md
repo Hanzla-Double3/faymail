@@ -57,7 +57,7 @@ FAY_PUBLIC_URL=https://mail.example.org
 FAY_PRODUCT_NAME=Example Mail
 ```
 
-Create a tenant for yourself, a mailbox such as `hello@example.org` and a send key for it, then add `FAY_SYSTEM_SEND_KEY=` with that key and run `./deploy up` again. Sign-up and sign-in emails come from that mailbox. Run `./deploy invite you@example.org --operator`, choose a password from the emailed link, and open sign-up on the Platform settings page. Sign-up stays closed until you do.
+Create a tenant for yourself, a mailbox such as `hello@example.org` and a send key for it, then add `FAY_SYSTEM_SEND_KEY=` with that key and run `./deploy up` again. Sign-up links, password links and sign-in codes come from that mailbox. Run `./deploy invite you@example.org --operator`, choose a password from the emailed link, and open sign-up on the Platform settings page. Sign-up stays closed until you do.
 
 When **Offer a free allowance** is off, accounts pause at the end of their trial. Owners are emailed a week and a day before, and when it happens. A paused account can sign in and read its mail for a grace period (30 days by default), but cannot send or change anything. After the grace period, new mail is deferred and later bounced. Nothing is deleted unless you set **Delete after days**. Then owners are warned 30, 7 and 1 day before, and the account is deleted with its mail. Paying, or any plan change, cancels it. Run `./relay apply` after an account with relay settings is deleted. Set **Upgrade link** on the Platform settings page to your billing page: the dashboard shows it on every page of a paused account, with `?tenant=` and the account's ID added. After payment, your billing system ends the pause with `PUT /v1/platform/tenants/{id}` and a new plan, or `{"paused": false}`.
 
@@ -218,7 +218,7 @@ Then run `./deploy up` and `./deploy relay`. Run `./deploy relay` again after ro
 | Follow logs | `./deploy compose logs -f api maddy` |
 | Check stored mail and secrets | `./deploy verify` |
 | Let someone sign in to the dashboard | `./deploy invite EMAIL [--operator] [--tenant TENANT_UUID]... [--print]` |
-| Issue another admin key | `./deploy admin-key TENANT_UUID` |
+| Issue another admin key | `./deploy admin-key TENANT_UUID`, or **Keys → Create an admin key** in the dashboard |
 | Issue or revoke the operator's platform key | `./deploy platform-key`, `./deploy platform-key revoke KEY_ID` |
 | Stop everything | `./deploy compose down` |
 

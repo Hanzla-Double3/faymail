@@ -333,3 +333,16 @@ Step three of the login rework.
 - Also: behind Cloudflare or another CDN, the bundled Caddy takes the real client address from `FAY_CLIENT_IP_HEADER`, trusted only from `FAY_TRUSTED_PROXIES`, so sign-in and request limits apply per client and not to the CDN's shared addresses. Without them nobody is trusted. The deployment guide shows the same settings for your own proxy.
 
 **Evidence** — The [SaaS suite](tests/saas.py) turns it on with a confirmation code, signs in with emailed codes and with loosely typed backup codes, refuses a reused backup code, ends a challenge after five wrong codes, stops sending past five codes an hour while backup codes still work, stops a reset link at the second step, renews backup codes, and checks the admin reset (refused for someone who also runs another account), the operator reset, turning it off oneself, and each notice email. The [dashboard suite](tests/dashboard.py) checks that the account page says it is unavailable without system mail. A unit test covers reading codes and backup codes. The [IMAP suite](tests/imap.py) sends 96 wrong passwords from 48 addresses at once and checks that the process stays under 120 MiB; before the fix one such wave took it past 600 MiB. A unit test checks that hashes made before and after the change verify both ways.
+
+## Phase 23 · Hosted sign-up with a password · Complete locally
+
+The last step of the login rework. Sign-up stays closed on hosted servers until the owner opens it.
+
+- The sign-up link now asks for an account name and a password. The owner then signs in with that password like everyone else, with optional two-step sign-in. No key is shown at sign-up.
+- Admin keys for programs come from the Keys page: an admin signed in with a password types it again, and the key is shown once. Pasted keys cannot make them.
+- Someone who already signs in here confirms their current password instead, and the new account opens next to their others.
+- Sign-in links by email are gone. Owners who signed up before get a sign-in with no password yet; **Forgot password?** emails them a link to choose one.
+- Operators already have two-step sign-in from Phase 22, since it belongs to the person.
+
+**Evidence** — The [SaaS suite](tests/saas.py) signs up with a new password, refuses weak ones and a reused link, signs in later with the password, checks that the email sign-in route is gone and the existing-account notice points to the password, and adds an account for someone who already signs in (refusing a wrong password). It creates an admin key from the owner's session and refuses a wrong password, a pasted-key session, a bearer key and no session. In a real browser it checks that the sign-in page offers no **Sign up** while sign-ups are closed and no API-key sign-in when `FAY_KEY_SIGNIN=off`. The owner backfill was run twice on a disposable database: one identity without a password and one bound admin key per owner, skipping accounts being deleted.
+
