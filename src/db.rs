@@ -100,6 +100,8 @@ pub async fn migrate() -> Result<()> {
         GRANT SELECT,UPDATE(quota_bytes,used_bytes,daily_recipients,sent_on,sent_recipients,sent_month,month_recipients) ON tenants TO {role};
         GRANT SELECT,INSERT,UPDATE ON domains,mailboxes,api_keys,relay_settings TO {role};
         GRANT SELECT,INSERT ON audit_events,mail_events TO {role};
+        -- The operator moves a hosted tenant back to platform sending.
+        GRANT DELETE ON relay_settings TO {role};
         GRANT SELECT,INSERT,DELETE,UPDATE(state,email_id,flags,modseq) ON mail TO {role};
         GRANT EXECUTE ON FUNCTION fay_route(text),fay_promote(uuid,uuid,uuid),fay_claim_send(),fay_claim_notification(),fay_pending_notices(),
             fay_platform_auth(uuid,bytea),fay_platform_session(uuid,bytea,boolean),fay_platform_settings(),

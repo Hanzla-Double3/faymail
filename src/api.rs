@@ -500,6 +500,16 @@ pub async fn run() -> anyhow::Result<()> {
         )
         .route("/v1/platform/tenants", get(platform::tenants))
         .route("/v1/platform/tenants/{id}", put(platform::update))
+        .route("/v1/platform/tenants/{id}/sending", get(platform::sending))
+        .route(
+            "/v1/platform/tenants/{id}/relay",
+            put(platform::relay).delete(platform::unrelay),
+        )
+        .route(
+            "/v1/platform/tenants/{id}/callbacks",
+            put(platform::callbacks),
+        )
+        .route("/v1/platform/server", get(platform::server))
         .route(
             "/v1/callbacks/resend/{tenant}",
             post(callbacks::resend).layer(DefaultBodyLimit::max(524288)),

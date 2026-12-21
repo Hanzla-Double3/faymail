@@ -75,7 +75,7 @@ All admin paths require the tenant's admin key. Never pass a tenant ID in the re
 | GET /v1/admin | Tenant, domains, mailboxes, key metadata, relay settings and last 50 audit entries |
 | PUT /v1/admin/quota | `{"quota_bytes":1073741824}` |
 | PUT /v1/admin/mailboxes/{id} | Replace settings with `{"active":true,"quota_bytes":null}`. Null or omitted quota clears the mailbox cap |
-| PUT /v1/admin/relay | Resend uses `{"provider":"resend","password":"API_KEY"}`. SES uses `{"provider":"ses","region":"us-east-1","username":"SMTP_USER","password":"SMTP_PASSWORD"}` |
+| PUT /v1/admin/relay | Self-hosted only; in hosted mode the operator sets it from the console. Resend uses `{"provider":"resend","password":"API_KEY"}`. SES uses `{"provider":"ses","region":"us-east-1","username":"SMTP_USER","password":"SMTP_PASSWORD"}` |
 | DELETE /v1/admin/keys/{id} | Revoke a key by its UUID |
 
 Use positive integer byte limits. The tenant cap always applies. Delivery checks both limits atomically. Relay credentials are encrypted with XChaCha20-Poly1305 and bound to tenant, provider and region. Saving settings does not contact the provider. They take effect after `./relay apply`, described in [section 6](#6-send). Credentials cannot contain quotes, backslashes, dollar signs or braces.

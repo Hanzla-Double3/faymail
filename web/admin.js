@@ -3,6 +3,7 @@ import {
   badge, button, bytes, confirm, copyButton, field, form, h, on, page, reason, request, secret, section, status, table, toast, when,
 } from "./ui.js";
 import { prompt, records } from "./assist.js";
+import { providerName, providerSection, reportsSection } from "./providers.js";
 
 const MB = 1048576;
 const live = (k) => !k.revoked_at && (!k.expires_at || new Date(k.expires_at) > new Date());
@@ -52,7 +53,8 @@ async function overview(key, _, { reload }) {
     ["domains", "Add and verify a domain", d.domains.some((x) => x.verified_at)],
     ["mailboxes", "Create a mailbox", d.mailboxes.length > 0],
     ["keys", "Issue a mailbox key", d.keys.some((k) => k.mailbox_id)],
-    ["sending", "Connect Resend or Amazon SES to send mail", Boolean(d.relay)],
+    d.sending_managed ? ["sending", "Sending is set up by the service", Boolean(d.relay || d.platform_sending)]
+    : ["sending", "Connect Resend or Amazon SES to send mail", Boolean(d.relay)],
   ];
   return { node: page(d.tenant.name,
     steps.some((s) => !s[2]) && assistant(d),
@@ -318,19 +320,14 @@ async function keys(key, _, { reload, signIn }) {
 
 async function sending(key, _, { reload }) {
   const { call, change } = context(key, reload), d = await call("GET", "");
-  const provider = field({ label: "Provider", name: "provider", value: d.relay?.provider ?? "resend", options: [["resend", "Resend"], ["ses", "Amazon SES"]],
-    onchange: (e) => { ses.hidden = e.target.value !== "ses"; } });
-  const ses = h("div", { class: "space-y-4" },
-    field({ label: "AWS region", name: "region", placeholder: "us-east-1", value: d.relay?.region ?? "", spellcheck: "false" }),
-    field({ label: "SMTP username", name: "username", autocomplete: "off", spellcheck: "false", hint: "From SES SMTP credentials, not an IAM access key." }),
-    field({ label: "Configuration set (optional)", name: "set", value: d.relay?.configuration_set ?? "", maxlength: "64", pattern: "[A-Za-z0-9_\\-]+", autocomplete: "off", spellcheck: "false",
-      hint: "SES applies it to FayMail's messages only. Leave it empty to use your identity's default." }));
-  ses.hidden = d.relay?.provider !== "ses";
   const settle = (s, action, done, text, label) => button(label, async () => {
     if (await confirm({ title: `${label}?`, text, action: label })) await change(done, "POST", `/sends/${s.send_id}/resolve`, { action });
   });
-  const hooks = new Map(d.callbacks.map((c) => [c.provider, c]));
-  const register = (name) => h("p", { class: "code" }, `${location.origin}/v1/callbacks/${name}/${key.tenant_id}`);
+  // In hosted mode the service chooses the provider; the tenant only sees it.
+  const managed = d.sending_managed && section("Provider",
+    d.relay ? `Mail goes out through ${providerName(d.relay)}, set up for this account by the service.`
+    : d.platform_sending ? "Mail goes out through the service. Each domain can send once its DKIM records are in place."
+    : "The service has not set up sending yet.");
   return { node: page("Sending",
     d.unresolved_sends.length > 0 && section("Unknown outcomes", "FayMail cannot tell whether these messages were sent. Look them up at the provider before choosing. Sending again can deliver a second copy.",
       table(["Recipients", "Mailbox", "Since", ""], d.unresolved_sends.map((s) => [h("span", { class: "break-all" }, s.recipients.join(", ")), addressOf(d, s.mailbox_id), when(s.updated_at),
@@ -338,21 +335,11 @@ async function sending(key, _, { reload }) {
           settle(s, "accepted", "Marked as accepted", "Choose this if the provider has the message.", "Mark accepted"),
           settle(s, "failed", "Marked as failed", "Choose this if the provider never got it and it should not be sent.", "Mark failed"),
           settle(s, "retry", "Queued again", "If the provider already has this message, recipients will get it twice.", "Send again"))]))),
-    section("Provider", d.relay ? `Using ${d.relay.provider === "ses" ? "Amazon SES in " + d.relay.region : "Resend"}. Saving replaces the credentials. Changes take effect after an operator activates them.`
+    managed || providerSection(d.relay,
+      d.relay ? `Using ${providerName(d.relay)}. Saving replaces the credentials. Changes take effect after an operator activates them.`
       : "Mail goes out through your own account. Changes take effect after an operator activates them.",
-    form({ action: "Save provider", fields: [provider, ses,
-      field({ label: "API key or SMTP password", name: "password", type: "password", required: true, autocomplete: "off", hint: "Stored encrypted and never shown again." })],
-    save: ({ provider, region, username, set, password }) => change("Provider saved. An operator must activate it.", "PUT", "/relay",
-      provider === "ses" ? { provider, region: region.trim(), username: username.trim(), password, ...(set.trim() && { configuration_set: set.trim() }) } : { provider, password }) })),
-    section("Delivery reports", "Reports show whether mail was delivered, bounced or marked as spam. Register the address with your provider over HTTPS.",
-      h("div", { class: "grid gap-10 lg:grid-cols-2" },
-        h("div", { class: "space-y-4" }, h("h3", {}, "Resend ", hooks.has("resend") && badge("Set up", "good")), register("resend"),
-          form({ action: "Save secret", fields: [field({ label: "Webhook signing secret", name: "s", type: "password", required: true, autocomplete: "off", placeholder: "whsec_…" })],
-            save: ({ s }) => change("Signing secret saved", "PUT", "/callbacks", { provider: "resend", signing_secret: s.trim() }) })),
-        h("div", { class: "space-y-4" }, h("h3", {}, "Amazon SES ", hooks.has("ses") && badge("Set up", "good")), register("ses"),
-          form({ action: "Save topic", fields: [field({ label: "SNS topic ARN", name: "arn", required: true, value: hooks.get("ses")?.topic_arn ?? "", placeholder: "arn:aws:sns:us-east-1:123456789012:faymail", spellcheck: "false",
-            hint: "Set the topic's SignatureVersion to 2." })],
-          save: ({ arn }) => change("Topic saved", "PUT", "/callbacks", { provider: "ses", topic_arn: arn.trim() }) })))),
+      (body) => change("Provider saved. An operator must activate it.", "PUT", "/relay", body)),
+    !d.sending_managed && reportsSection(d.callbacks, key.tenant_id, (body, done) => change(done, "PUT", "/callbacks", body)),
     d.tenant.plan ? section("Daily limit", `${d.tenant.daily_recipients.toLocaleString()} recipients a day, set by your plan. It resets at midnight UTC.`)
     : section("Daily limit", null, form({ action: "Save limit", fields: [field({ label: "Recipients per day", name: "n", type: "number", min: "0", max: "2147483647", step: "1", required: true,
       value: String(d.tenant.daily_recipients), hint: "Resets at midnight UTC. Zero stops new messages." })],
@@ -402,7 +389,7 @@ const ACTIONS = {
   "mailbox.recovered": "Held mail released", "mailbox.notifications.off": "Notifications turned off", "mailbox.notifications.push": "Push notifications turned on",
   "mailbox.notifications.webhook": "Webhook saved", "notification.replayed": "Notification replayed", "relay.updated": "Sending provider changed",
   "send.resolved.accepted": "Unknown send marked accepted", "send.resolved.failed": "Unknown send marked failed", "send.resolved.retry": "Unknown send queued again",
-  "admin.email_sign_in": "Signed in by email link", "platform.updated": "Plan or limits changed by the service",
+  "admin.email_sign_in": "Signed in by email link", "platform.updated": "Account changed by the service", "relay.removed": "Moved to the service's sending",
   "platform.trial_ended": "Trial ended", "tenant.signed_up": "Account created",
   "suppression.added": "Address blocked", "suppression.removed": "Address unblocked", "tenant.quota": "Storage limit changed", "tenant.sending": "Daily limit changed",
 };
