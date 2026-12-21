@@ -67,6 +67,17 @@ const ERRORS = {
   signups_closed: "Sign-ups are closed right now.",
   system_mail_unavailable: "This server cannot send email right now. Try again later.",
   too_many_links: "Too many links were requested. Try again in an hour.",
+  wrong_password: "Wrong email or password.",
+  passwords_differ: "The passwords don't match.",
+  account_locked: "Too many wrong passwords. This sign-in is locked for 15 minutes. You can reset the password meanwhile.",
+  too_many_attempts: "Too many sign-in attempts from this network. Try again in an hour.",
+  no_access: "This sign-in has no account to open any more. Ask an admin to add you again.",
+  password_too_short: "Use at least 12 characters.",
+  password_invalid: "Use at most 128 characters, without line breaks.",
+  password_has_email: "Don't use your email address in the password.",
+  password_too_common: "That password is too common. Choose another one; a few unrelated words work well.",
+  reset_unavailable: "Password reset is not set up on this server. Ask its operator to send you a new link.",
+  key_sign_in_off: "Signing in with a key is turned off on this server. Sign in with your email and password.",
   attachment_backlog_full: "Too many attachments are still waiting to be sent. Wait for earlier messages, or ask an admin to settle those marked unknown.",
   content_too_large: "The message is too large. The limits are 1 MB of text and 10 MB of attachments.",
   daily_recipient_limit: "This tenant has reached its daily recipient limit. It resets at midnight UTC.",
@@ -174,8 +185,18 @@ export function field({ label, hint, options, rows, ...props }) {
   const input = options
     ? h("select", { ...attrs, value: undefined }, options.map(([value, text]) => h("option", { value, selected: value === props.value }, text)))
     : h(rows ? "textarea" : "input", { ...attrs, rows });
+  // Secrets can be checked before sending. The input keeps its type when hidden.
+  const shown = props.type === "password" && h("div", { class: "relative" }, input,
+    h("button", { type: "button", class: "absolute inset-y-0 right-0 px-3 text-[13px] text-muted hover:text-ink", "aria-controls": id, "aria-pressed": "false",
+      onclick: (e) => {
+        const show = input.type === "password";
+        input.type = show ? "text" : "password";
+        e.currentTarget.textContent = show ? "Hide" : "Show";
+        e.currentTarget.setAttribute("aria-pressed", String(show));
+      } }, "Show"));
+  if (shown) input.classList.add("pr-16");
   return h("div", { class: "space-y-1.5" },
-    h("label", { for: id, class: "block font-medium" }, label), input,
+    h("label", { for: id, class: "block font-medium" }, label), shown || input,
     hint && h("p", { id: id + "h", class: "hint" }, hint));
 }
 

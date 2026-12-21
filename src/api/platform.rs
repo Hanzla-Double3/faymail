@@ -83,6 +83,9 @@ pub(super) async fn open(
     if !headers.contains_key(header::AUTHORIZATION) {
         return Err(UNAUTHORIZED);
     }
+    if !app.site.key_signin {
+        return Err(session::KEY_SIGNIN_OFF);
+    }
     let token = format!(
         "{SESSION_PREFIX}{}",
         hex::encode(rand::random::<[u8; 32]>())

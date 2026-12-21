@@ -39,6 +39,11 @@ pub(super) async fn overview(Admin(mut g): Admin, State(app): State<App>) -> Rep
     value["sending_managed"] = json!(app.site.saas);
     value["platform_sending"] = json!(app.platform.is_some());
     value["relay_active"] = json!(relay_active(&mut g).await?);
+    // People who sign in with a password. Their keys are not in `keys`.
+    value["people"] = sqlx::query_scalar("SELECT fay_tenant_people($1)")
+        .bind(g.tenant)
+        .fetch_one(&mut *g.tx)
+        .await?;
     g.finish(value).await
 }
 
@@ -361,7 +366,7 @@ pub(super) async fn issue(
 }
 
 pub(super) async fn revoke(Admin(mut g): Admin, Path(id): Path<Uuid>) -> Reply {
-    sqlx::query("UPDATE api_keys SET revoked_at=coalesce(revoked_at,now()) WHERE tenant_id=$1 AND key_id=$2 RETURNING key_id")
+    sqlx::query("UPDATE api_keys SET revoked_at=coalesce(revoked_at,now()) WHERE tenant_id=$1 AND key_id=$2 AND identity_id IS NULL RETURNING key_id")
         .bind(g.tenant).bind(id).fetch_one(&mut *g.tx).await?;
     g.change("key.revoked", id.to_string(), json!({"revoked":true}))
         .await

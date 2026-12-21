@@ -287,3 +287,19 @@ See the [architecture](ARCHITECTURE.md) for release gates and the [setup guide](
 - Signing in to the operator console still uses the platform key with **Add another key**; both stay signed in together.
 
 **Evidence** — The [sending suite](tests/sending.py) checks the server summary before any provider, `relay_active` false after saving and true once `./relay apply` runs, that no credential comes back, and that a mailbox key is refused. The [SaaS suite](tests/saas.py) checks the hosted refusal. The [dashboard suite](tests/dashboard.py) renders the page at desktop and phone widths.
+
+## Phase 20 · Password sign-in · Complete locally
+
+The first of four steps that replace pasted keys as the way people sign in. API keys stay for programs.
+
+- People sign in with an email address and password. One sign-in opens every tenant the person runs and, for operators, the console, side by side as before.
+- `faymail invite EMAIL [--operator] [--tenant ID]... [--print]` adds a person and emails (or prints) a link to choose a password. It works once, within 7 days.
+- Passwords have 12 to 128 characters. The 10,000 most common passwords of that length are refused, and so are passwords containing the address. They are stored as argon2id hashes.
+- **Forgot password?** emails a one-hour link. A new password ends the person's other sessions.
+- Ten wrong passwords in 15 minutes lock the sign-in for 15 minutes. Each client address gets 60 attempts an hour. Failures are logged for fail2ban without the address.
+- The console lists who signs in and when they last did; a tenant's Activity names the person instead of a key prefix.
+- `FAY_KEY_SIGNIN=off` turns off pasting keys into the sign-in page. It stays on until everyone has a password.
+
+Next: mailbox users with the same password for mail apps (L2), email-code two-step sign-in (L3), and hosted sign-up with a password (L4).
+
+**Evidence** — The [SaaS suite](tests/saas.py) checks invitations, link use and reuse, every password rule, sign-in for both a tenant and the console, case-insensitive addresses, that the bound keys stay out of the key list and cannot be revoked as keys, lockout, reset by email, sessions ending on a new password, and `FAY_KEY_SIGNIN=off`. The [dashboard suite](tests/dashboard.py) signs in with a password in the browser, chooses a password from a link and checks the sign-in, key and reset pages at desktop and phone widths. Unit tests cover the password rules and hashing.

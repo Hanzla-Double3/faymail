@@ -239,12 +239,18 @@ function toggle(name, label, text, checked) {
 
 /** What the server runs on. Set in its environment, so read-only here. */
 async function settings(key, _, { reload, info }) {
-  const [s, server] = await Promise.all([request(key, "GET", "platform/settings"), request(key, "GET", "platform/server")]);
+  const [s, server, people] = await Promise.all([request(key, "GET", "platform/settings"), request(key, "GET", "platform/server"),
+    request(key, "GET", "platform/identities")]);
   const hosted = info.mode === "saas";
   const group = (title, text, fields) => h("fieldset", { class: "space-y-4" },
     h("legend", { class: "mb-1 text-base font-semibold" }, title), text && h("p", { class: "text-muted" }, text), fields);
   return { node: page("Platform settings",
     h("div", { class: "mb-10" }, serverCard(server)),
+    h("div", { class: "mb-10" }, section("Sign-ins", `People who sign in with an email and password. Add someone with ./deploy invite. ${info.key_signin === false
+      ? "Signing in with a pasted key is off."
+      : "Pasted keys still sign in too. Set FAY_KEY_SIGNIN=off once everyone here has signed in with a password."}`,
+      table(["Email", "Password", "Last sign-in"], people.data.map((p) => [h("span", { class: "break-all" }, p.email),
+        p.password_set ? "Set" : badge("Link sent", "warn"), p.last_sign_in_at ? when(p.last_sign_in_at) : "Never"]), "Nobody yet."))),
     !hosted && h("p", { class: "notice mb-8 max-w-2xl" }, "This server runs self-hosted, so sign-up is off. Set FAY_MODE=saas to show the product page and let people sign up. The allowances below still apply when you put a tenant on Trial or Free."),
     form({ action: "Save settings", wide: true, fields: [h("div", { class: "grid max-w-3xl gap-10 md:grid-cols-2" },
       hosted && h("div", { class: "md:col-span-2" }, toggle("signups_open", "Allow sign-up", "Anyone with an email address can create an account from the product page.", s.signups_open)),

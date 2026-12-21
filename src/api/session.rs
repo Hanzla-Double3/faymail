@@ -60,10 +60,19 @@ impl Grant {
     }
 }
 
-pub(super) async fn create(headers: HeaderMap, mut g: Grant) -> Result<impl IntoResponse, Error> {
+pub(super) const KEY_SIGNIN_OFF: Error = Error(StatusCode::FORBIDDEN, "key_sign_in_off");
+
+pub(super) async fn create(
+    State(app): State<App>,
+    headers: HeaderMap,
+    mut g: Grant,
+) -> Result<impl IntoResponse, Error> {
     // Only the key itself starts a session. A session cannot extend itself.
     if !headers.contains_key(header::AUTHORIZATION) {
         return Err(UNAUTHORIZED);
+    }
+    if !app.site.key_signin {
+        return Err(KEY_SIGNIN_OFF);
     }
     // IMAP keys are passwords for mail clients and open nothing in a browser.
     if g.scope == "mail:imap" {

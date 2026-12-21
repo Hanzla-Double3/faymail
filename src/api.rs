@@ -1,3 +1,4 @@
+mod accounts;
 mod admin;
 mod callbacks;
 mod holds;
@@ -11,6 +12,7 @@ mod session;
 mod signup;
 pub mod submission;
 use crate::db::{self, Tx};
+pub use accounts::invite;
 use axum::{
     Json, Router,
     extract::{DefaultBodyLimit, FromRequestParts, Path, State},
@@ -58,6 +60,8 @@ struct Site {
     smtp: (Option<u16>, Option<u16>),
     /// The host that domains' MX records name, when known.
     mx: Option<String>,
+    /// Whether a pasted key may still start a dashboard session.
+    key_signin: bool,
 }
 
 impl Site {
@@ -99,6 +103,11 @@ impl Site {
                 .ok()
                 .map(|v| v.trim().trim_end_matches('.').to_ascii_lowercase())
                 .filter(|v| crate::valid_address(&format!("mx@{v}"))),
+            key_signin: match env::var("FAY_KEY_SIGNIN").as_deref() {
+                Err(_) | Ok("" | "on") => true,
+                Ok("off") => false,
+                Ok(other) => anyhow::bail!("FAY_KEY_SIGNIN must be on or off, not {other}"),
+            },
             imap: crate::imap::public()?,
             smtp: match crate::imap::enabled()? {
                 true => crate::imap::submission_ports()?,
@@ -117,7 +126,7 @@ impl Site {
     }
 
     fn access(&self) -> Value {
-        json!({"mode":if self.saas {"saas"} else {"self-hosted"},"imap":self.mail_apps(),
+        json!({"mode":if self.saas {"saas"} else {"self-hosted"},"imap":self.mail_apps(),"key_signin":self.key_signin,
             "name":self.name,"mx":self.mx,"public_url":self.public_url})
     }
 }
@@ -489,6 +498,11 @@ pub async fn run() -> anyhow::Result<()> {
         .route("/v1/info", get(signup::info))
         .route("/v1/signup", post(signup::sign_up))
         .route("/v1/signup/complete", post(signup::join))
+        .route("/v1/signin", post(accounts::sign_in))
+        .route("/v1/password", post(accounts::set_password))
+        .route("/v1/password/link", post(accounts::link))
+        .route("/v1/password/forgot", post(accounts::forgot))
+        .route("/v1/platform/identities", get(accounts::identities))
         .route("/v1/signin/email", post(signup::sign_in))
         .route("/v1/signin/email/complete", post(signup::enter))
         .route(
