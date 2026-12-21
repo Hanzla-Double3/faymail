@@ -69,21 +69,6 @@ function go(hash) {
   else location.hash = hash;
 }
 
-/** Hosted mode: a link by email instead of a key. */
-function emailForm() {
-  const done = h("div", { class: "notice", role: "status", hidden: true });
-  const node = form({ wide: true, action: "Email me a link",
-    fields: [field({ label: "Account email", name: "email", type: "email", required: true, autocomplete: "email",
-      hint: "For accounts created by signing up. The link signs you in as the account admin for 12 hours." })],
-    save: async ({ email }) => {
-      await request(null, "POST", "signin/email", { body: { email: email.trim() } });
-      node.hidden = true;
-      done.hidden = false;
-      done.textContent = `If ${email.trim()} has an account, a sign-in link is on its way. It works once, within an hour.`;
-    } });
-  return h("div", { class: "space-y-4" }, node, done);
-}
-
 const brand = (title) => h("div", { class: "mb-6 flex items-center gap-2.5" }, h("img", { src: "/icon.svg", alt: "", class: "size-7" }),
   h("h1", { tabindex: "-1" }, title));
 const centered = (...children) => h("main", { class: "grid min-h-dvh place-items-center px-5 py-10" }, h("div", { class: "w-full max-w-sm" }, children));
@@ -191,7 +176,6 @@ function signInView() {
   return centered(brand(`Sign in to ${info.name}`),
     passwordForm("Sign in"),
     h("div", { class: "mt-6 border-t border-line pt-1" },
-      hosted && other("Email me a sign-in link instead", emailForm()),
       keys && other("Sign in with an API key", keyForm(true))),
     hosted && info.signups_open && h("p", { class: "mt-6" }, "No account yet? ", h("a", { href: "/" }, "Sign up")));
 }
@@ -345,42 +329,43 @@ function twoFactorSection(key, me) {
   return section("Two-step sign-in", `After your password, enter a code we email to ${me.recovery_email ?? me.email}. It protects dashboard sign-in only: mail apps keep using your password.`, body);
 }
 
-/** The link from a sign-up email: name the account, then show its admin key once. */
-function joinView(token) {
-  const out = h("div", { class: "w-full max-w-sm" },
-    h("div", { class: "mb-6 flex items-center gap-2.5" }, h("img", { src: "/icon.svg", alt: "", class: "size-7" }),
-      h("h1", { tabindex: "-1" }, "Name your account")),
-    h("p", { class: "mb-6 text-muted" }, "Your email is confirmed. Choose a name for the account. You can use your company or project name."));
-  const body = form({ wide: true, action: "Create account",
-    fields: [field({ label: "Account name", name: "name", required: true, maxlength: "120", autocomplete: "organization" })],
-    save: async ({ name }) => {
-      const key = await request(null, "POST", "signup/complete", { body: { token, name: name.trim() } });
-      history.replaceState(null, "", "#/welcome");
-      await reload();
-      out.replaceChildren(
-        h("div", { class: "mb-6 flex items-center gap-2.5" }, h("img", { src: "/icon.svg", alt: "", class: "size-7" }),
-          h("h1", { tabindex: "-1" }, "Your account is ready")),
-        secret({ title: "Admin key", value: key.token,
-          text: "This key manages domains, mailboxes and other keys. Save it in a password manager now. It is not shown again. You can also sign in later with an email link." }),
-        h("div", { class: "mt-6" }, h("button", { class: "btn btn-primary", onclick: () => go(landing(key)) }, "Continue to setup")));
-      out.querySelector("h1").focus();
-    } });
-  out.append(body);
-  return h("main", { class: "grid min-h-dvh place-items-center px-5 py-10" }, out);
-}
-
-/** The link from a sign-in email. Used at once, then removed from the address bar. */
-async function enter(token) {
-  history.replaceState(null, "", "#/");
+/** The link from a sign-up email: name the account and choose a password, or confirm an existing one. */
+async function joinView(token) {
+  let email, has_password;
   try {
-    const key = await request(null, "POST", "signin/email/complete", { body: { token } });
-    await reload();
-    go(landing(key));
+    ({ email, has_password } = await request(null, "POST", "signup/link", { body: { token } }));
   } catch (e) {
-    root.replaceChildren(h("main", { class: "grid min-h-dvh place-items-center px-5 py-10" }, h("div", { class: "w-full max-w-sm space-y-4" },
-      h("h1", { tabindex: "-1" }, "This link did not work"), h("p", { class: "text-muted" }, e.message),
-      h("a", { class: "btn", href: "#/signin" }, "Ask for a new link"))));
+    return centered(brand("This link did not work"), h("p", { class: "mb-6 text-muted" }, e.message),
+      h("a", { class: "btn", href: "/" }, "Sign up again"));
   }
+  const password = has_password
+    ? [field({ label: "Your password", name: "password", type: "password", required: true, autocomplete: "current-password",
+        hint: `${email} already signs in here. The new account opens with the same password.` })]
+    : [field({ label: "Password", name: "password", type: "password", required: true, minlength: "12", maxlength: "128", autocomplete: "new-password",
+        hint: "At least 12 characters. A few unrelated words are easy to remember and hard to guess." }),
+      field({ label: "Repeat it", name: "again", type: "password", required: true, autocomplete: "new-password" })];
+  return centered(brand("Create your account"),
+    h("p", { class: "mb-6 text-muted" }, "Your email ", h("strong", { class: "font-medium text-ink" }, email),
+      " is confirmed. Name the account; your company or project name works well."),
+    form({ wide: true, action: "Create account",
+      fields: [
+        h("input", { type: "email", name: "username", value: email, autocomplete: "username", hidden: true }),
+        field({ label: "Account name", name: "name", required: true, maxlength: "120", autocomplete: "organization" }),
+        ...password],
+      save: async ({ name, password, again }) => {
+        if (!has_password && password !== again) throw new ApiError(400, "passwords_differ");
+        const made = await request(null, "POST", "signup/complete", { body: { token, name: name.trim(), password } });
+        history.replaceState(null, "", "#/welcome");
+        await reload();
+        const key = session.keys.find((k) => k.tenant_id === made.tenant_id && k.scope === "admin");
+        const out = document.querySelector("main > div");
+        out.replaceChildren(brand("Your account is ready"),
+          h("p", { class: "mb-6 text-muted" }, `Sign in with ${email} and your password. For programs that manage this account, here is an admin key.`),
+          secret({ title: "Admin key", value: made.token,
+            text: "It manages domains, mailboxes and other keys. Save it in a password manager if a program needs it. It is not shown again." }),
+          h("div", { class: "mt-6" }, h("button", { class: "btn btn-primary", onclick: () => go(landing(key)) }, "Continue to setup")));
+        out.querySelector("h1").focus();
+      } }));
 }
 
 function sidebar(path) {
@@ -467,12 +452,11 @@ async function render() {
   if (area === "join" && owner) {
     current?.stop?.();
     current = null;
-    const node = joinView(owner);
+    const node = await joinView(owner);
     root.replaceChildren(node);
     document.title = `Create your account · ${info.name}`;
-    return node.querySelector("input").focus();
+    return node.querySelector("input:not([hidden])")?.focus();
   }
-  if (area === "enter" && owner) return enter(owner);
   if ((area === "password" && owner) || area === "forgot") {
     current?.stop?.();
     current = null;

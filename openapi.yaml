@@ -710,7 +710,7 @@ paths:
     post:
       tags: [hosted]
       summary: Use a sign-up link and create the account
-      description: Returns the first admin key once and sets a session cookie. 410 link_expired when the link is used or old.
+      description: "Creates the account and signs its owner in like POST /v1/signin, returning `tenant_id` and `keys`. A new address chooses `password`, with the rules of POST /v1/password. An address that already signs in here gives its current password instead (403 wrong_password) and keeps it. `token` is an admin key for programs, returned only this once. 410 link_expired when the link is used or old."
       security: []
       requestBody:
         required: true
@@ -719,24 +719,17 @@ paths:
             schema:
               type: object
               additionalProperties: false
-              required: [token, name]
+              required: [token, name, password]
               properties:
                 token: {type: string, pattern: "^fl_[0-9a-f]{64}$", writeOnly: true}
                 name: {type: string, minLength: 1, maxLength: 120}
+                password: {type: string, maxLength: 1024, writeOnly: true}
       responses: *read
-  /v1/signin/email:
+  /v1/signup/link:
     post:
       tags: [hosted]
-      summary: Email a sign-in link to an account owner
-      description: Always 202. Unknown addresses get no mail.
-      security: []
-      requestBody: *email
-      responses: *accepted
-  /v1/signin/email/complete:
-    post:
-      tags: [hosted]
-      summary: Use a sign-in link
-      description: Issues an admin key that expires in 12 hours and sets its session cookie. The key itself is not returned.
+      summary: Check a sign-up link
+      description: "Returns the `email` it confirms and `has_password`: true when that address already signs in here, so sign-up asks for that password instead of a new one. 410 link_expired when the link is used or old."
       security: []
       requestBody: &link
         required: true

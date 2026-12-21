@@ -171,8 +171,7 @@ The [setup guide](SETUP.md) lists the administration and key routes. Invalid key
 | Route | Purpose |
 |---|---|
 | GET /v1/info | Mode, product name, IMAP details and, in hosted mode, plans |
-| POST /v1/signup, /v1/signup/complete | Email a sign-up link, then use it to create the account |
-| POST /v1/signin/email, /v1/signin/email/complete | Email a sign-in link, then use it |
+| POST /v1/signup, /v1/signup/link, /v1/signup/complete | Email a sign-up link, check it, then use it to create the account and choose a password |
 | POST, DELETE /v1/platform/session | Start or end the operator's console session |
 | GET, PUT /v1/platform/settings | Sign-up switch, trial and free allowances, plan cards, footer links |
 | GET /v1/platform/tenants, PUT /v1/platform/tenants/{id} | List tenants and change a plan, limits, trial end or suspension |
@@ -288,6 +287,7 @@ The receiver holds over-quota copies and deliveries to disabled addresses separa
 | 20 · Complete locally · Password sign-in | People sign in with an email and password and open every tenant and console they hold | Rules, lockout, reset links, sessions ending on a new password, key sign-in switched off |
 | 21 · Complete locally · People and mailbox users | Admins add people; a mailbox user's password opens the dashboard and mail apps | Links go to recovery addresses, people change their own settings, removal cuts off mail apps |
 | 22 · Complete locally · Two-step sign-in | A code by email, or a backup code, after the password | Codes once each, five tries, hourly limit, reset links stop at the second step, admin and operator resets |
+| 23 · Complete locally · Hosted sign-up with a password | Sign-up chooses a password; owners sign in like everyone else | Existing sign-ins confirm their password, owners from before get a person, email sign-in links are gone |
 
 ## 9. Owner decisions
 

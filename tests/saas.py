@@ -413,32 +413,43 @@ def exercise():
         api("POST", "signup", {"email": "not an address"}, 400)
         api("POST", "signup", {"email": " New@User.test "}, 202)
         token = link("new@user.test", "join")
-        api("POST", "signup/complete", {"token": token, "name": ""}, 400)
-        joined, res = api("POST", "signup/complete", {"token": token, "name": "New Co"})
+        assert api("POST", "signup/link", {"token": token})[0] == {"email": "new@user.test", "has_password": False}
+        api("POST", "signup/complete", {"token": token, "name": "", "password": "new company secret"}, 400)
+        short = api("POST", "signup/complete", {"token": token, "name": "New Co", "password": "short"}, 400)[0]
+        assert short["error"] == "password_too_short"
+        api("POST", "signup/complete", {"token": token, "name": "New Co"}, 422)
+        joined, res = api("POST", "signup/complete", {"token": token, "name": "New Co", "password": "new company secret"})
         session = cookie_of(res)
         admin = joined["token"]
-        assert joined["scope"] == "admin" and admin.startswith("fm_")
-        api("POST", "signup/complete", {"token": token, "name": "Again"}, 410)
-        keys = api("GET", "session", headers={"Cookie": session, "X-FayMail-Key": joined["key_id"]})[0]["keys"]
+        [owner] = joined["keys"]
+        assert owner["scope"] == "admin" and owner["tenant_id"] == joined["tenant_id"] and admin.startswith("fm_"), joined
+        api("POST", "signup/complete", {"token": token, "name": "Again", "password": "new company secret"}, 410)
+        api("POST", "signup/link", {"token": token}, 410)
+        keys = api("GET", "session", headers={"Cookie": session, "X-FayMail-Key": owner["key_id"]})[0]["keys"]
         assert [k["tenant"] for k in keys] == ["New Co"]
         tenant = call(admin, "GET", "admin")["tenant"]
         assert tenant["plan"] == "trial" and tenant["max_mailboxes"] == 5 and tenant["owner_email"] == "new@user.test"
+        assert [m["email"] for m in call(admin, "GET", "admin")["members"]] == ["new@user.test"]
         call(admin, "PUT", "admin/quota", {"quota_bytes": 10**12}, 403)
         call(admin, "PUT", "admin/sending", {"daily_recipients": 10**6}, 403)
-        print("PASS sign-up by email link creates a trial account once")
+        # The password signs in later; emailed sign-in links are gone.
+        assert [k["tenant_id"] for k in signed_in("new@user.test", "new company secret")[0]] == [joined["tenant_id"]]
+        api("POST", "signin/email", {"email": "new@user.test"}, 404)
+        print("PASS sign-up by email link chooses a password and creates a trial account once")
 
         api("POST", "signup", {"email": "new@user.test"}, 202)
         text, _ = last_mail("new@user.test")
-        assert "already has one" in text and "fl_" not in text
-        api("POST", "signin/email", {"email": "nobody@user.test"}, 202)
-        assert last_mail("nobody@user.test")[1] == 0
-        api("POST", "signin/email", {"email": "new@user.test"}, 202)
-        entered, res = api("POST", "signin/email/complete", {"token": link("new@user.test", "enter")})
-        assert entered["tenant"] == "New Co" and "token" not in entered
-        later = cookie_of(res)
-        api("GET", "admin", headers={"Cookie": later, "X-FayMail-Key": entered["key_id"]})
-        api("POST", "signin/email", {"email": "new@user.test"}, 429)
-        print("PASS email sign-in, existing-account notice, unknown addresses and link limits")
+        assert "already has one" in text and "Forgot password?" in text and "fl_" not in text
+        # Someone who already signs in here confirms their password and keeps it.
+        sql("DELETE FROM email_tokens WHERE email='owner@user.test'")  # earlier tests used its three links this hour
+        api("POST", "signup", {"email": "owner@user.test"}, 202)
+        token = link("owner@user.test", "join")
+        assert api("POST", "signup/link", {"token": token})[0]["has_password"] is True
+        api("POST", "signup/complete", {"token": token, "name": "Side Co", "password": "not my password"}, 403)
+        side = api("POST", "signup/complete", {"token": token, "name": "Side Co", "password": "a brand new passphrase"})[0]
+        assert "Side Co" in [k.get("tenant") for k in side["keys"]] and "platform" in [k["scope"] for k in side["keys"]], side
+        assert "Side Co" in [k.get("tenant") for k in signed_in("owner@user.test", "a brand new passphrase")[0]]
+        print("PASS existing-account notice, and an existing sign-in adds an account with its own password")
 
         tenants = api("GET", "platform/tenants", headers=bearer)[0]["tenants"]
         mine = next(t for t in tenants if t["tenant_id"] == joined["tenant_id"])
@@ -453,7 +464,6 @@ def exercise():
         api("PUT", "platform/tenants/" + "0" * 8 + "-0000-4000-8000-" + "0" * 12, {"suspended": True}, 404, bearer)
         api("PUT", path, {"suspended": True}, headers=bearer)
         call(admin, "GET", "admin", status=403)
-        api("POST", "signin/email", {"email": "new@user.test"}, 429)
         api("PUT", path, {"suspended": False}, headers=bearer)
         call(admin, "GET", "admin")
         print("PASS platform limits, suspension and tenant list")
@@ -523,7 +533,8 @@ def exercise():
         assert "sending is paused" in last_mail("new@user.test")[0] and "Nothing is deleted" in last_mail("new@user.test")[0]
         me = call(admin, "GET", "me")["paused"]
         assert me["reading"] and me["upgrade_url"] == "https://pay.example.test/up?from=app&tenant=" + joined["tenant_id"], me
-        assert api("GET", "session", headers={"Cookie": later, "X-FayMail-Key": entered["key_id"]})[0]["keys"][0]["paused"]["reading"]
+        keys, later = signed_in("new@user.test", "new company secret")
+        assert api("GET", "session", headers={"Cookie": later, "X-FayMail-Key": keys[0]["key_id"]})[0]["keys"][0]["paused"]["reading"]
         call(admin, "POST", "admin/domains", {"domain": "four.test"}, 402)
         call(admin, "POST", "admin/keys", {"mailbox_id": inbox, "scope": "mail:send"}, 402)
         send(sender, "Paused", 402)
