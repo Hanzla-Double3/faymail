@@ -88,6 +88,19 @@ const brand = (title) => h("div", { class: "mb-6 flex items-center gap-2.5" }, h
   h("h1", { tabindex: "-1" }, title));
 const centered = (...children) => h("main", { class: "grid min-h-dvh place-items-center px-5 py-10" }, h("div", { class: "w-full max-w-sm" }, children));
 
+/** Keeps a resend button disabled for a minute after a code went out, counting down. */
+function cooldown(button, seconds = 60) {
+  const label = button.textContent;
+  const tick = () => {
+    if (!button.isConnected && seconds < 60) return;
+    button.disabled = seconds > 0;
+    button.textContent = seconds > 0 ? `${label} (${seconds}s)` : label;
+    if (seconds-- > 0) setTimeout(tick, 1000);
+  };
+  tick();
+  return button;
+}
+
 /**
  * The second step: a code sent by email, or a backup code where `backup` allows.
  * `step` is what the server answered: the challenge, and where the code went or why it did not.
@@ -103,8 +116,13 @@ function codeForm(step, { action, backup, save, resend }) {
       fields: [field({ label: backup ? "Code or backup code" : "Code", name: "code", required: true, maxlength: "64",
         autocomplete: "one-time-code", inputmode: backup ? "text" : "numeric", spellcheck: "false", autocapitalize: "off",
         hint: backup ? "A backup code looks like abcde-fghjk. Each one works once." : null })],
-      extra: resend && step.reason !== "too_many_codes" && h("button", { type: "button", class: "btn", onclick: (e) => busy(e.currentTarget, resend) }, "Send a new code"),
-      save: ({ code }) => save(step.challenge, code) }));
+      extra: resend && step.reason !== "too_many_codes" && cooldown(h("button", { type: "button", class: "btn", onclick: (e) => busy(e.currentTarget, resend) }, "Send a new code")),
+      save: ({ code }) => save(step.challenge, code.trim()) }));
+  // A pasted "123 456" or "123-456" becomes 123456; backup codes keep their dash.
+  node.querySelector("input").addEventListener("input", (e) => {
+    const digits = e.target.value.replace(/[\s-]/g, "");
+    if (/^\d{6}$/.test(digits)) e.target.value = digits;
+  });
   queueMicrotask(() => node.querySelector("input")?.focus());
   return node;
 }

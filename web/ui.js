@@ -303,6 +303,14 @@ export function on(value) {
   return h("time", { datetime: value, title: full.format(date), class: "whitespace-nowrap" }, dateOnly.format(date));
 }
 
+/** When someone last signed in: always with a day, since "03:24" alone reads as a duration. */
+export function seen(value) {
+  if (!value) return "Never";
+  const node = when(value);
+  if (new Date(value).toDateString() === new Date().toDateString()) node.textContent = `Today, ${node.textContent}`;
+  return node;
+}
+
 export function when(value, long) {
   if (!value) return "Never";
   const date = new Date(value), now = new Date();

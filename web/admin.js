@@ -1,6 +1,6 @@
 // Tenant administration. Every page reads one overview and reloads after changes.
 import {
-  badge, button, bytes, confirm, copyButton, field, form, h, on, page, reason, request, secret, section, status, table, toast, when,
+  badge, button, bytes, confirm, copyButton, field, form, h, on, page, reason, request, secret, section, seen, status, table, toast, when,
 } from "./ui.js";
 import { prompt, records } from "./assist.js";
 import { providerName, providerSection, relayStatus, reportsSection, serverCard } from "./providers.js";
@@ -344,7 +344,7 @@ async function people(key, _, { reload }) {
     h("div", { class: "min-w-0" }, h("p", { class: "break-all font-medium" }, p.email),
       p.recovery_email && h("p", { class: "hint break-all" }, "Recovery: " + p.recovery_email)),
     role(p),
-    p.password_set ? (p.last_sign_in_at ? when(p.last_sign_in_at) : "Never") : badge("No password yet", "warn"),
+    p.password_set ? seen(p.last_sign_in_at) : badge("No password yet", "warn"),
     p.two_factor ? badge("On", "good") : "Off",
     h("div", { class: "flex flex-wrap gap-2" },
       button("Send password link", async () => {

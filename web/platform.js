@@ -1,6 +1,6 @@
 // The platform console: every tenant's plan and limits, and sign-up settings.
 // Platform keys reach no mail and no tenant settings beyond these.
-import { badge, bytes, confirm, field, form, h, on, page, request, section, table, toast, when } from "./ui.js";
+import { badge, bytes, confirm, field, form, h, on, page, request, section, seen, table, toast, when } from "./ui.js";
 import { providerName, providerSection, reportsSection, serverCard } from "./providers.js";
 
 const MB = 1048576;
@@ -250,7 +250,7 @@ async function settings(key, _, { reload, info }) {
       ? "Signing in with a pasted key is off."
       : "Pasted keys still sign in too. Set FAY_KEY_SIGNIN=off once everyone here has signed in with a password."}`,
       table(["Email", "Password", "Last sign-in", "Two-step", ""], people.data.map((p) => [h("span", { class: "break-all" }, p.email),
-        p.password_set ? "Set" : badge("Link sent", "warn"), p.last_sign_in_at ? when(p.last_sign_in_at) : "Never",
+        p.password_set ? "Set" : badge("Link sent", "warn"), seen(p.last_sign_in_at),
         p.two_factor ? badge("On", "good") : "Off",
         p.two_factor && h("button", { type: "button", class: "btn", onclick: async () => {
           if (!await confirm({ title: `Turn off two-step sign-in for ${p.email}?`, action: "Turn off",
