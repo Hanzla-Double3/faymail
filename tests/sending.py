@@ -24,6 +24,7 @@ import threading
 import time
 import urllib.error
 import urllib.parse
+import uuid
 import urllib.request
 
 from foundation import BIN, ROOT, call, cli, prepare, run
@@ -606,6 +607,13 @@ def exercise(worker, sns_paths, ses, lock):
     sns_event(one, delivery, topic=TOPIC + "-other", status=401)
     sns_event(two, delivery, status=404)
     assert sns_event(one, delivery)["matched"]
+    # One topic can reach several tenants. A bounce for mail that is not this
+    # tenant's must not suppress the address here.
+    stray = {"eventType": "Bounce", "mail": {**mail, "tags": {"faymail": [str(uuid.uuid4())]}},
+             "bounce": {"bounceType": "Permanent", "bounceSubType": "General", "timestamp": now(),
+                        "bouncedRecipients": [{"emailAddress": "stranger@c.test"}]}}
+    assert not sns_event(one, stray)["matched"]
+    assert "stranger@c.test" not in json.dumps(call(a, "GET", "admin")["suppressions"])
     state = call(alice, "GET", "send/" + moved)
     assert state["recipients"][0]["delivery"] == "delivered"
     assert state["message_id"] == "<0101-final-000000@us-west-2.amazonses.com>", state

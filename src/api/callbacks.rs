@@ -326,10 +326,6 @@ async fn record(app: &App, tenant: Uuid, provider: &str, event: Event) -> Reply 
         })
         .filter(|(r, _)| r.contains('@') && r.len() <= 320 && !r.contains('\0'))
         .unzip();
-    if let Some(reason) = event.suppress {
-        sqlx::query("INSERT INTO suppressions(tenant_id,address,reason) SELECT $1,a,$3 FROM unnest($2::text[]) a ON CONFLICT DO NOTHING")
-            .bind(tenant).bind(&addresses).bind(reason).execute(&mut *tx).await?;
-    }
     // Row-level security hides a send owned by any other tenant.
     let owned: Option<Uuid> = sqlx::query_scalar(
         "SELECT send_id FROM sends WHERE tenant_id=$1 AND send_id=$2 FOR UPDATE",
@@ -339,6 +335,13 @@ async fn record(app: &App, tenant: Uuid, provider: &str, event: Event) -> Reply 
     .fetch_optional(&mut *tx)
     .await?;
     if let Some(id) = owned {
+        // Only for this tenant's own sends: one SNS topic can serve several
+        // tenants, so an event about another tenant's mail must not block
+        // addresses here.
+        if let Some(reason) = event.suppress {
+            sqlx::query("INSERT INTO suppressions(tenant_id,address,reason) SELECT $1,a,$3 FROM unnest($2::text[]) a ON CONFLICT DO NOTHING")
+                .bind(tenant).bind(&addresses).bind(reason).execute(&mut *tx).await?;
+        }
         let added = sqlx::query(
             "INSERT INTO send_events(tenant_id,provider,event_id,recipient,send_id,kind,occurred_at,reason)
             SELECT $1,$2,$3,r,$4,$5,$6::text::timestamptz,x.reason::jsonb FROM sends s,unnest(s.recipients||s.bcc) r
