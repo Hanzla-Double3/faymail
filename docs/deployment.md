@@ -86,6 +86,20 @@ echo FAY_COMPOSE_OVERRIDE=limits.yaml >> .env
 
 Skip `init`. Copy `.env.example` to `.env`, run `chmod 600 .env`, fill in both database URLs and the master key, and set `FAY_HOSTNAME`. Create the two logins as described in the [setup guide](../SETUP.md#1-pick-one-postgresql-setup). `./deploy up` then starts everything except a database.
 
+### Behind Cloudflare or another CDN
+
+FayMail limits sign-in attempts per client address. Behind a CDN, the bundled Caddy sees the CDN's address for everyone, so name the CDN's ranges and the header that carries the real address:
+
+```sh
+# The lists have no final line break, so print one after each.
+ranges=$(for list in ips-v4 ips-v6; do curl -fsS https://www.cloudflare.com/$list; echo; done | tr -s '\n' ' ')
+echo "FAY_TRUSTED_PROXIES=\"$ranges\"" >> .env
+echo FAY_CLIENT_IP_HEADER=CF-Connecting-IP >> .env
+./deploy up
+```
+
+The header is trusted only from those ranges. Without `FAY_CLIENT_IP_HEADER`, Caddy reads the right-most `X-Forwarded-For` entry from a trusted proxy. Refresh the ranges when the CDN changes them. Firewall bans such as fail2ban cannot stop web traffic that arrives through the CDN, since every connection comes from the CDN; the in-app limits still apply per client. Mail and IMAP do not pass through the CDN.
+
 ### Use your own proxy and mail server
 
 If another web server or Maddy already uses ports 25, 80 and 443, add this to `.env` before `./deploy up`:
@@ -99,7 +113,8 @@ FAY_EDGE=own
 **Proxy.** Forward one HTTPS hostname, from the root path, to `http://127.0.0.1:8080`. [The bundled Caddyfile](../config/Caddyfile) is an example.
 
 - Allow request bodies of 18 MB.
-- Put the address of the client last in `X-Forwarded-For`. Caddy does this by default. In nginx use `proxy_set_header X-Forwarded-For $remote_addr;`. The request limit relies on it.
+- Put the address of the client last in `X-Forwarded-For`. Caddy does this by default. In nginx use `proxy_set_header X-Forwarded-For $remote_addr;`. The request and sign-in limits rely on it.
+- Behind Cloudflare or another CDN, that address is the CDN's, shared by everyone. Make the proxy take the real one from the CDN's header, trusting it only from the CDN's ranges, or one bot's wrong passwords would block every user's sign-in. In Caddy, add `trusted_proxies static RANGES`, `trusted_proxies_strict` and `client_ip_headers CF-Connecting-IP` to the global `servers` options, and `header_up X-Forwarded-For {client_ip}` inside `reverse_proxy`. In nginx use `set_real_ip_from` for each range with `real_ip_header CF-Connecting-IP;`.
 
 A proxy in a container cannot reach the host's loopback address. Let the API listen on the gateway address of the proxy's Docker network instead:
 

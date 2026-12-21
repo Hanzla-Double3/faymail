@@ -8,6 +8,12 @@
 			read_body 2m
 			idle 2m
 		}
+		# Behind a CDN or another proxy, name its address ranges so sign-in
+		# limits apply to each real client rather than to the proxy. Nobody is
+		# trusted by default (192.0.2.0/32 is a documentation address).
+		trusted_proxies static {$FAY_TRUSTED_PROXIES:192.0.2.0/32}
+		trusted_proxies_strict
+		client_ip_headers {$FAY_CLIENT_IP_HEADER:X-Forwarded-For}
 	}
 	{$FAY_CADDY_OPTIONS}
 }
@@ -20,5 +26,8 @@
 	request_body {
 		max_size 18MB
 	}
-	reverse_proxy 127.0.0.1:{$FAY_API_PORT}
+	reverse_proxy 127.0.0.1:{$FAY_API_PORT} {
+		# Only the client address, never a chain a client could prefix.
+		header_up X-Forwarded-For {client_ip}
+	}
 }
