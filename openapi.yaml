@@ -333,7 +333,13 @@ paths:
     get:
       tags: [admin]
       summary: Get all tenant settings, usage and recent activity
-      description: "With platform sending, each domain has `ses_state` (null, pending, verified or conflict) and `ses_dkim`, the tokens of its three DKIM CNAME records: `TOKEN._domainkey.DOMAIN` pointing to `TOKEN.dkim.amazonses.com`."
+      description: "With platform sending, each domain has `ses_state` (null, pending, verified or conflict) and `ses_dkim`, the tokens of its three DKIM CNAME records: `TOKEN._domainkey.DOMAIN` pointing to `TOKEN.dkim.amazonses.com`. `relay_active` is null without an own provider, false until `./relay apply` starts the saved settings, then true."
+      responses: *read
+  /v1/admin/server:
+    get:
+      tags: [admin]
+      summary: See what this self-hosted server runs
+      description: "Self-hosted only; 403 managed_by_operator in hosted mode. The mail storage, mail-app access, platform sending, and this tenant's own provider with `active` (false until `./relay apply` starts it). Secrets are never returned."
       responses: *read
   /v1/admin/quota:
     put:

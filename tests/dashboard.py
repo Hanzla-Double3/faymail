@@ -278,7 +278,7 @@ def everything(page, view, tenant, box, send):
     admin = f"#/admin/{tenant}/"
     pages = {"overview": admin + "overview", "domains": admin + "domains", "mailboxes": admin + "mailboxes",
              "mailbox": admin + "mailboxes/" + box, "keys": admin + "keys", "sending": admin + "sending",
-             "notifications": admin + "notifications", "activity": admin + "activity", "inbox": f"#/mail/{box}/inbox",
+             "notifications": admin + "notifications", "activity": admin + "activity", "server": admin + "server", "inbox": f"#/mail/{box}/inbox",
              "message": f"#/mail/{box}/inbox/2", "compose": f"#/mail/{box}/compose", "sent": f"#/mail/{box}/sent",
              "job": f"#/mail/{box}/sent/{send}", "add-key": "#/signin"}
     for size in [(1280, 820), (390, 780)]:

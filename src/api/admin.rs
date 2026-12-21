@@ -38,6 +38,41 @@ pub(super) async fn overview(Admin(mut g): Admin, State(app): State<App>) -> Rep
     // Hosted tenants see who sends for them but cannot change it.
     value["sending_managed"] = json!(app.site.saas);
     value["platform_sending"] = json!(app.platform.is_some());
+    value["relay_active"] = json!(relay_active(&mut g).await?);
+    g.finish(value).await
+}
+
+/// Whether `./relay apply` has started this tenant's current relay. Saved
+/// provider settings only take effect once their socket exists.
+async fn relay_active(g: &mut Grant) -> Result<Option<bool>, Error> {
+    let version: Option<Uuid> =
+        sqlx::query_scalar("SELECT version FROM relay_settings WHERE tenant_id=$1")
+            .bind(g.tenant)
+            .fetch_optional(&mut *g.tx)
+            .await?;
+    Ok(version.map(|v| relay::socket(g.tenant, v).exists()))
+}
+
+/// What this self-hosted server runs, for the tenant admin who also runs it.
+/// Hosted tenants don't see the operator's setup.
+pub(super) async fn server(Admin(mut g): Admin, State(app): State<App>) -> Reply {
+    if app.site.saas {
+        return Err(OPERATOR);
+    }
+    let storage = std::env::var("FAY_STORAGE").unwrap_or_else(|_| "local".into());
+    let provider: Option<(String, Option<String>)> =
+        sqlx::query_as("SELECT provider,region FROM relay_settings WHERE tenant_id=$1")
+            .bind(g.tenant)
+            .fetch_optional(&mut *g.tx)
+            .await?;
+    let active = relay_active(&mut g).await?;
+    let value = json!({
+        "mode": "self-hosted",
+        "storage": {"backend": storage, "bucket": std::env::var("S3_BUCKET").ok().filter(|_| storage == "s3")},
+        "access": app.site.access(),
+        "platform_sending": (*app.platform).as_ref().map(|p| p.describe()),
+        "relay": provider.map(|(p, region)| json!({"provider": p, "region": region, "active": active == Some(true)})),
+    });
     g.finish(value).await
 }
 

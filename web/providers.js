@@ -36,3 +36,26 @@ export function reportsSection(callbacks, tenantId, save) {
           hint: "Set the topic's SignatureVersion to 2." })],
         save: ({ arn }) => save({ provider: "ses", topic_arn: arn.trim() }, "Topic saved") }))));
 }
+
+/** The tenant's own provider and whether the relay runs it yet. */
+export const relayStatus = (relay) => relay.active
+  ? badge("Active", "good")
+  : badge("Waiting for relay restart", "warn");
+
+/**
+ * What the server runs, from its environment. The operator console and the
+ * self-hosted tenant Server page share it; `relay` is the tenant's own provider.
+ */
+export function serverCard(server, { relay } = {}) {
+  const p = server.platform_sending, apps = server.access?.imap;
+  const row = (name, value) => [h("dt", { class: "text-muted" }, name), h("dd", { class: "min-w-0 break-words" }, value)];
+  return section(relay === undefined ? "Server" : "Environment", "Set in the server's environment. Change it there and restart.",
+    h("dl", { class: "grid max-w-2xl grid-cols-[minmax(0,10rem)_1fr] gap-x-4 gap-y-2" },
+      row("Mode", server.mode === "saas" ? "Hosted service" : "Self-hosted"),
+      row("Mail storage", server.storage.backend === "s3" ? `S3 bucket ${server.storage.bucket ?? ""}` : "This server's disk"),
+      relay !== undefined && row("Mail apps", apps ? `IMAP ${apps.host}:${apps.port}, SMTP submission on ${[apps.smtp.tls_port, apps.smtp.starttls_port].filter(Boolean).join(" and ")}` : "Off. Mail is read through the API and this dashboard."),
+      row("Sending for tenants", p ? `Amazon SES in ${p.region}, configuration set ${p.configuration_set}` : "Off. Each tenant needs its own provider."),
+      p && row("Delivery reports", p.events ? "On" : badge("Off: set FAY_PLATFORM_SES_TOPIC_ARN", "warn")),
+      p && row("New domains", p.tenants ? "Set up automatically" : badge("Off: set FAY_PLATFORM_SES_KEYS_FILE", "warn")),
+      relay !== undefined && row("This tenant's provider", relay ? h("span", { class: "inline-flex flex-wrap items-center gap-2" }, providerName(relay), relayStatus(relay)) : p ? "The server's sending above" : "None yet")));
+}

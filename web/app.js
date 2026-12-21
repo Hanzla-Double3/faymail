@@ -8,7 +8,7 @@ const root = document.getElementById("app");
 const SECTIONS = [
   ["overview", "Overview", "home"], ["domains", "Domains", "globe"], ["mailboxes", "Mailboxes", "box"],
   ["keys", "Keys", "key"], ["sending", "Sending", "send"], ["notifications", "Notifications", "bell"],
-  ["activity", "Activity", "list"],
+  ["activity", "Activity", "list"], ["server", "Server", "server"],
 ];
 
 /** Read and send keys for the same mailbox appear as one mailbox. */
@@ -158,7 +158,7 @@ function sidebar(path) {
     box.send && link(`#/mail/${box.id}/sent`, "Sent", "send"),
   ].filter(Boolean)));
   const admin = tenants().map((key) =>
-    group(key.tenant, SECTIONS.map(([id, label, name]) => link(`#/admin/${key.tenant_id}/${id}`, label, name))));
+    group(key.tenant, SECTIONS.filter(([id]) => id !== "server" || info.mode !== "saas").map(([id, label, name]) => link(`#/admin/${key.tenant_id}/${id}`, label, name))));
   const consoles = platforms().slice(0, 1).map((key) =>
     group("Platform", PLATFORM.map(([id, label, name]) => link(`#/platform/${key.key_id}/${id}`, label, name))));
   return h("div", { class: "flex h-full flex-col overflow-y-auto px-3 py-4" },

@@ -429,13 +429,23 @@ def exercise(worker, sns_paths, ses, lock):
         submit(alice, "x", 400, "invalid_request", **bad)
     submit(alice, "x", 413, text="x" * (1024 * 1024 + 1))
     call(a, "PUT", "admin/relay", {"provider": "resend", "password": "{env:PATH}"}, 400)
+    server = call(a, "GET", "admin/server")
+    assert server["mode"] == "self-hosted" and server["relay"] is None and server["storage"]["backend"] in ("local", "s3"), server
+    assert call(a, "GET", "admin")["relay_active"] is None
+    call(alice, "GET", "admin/server", None, 403)
     # Two tenants share a provider and must never share credentials.
     call(a, "PUT", "admin/relay", {"provider": "resend", "password": "key-one"})
     call(b, "PUT", "admin/relay", {"provider": "resend", "password": "key-two"})
     early = submit(alice, "early")
     waiting(alice, early, "relay_not_deployed")
+    # Saved settings stay inactive until the operator restarts the relay.
+    assert call(a, "GET", "admin/server")["relay"] == {"provider": "resend", "region": None, "active": False}
+    assert call(a, "GET", "admin")["relay_active"] is False
     relay("up", "-d", "provider")
     relay("apply")
+    wait_for(lambda: call(a, "GET", "admin")["relay_active"] is True)
+    assert call(a, "GET", "admin/server")["relay"]["active"] is True
+    assert "password" not in json.dumps(call(a, "GET", "admin/server"))
     config = Path(".local/relay/maddy.conf")
     assert config.stat().st_mode & 0o777 == 0o600
     result = settled(alice, early, "accepted")

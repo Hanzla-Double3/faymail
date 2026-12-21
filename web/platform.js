@@ -1,7 +1,7 @@
 // The platform console: every tenant's plan and limits, and sign-up settings.
 // Platform keys reach no mail and no tenant settings beyond these.
 import { badge, bytes, confirm, field, form, h, on, page, request, section, table, toast, when } from "./ui.js";
-import { providerName, providerSection, reportsSection } from "./providers.js";
+import { providerName, providerSection, reportsSection, serverCard } from "./providers.js";
 
 const MB = 1048576;
 const PLANS = { trial: "Trial", free: "Free", custom: "Custom" };
@@ -238,18 +238,6 @@ function toggle(name, label, text, checked) {
 }
 
 /** What the server runs on. Set in its environment, so read-only here. */
-function serverCard(server) {
-  const p = server.platform_sending;
-  const row = (name, value) => [h("dt", { class: "text-muted" }, name), h("dd", {}, value)];
-  return section("Server", "Set in the server's environment. Change it there and restart.",
-    h("dl", { class: "grid max-w-2xl grid-cols-[10rem_1fr] gap-x-4 gap-y-2" },
-      row("Mode", server.mode === "saas" ? "Hosted service" : "Self-hosted"),
-      row("Mail storage", server.storage.backend === "s3" ? `S3 bucket ${server.storage.bucket ?? ""}` : "This server's disk"),
-      row("Sending for tenants", p ? `Amazon SES in ${p.region}, configuration set ${p.configuration_set}` : "Off. Each tenant needs its own provider."),
-      p && row("Delivery reports", p.events ? "On" : badge("Off: set FAY_PLATFORM_SES_TOPIC_ARN", "warn")),
-      p && row("New domains", p.tenants ? "Set up automatically" : badge("Off: set FAY_PLATFORM_SES_KEYS_FILE", "warn"))));
-}
-
 async function settings(key, _, { reload, info }) {
   const [s, server] = await Promise.all([request(key, "GET", "platform/settings"), request(key, "GET", "platform/server")]);
   const hosted = info.mode === "saas";

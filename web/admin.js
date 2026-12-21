@@ -3,7 +3,7 @@ import {
   badge, button, bytes, confirm, copyButton, field, form, h, on, page, reason, request, secret, section, status, table, toast, when,
 } from "./ui.js";
 import { prompt, records } from "./assist.js";
-import { providerName, providerSection, reportsSection } from "./providers.js";
+import { providerName, providerSection, relayStatus, reportsSection, serverCard } from "./providers.js";
 
 const MB = 1048576;
 const live = (k) => !k.revoked_at && (!k.expires_at || new Date(k.expires_at) > new Date());
@@ -336,9 +336,11 @@ async function sending(key, _, { reload }) {
           settle(s, "failed", "Marked as failed", "Choose this if the provider never got it and it should not be sent.", "Mark failed"),
           settle(s, "retry", "Queued again", "If the provider already has this message, recipients will get it twice.", "Send again"))]))),
     managed || providerSection(d.relay,
-      d.relay ? `Using ${providerName(d.relay)}. Saving replaces the credentials. Changes take effect after an operator activates them.`
-      : "Mail goes out through your own account. Changes take effect after an operator activates them.",
-      (body) => change("Provider saved. An operator must activate it.", "PUT", "/relay", body)),
+      d.relay ? h("span", { class: "inline-flex flex-wrap items-center gap-x-2 gap-y-1" }, `Using ${providerName(d.relay)}.`, relayStatus({ active: d.relay_active }),
+        !d.relay_active && h("a", { class: "text-accent", href: `#/admin/${key.tenant_id}/server` }, "How to restart it"),
+        "Saving replaces the credentials. Changes take effect after the relay restarts on the server.")
+      : "Mail goes out through your own account. Changes take effect after the relay restarts on the server.",
+      (body) => change("Provider saved. Restart the relay on the server to use it.", "PUT", "/relay", body)),
     !d.sending_managed && reportsSection(d.callbacks, key.tenant_id, (body, done) => change(done, "PUT", "/callbacks", body)),
     d.tenant.plan || d.sending_managed
       ? section("Daily limit", `${d.tenant.daily_recipients.toLocaleString()} recipients a day, set by ${d.tenant.plan ? "your plan" : "the service"}. It resets at midnight UTC.`)
@@ -403,4 +405,19 @@ async function activity(key, _, { reload }) {
       a.actor ? h("span", { class: "code" }, (prefix.get(a.actor) ?? "Unknown") + "…") : "Operator", when(a.occurred_at)]), "No changes yet.")) };
 }
 
-export const adminViews = { overview, domains, mailboxes, keys, sending, notifications, activity };
+/** Self-hosted only: what this server runs, and the commands that apply changes. */
+async function server(key, _, { reload }) {
+  const { call } = context(key, reload);
+  const s = await call("GET", "/server");
+  const command = (cmd, text) => h("li", { class: "space-y-1" }, h("p", { class: "code" }, cmd), h("p", { class: "text-muted" }, text));
+  return { node: page("Server",
+    serverCard(s, { relay: s.relay }),
+    section("Apply changes", "Some changes only take effect when you run a command on the server, from the FayMail folder.",
+      h("ul", { class: "max-w-2xl space-y-5" },
+        command("./deploy relay", "After saving or changing a provider on the Sending page, or deleting a tenant that had one. Restarts the sending relay with the new settings; messages in progress finish first."),
+        command("./relay apply", "The same, when FayMail runs without ./deploy, as in the setup guide."),
+        command("./deploy up", "After changing the server's environment, such as mail storage, mail apps or sending for tenants."))),
+    section("Operator console", "Tenants, plans and server-wide settings are in the operator console. Sign in there with the platform key from ./deploy init, using Add another key. Both stay signed in together.")) };
+}
+
+export const adminViews = { overview, domains, mailboxes, keys, sending, notifications, activity, server };
