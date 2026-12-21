@@ -387,7 +387,7 @@ async function notifications(key, [filter = ""], { reload }) {
 }
 
 const ACTIONS = {
-  "admin.issued": "Admin key issued", "callback.updated": "Delivery reports changed", "domain.claimed": "Domain added", "domain.verified": "Domain verified",
+  "admin.issued": "Admin key issued", "admin.invited": "Admin invited", "callback.updated": "Delivery reports changed", "domain.claimed": "Domain added", "domain.verified": "Domain verified",
   "key.issued": "Key created", "key.revoked": "Key revoked", "mailbox.created": "Mailbox created", "mailbox.updated": "Mailbox settings changed",
   "mailbox.recovered": "Held mail released", "mailbox.notifications.off": "Notifications turned off", "mailbox.notifications.push": "Push notifications turned on",
   "mailbox.notifications.webhook": "Webhook saved", "notification.replayed": "Notification replayed", "relay.updated": "Sending provider changed",
@@ -399,10 +399,11 @@ const ACTIONS = {
 async function activity(key, _, { reload }) {
   const { call } = context(key, reload), d = await call("GET", "");
   const prefix = new Map(d.keys.map((k) => [k.key_id, k.prefix]));
+  const person = new Map((d.people ?? []).map((p) => [p.key_id, p.email]));
   const subject = (a) => d.mailboxes.find((m) => m.mailbox_id === a.subject)?.address ?? (prefix.has(a.subject) ? prefix.get(a.subject) + "…" : a.action.startsWith("tenant.") || a.action.startsWith("platform.") ? "" : a.subject);
   return { node: page("Activity", h("p", { class: "-mt-5 mb-6 text-muted" }, "The last 50 changes to this tenant."),
-    table(["Change", "Subject", "By key", "When"], d.audit.map((a) => [ACTIONS[a.action] ?? a.action, h("span", { class: "break-all" }, subject(a)),
-      a.actor ? h("span", { class: "code" }, (prefix.get(a.actor) ?? "Unknown") + "…") : "Operator", when(a.occurred_at)]), "No changes yet.")) };
+    table(["Change", "Subject", "By", "When"], d.audit.map((a) => [ACTIONS[a.action] ?? a.action, h("span", { class: "break-all" }, subject(a)),
+      a.actor ? (person.has(a.actor) ? h("span", { class: "break-all" }, person.get(a.actor)) : h("span", { class: "code" }, (prefix.get(a.actor) ?? "Unknown") + "…")) : "Operator", when(a.occurred_at)]), "No changes yet.")) };
 }
 
 /** Self-hosted only: what this server runs, and the commands that apply changes. */
@@ -417,7 +418,7 @@ async function server(key, _, { reload }) {
         command("./deploy relay", "After saving or changing a provider on the Sending page, or deleting a tenant that had one. Restarts the sending relay with the new settings; messages in progress finish first."),
         command("./relay apply", "The same, when FayMail runs without ./deploy, as in the setup guide."),
         command("./deploy up", "After changing the server's environment, such as mail storage, mail apps or sending for tenants."))),
-    section("Operator console", "Tenants, plans and server-wide settings are in the operator console. Sign in there with the platform key from ./deploy init, using Add another key. Both stay signed in together.")) };
+    section("Operator console", "Tenants, plans and server-wide settings are in the operator console. It opens next to this tenant when you sign in with an operator account: run ./deploy invite with --operator for your email.")) };
 }
 
 export const adminViews = { overview, domains, mailboxes, keys, sending, notifications, activity, server };

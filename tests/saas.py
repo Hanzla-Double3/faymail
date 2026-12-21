@@ -79,6 +79,97 @@ def cookie_of(res):
     return value.split(";")[0]
 
 
+def invite(*args, env=None):
+    return sp.run([BIN, "invite", *args], env={**os.environ, **(env or {})}, capture_output=True, text=True)
+
+
+def passwords(ops, system):
+    """Email and password sign-in for an operator who also runs a tenant."""
+    tenant = sql("SELECT tenant_id FROM tenants WHERE name='Operator'")
+    mailing = {"FAY_PUBLIC_URL": PUBLIC, "FAY_SYSTEM_SEND_KEY": system}
+    assert invite("not-an-address", "--operator").returncode
+    assert "Name --operator" in invite("owner@user.test").stderr
+    assert "no tenant" in invite("owner@user.test", "--tenant", "0" * 8 + "-0000-4000-8000-" + "0" * 12).stderr
+    printed = invite("someone@user.test", "--tenant", tenant, "--print")
+    assert printed.returncode == 0 and "/app#/password/fl_" in printed.stdout and last_mail("someone@user.test")[1] == 0
+    made = invite("Owner@User.test", "--operator", "--tenant", tenant, env=mailing)
+    assert made.returncode == 0 and "Emailed a set-password link to owner@user.test" in made.stdout, made
+    proc = start(**mailing)
+    try:
+        token = link("owner@user.test", "password")
+        api("POST", "signin", {"email": "owner@user.test", "password": "anything at all"}, 401)
+        assert api("POST", "password/link", {"token": token})[0] == {"email": "owner@user.test"}
+        api("POST", "password/link", {"token": "fl_" + "0" * 64}, 410)
+        api("POST", "password/link", {"token": "nonsense"}, 400)
+        for weak, reason in (("short", "password_too_short"), ("q1w2e3r4t5y6", "password_too_common"),
+                             ("owner-likes-long-walks", "password_has_email"), ("x" * 129, "password_invalid")):
+            assert api("POST", "password", {"token": token, "password": weak}, 400)[0]["error"] == reason
+        chosen, res = api("POST", "password", {"token": token, "password": "correct horse battery staple"})
+        assert sorted(k["scope"] for k in chosen["keys"]) == ["admin", "platform"], chosen
+        assert len(res.headers.get_all("Set-Cookie")) == 2
+        assert sql("SELECT last_sign_in_at IS NOT NULL FROM identities WHERE email='owner@user.test'") == "t"
+        api("POST", "password", {"token": token, "password": "another fine password"}, 410)
+        print("PASS invitations, set-password links and password rules")
+
+        api("POST", "signin", {"email": "owner@user.test", "password": "correct horse battery stapler"}, 401)
+        api("POST", "signin", {"email": "nobody@user.test", "password": "correct horse battery staple"}, 401)
+        api("POST", "signin", {"email": "not an address", "password": "x"}, 401)
+        signed, res = api("POST", "signin", {"email": " OWNER@user.test", "password": "correct horse battery staple"})
+        cookies = "; ".join(c.split(";")[0] for c in res.headers.get_all("Set-Cookie"))
+        admin = next(k for k in signed["keys"] if k["scope"] == "admin")
+        platform = next(k for k in signed["keys"] if k["scope"] == "platform")
+        as_admin = {"Cookie": cookies, "X-FayMail-Key": admin["key_id"]}
+        overview = api("GET", "admin", headers=as_admin)[0]
+        assert [p["email"] for p in overview["people"]] == ["owner@user.test", "someone@user.test"], overview["people"]
+        assert admin["key_id"] not in [k["key_id"] for k in overview["keys"]]
+        assert "admin.invited" in [a["action"] for a in overview["audit"]]
+        call(ops, "DELETE", "admin/keys/" + admin["key_id"], status=404)
+        listed = api("GET", "session", headers={"Cookie": cookies, "X-FayMail-Key": ""})[0]["keys"]
+        assert sorted(k["scope"] for k in listed) == ["admin", "platform"]
+        people = api("GET", "platform/identities", headers={"Cookie": cookies, "X-FayMail-Key": platform["key_id"]})[0]["data"]
+        owner = next(p for p in people if p["email"] == "owner@user.test")
+        assert owner["password_set"] and owner["last_sign_in_at"], people
+        assert not next(p for p in people if p["email"] == "someone@user.test")["password_set"]
+        # Inviting again adds nothing new.
+        assert invite("owner@user.test", "--operator", "--tenant", tenant, "--print").returncode == 0
+        assert len(api("GET", "admin", headers=as_admin)[0]["people"]) == 2
+        print("PASS password sign-in opens the tenant and the console, and its keys stay out of the key list")
+
+        for _ in range(10):
+            api("POST", "signin", {"email": "owner@user.test", "password": "a wrong guess here"}, 401)
+        api("POST", "signin", {"email": "owner@user.test", "password": "correct horse battery staple"}, 429)
+        api("POST", "password/forgot", {"email": "nobody@user.test"}, 202)
+        assert last_mail("nobody@user.test")[1] == 0
+        api("POST", "password/forgot", {"email": "owner@user.test"}, 202)
+        reset = link("owner@user.test", "password")
+        assert reset != token and "choose a new" in last_mail("owner@user.test")[0]
+        api("POST", "password", {"token": reset, "password": "a brand new passphrase"})
+        # A new password ends the sessions that were open before it.
+        api("GET", "admin", headers=as_admin, status=401)
+        api("POST", "signin", {"email": "owner@user.test", "password": "correct horse battery staple"}, 401)
+        api("POST", "signin", {"email": "owner@user.test", "password": "a brand new passphrase"})
+        print("PASS lockout after ten wrong passwords, reset by email, and sessions end on a new password")
+    finally:
+        proc.terminate()
+        proc.wait()
+
+    bearer = {"Authorization": "Bearer " + ops}
+    bad = sp.run([BIN, "api"], env={**os.environ, "FAY_KEY_SIGNIN": "maybe"}, capture_output=True, text=True, timeout=30)
+    assert bad.returncode and "FAY_KEY_SIGNIN must be on or off" in bad.stderr
+    proc = start(FAY_KEY_SIGNIN="off")
+    try:
+        assert api("GET", "info")[0]["key_signin"] is False
+        assert api("POST", "session", headers=bearer, status=403)[0]["error"] == "key_sign_in_off"
+        platform_key = json.loads(cli("platform-key"))["token"]
+        api("POST", "platform/session", headers={"Authorization": "Bearer " + platform_key}, status=403)
+        call(ops, "GET", "admin")
+        api("POST", "signin", {"email": "owner@user.test", "password": "a brand new passphrase"})
+    finally:
+        proc.terminate()
+        proc.wait()
+    print("PASS FAY_KEY_SIGNIN=off refuses pasted keys but keeps API keys and passwords working")
+
+
 def exercise():
     # Self-hosted first: provision the operator's own mailbox for system mail.
     proc = start()
@@ -99,6 +190,7 @@ def exercise():
         proc.terminate()
         proc.wait()
     print("PASS self-hosted mode has no sign-up and serves the dashboard at the root")
+    passwords(ops, system)
 
     proc = start(FAY_MODE="saas", FAY_PUBLIC_URL=PUBLIC + "/", FAY_SYSTEM_SEND_KEY=system, FAY_TRIAL_NOTICE_SECONDS="1",
                  FAY_HOLD_CHECK_SECONDS="1")

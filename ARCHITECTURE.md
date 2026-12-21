@@ -65,6 +65,8 @@ An operator runs `tenant-create` to set a tenant name and byte limit and issue i
 
 The API accepts bearer keys. It returns the secret once and retains a digest, prefix, scope, expiry, last use and revocation state. Requests use a restricted database role and transaction-local tenant context under PostgreSQL row-level security. Mail reads check the mailbox binding too. Tenants configure their own relay credentials. FayMail encrypts them using a separate master key and returns only configuration metadata. Live provider verification remains pending.
 
+**Password sign-in.** People sign in with an email address and an argon2id-hashed password (19 MiB, two passes). Identities live in a sealed table that only SECURITY DEFINER functions reach, because sign-in happens before any tenant is known. What a person can open is a set of keys bound to their identity: an admin key per tenant and, for operators, a platform key. Those keys get a random digest whose token is never shown, so they cannot be used as bearer tokens; a successful sign-in opens an ordinary session for each, and row-level security applies exactly as for a pasted key. The keys stay out of the Keys page, and `DELETE /v1/admin/keys/{id}` refuses them. Set-password links reuse the email-token table: a digest only, one use, an hour (seven days from `faymail invite`). Using one sets the hash, clears any lock and deletes every session of the identity. Unknown addresses are checked against a decoy hash so they take as long as known ones. `FAY_KEY_SIGNIN=off` stops pasted keys from starting sessions.
+
 **Dashboard sessions.** The browser sends a key once and gets an HttpOnly, Secure, SameSite=Strict cookie for it. The session lasts 12 hours, cannot extend itself and ends when the key is revoked or expires. PostgreSQL stores only its digest. A browser can hold several keys, so each request names one in the `X-FayMail-Key` header. Other sites cannot send that header, because the API never grants CORS access. A cookie without the header is rejected.
 
 The pages come from the same binary. Their Content Security Policy allows only scripts from this origin and requires Trusted Types. Message HTML is sanitized by the server and can contain formatting tags only.
@@ -283,6 +285,7 @@ The receiver holds over-quota copies and deliveries to disabled addresses separa
 | 17 · Complete locally · Batch sending | `POST /v1/send/batch` with up to 100 messages, queued whole or not at all | Validation, limits and suppressions name the failing message and queue nothing, replays return the same jobs, each message arrives once |
 | 18 · Complete locally · Operator-managed sending | In hosted mode the operator sets each tenant's provider and callbacks; tenants see who sends for them | Tenant changes are refused, the console sets, replaces and removes a provider with audit entries, credentials never come back |
 | 19 · Complete locally · Self-hosted Server page | Self-hosted admins see what the server runs and whether their provider is active | The relay reads as waiting until `./relay apply`, then active; hosted tenants are refused |
+| 20 · Complete locally · Password sign-in | People sign in with an email and password and open every tenant and console they hold | Rules, lockout, reset links, sessions ending on a new password, key sign-in switched off |
 
 ## 9. Owner decisions
 

@@ -18,6 +18,7 @@ tags:
   - {name: send, description: "Send mail. Needs a mail:send key."}
   - {name: push, description: "Browser push. Needs a mail:read key with push_register."}
   - {name: keys, description: Check a key or use it in a browser session.}
+  - {name: accounts, description: "Dashboard sign-in with an email address and password. API keys stay for programs."}
   - {name: admin, description: Tenant settings. Needs an admin key.}
   - {name: hosted, description: "Product information, sign-up and email sign-in. Sign-up routes exist only with FAY_MODE=saas."}
   - {name: platform, description: "The operator's console. Needs a platform key (fp_) from faymail platform-key, or its session."}
@@ -81,6 +82,7 @@ paths:
     post:
       tags: [keys]
       summary: Exchange a key for a 12-hour HttpOnly cookie
+      description: "403 key_sign_in_off when the server sets FAY_KEY_SIGNIN=off. The key still works as a bearer token."
       responses: *read
     get:
       tags: [keys]
@@ -333,7 +335,7 @@ paths:
     get:
       tags: [admin]
       summary: Get all tenant settings, usage and recent activity
-      description: "With platform sending, each domain has `ses_state` (null, pending, verified or conflict) and `ses_dkim`, the tokens of its three DKIM CNAME records: `TOKEN._domainkey.DOMAIN` pointing to `TOKEN.dkim.amazonses.com`. `relay_active` is null without an own provider, false until `./relay apply` starts the saved settings, then true."
+      description: "With platform sending, each domain has `ses_state` (null, pending, verified or conflict) and `ses_dkim`, the tokens of its three DKIM CNAME records: `TOKEN._domainkey.DOMAIN` pointing to `TOKEN.dkim.amazonses.com`. `people` lists who signs in to this tenant with a password (`email`, `scope`, `last_sign_in_at`); their keys are not in `keys`. `relay_active` is null without an own provider, false until `./relay apply` starts the saved settings, then true."
       responses: *read
   /v1/admin/server:
     get:
@@ -650,10 +652,70 @@ paths:
               properties:
                 token: {type: string, pattern: "^fl_[0-9a-f]{64}$", writeOnly: true}
       responses: *read
+  /v1/signin:
+    post:
+      tags: [accounts]
+      summary: Sign in with an email address and password
+      description: "Sets a 12-hour HttpOnly session cookie for every account the person can open: each tenant they run and, for operators, the platform console. Returns them as `keys`, like GET /v1/session. 401 wrong_password for unknown addresses and wrong passwords alike; 429 account_locked for 15 minutes after ten wrong passwords in 15 minutes; 429 too_many_attempts after 60 attempts from one client address in an hour; 403 no_access when nothing is left to open. Failures are logged as `Failed sign-in: service=web ip=...` without the address."
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [email, password]
+              properties:
+                email: {type: string, maxLength: 254}
+                password: {type: string, writeOnly: true}
+      responses: *read
+  /v1/password/link:
+    post:
+      tags: [accounts]
+      summary: Check a set-password link
+      description: Returns the `email` the link is for. 410 link_expired once it is used or after it expires.
+      security: []
+      requestBody: *link
+      responses: *read
+  /v1/password:
+    post:
+      tags: [accounts]
+      summary: Use a set-password link
+      description: "Sets the password, ends every session the person had, and signs this browser in like POST /v1/signin. Passwords have 12 to 128 characters without line breaks; 400 password_too_short, password_invalid, password_has_email (contains the address or its part before @) or password_too_common (one of the 10,000 most common passwords that long)."
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [token, password]
+              properties:
+                token: {type: string, pattern: "^fl_[0-9a-f]{64}$", writeOnly: true}
+                password: {type: string, minLength: 12, maxLength: 128, writeOnly: true}
+      responses: *read
+  /v1/password/forgot:
+    post:
+      tags: [accounts]
+      summary: Email a link to choose a new password
+      description: "Always 202 for valid addresses; unknown ones get no mail. Links work once, within an hour; three per address and hour. 503 reset_unavailable without FAY_PUBLIC_URL, 503 system_mail_unavailable without FAY_SYSTEM_SEND_KEY."
+      security: []
+      requestBody: *email
+      responses: *accepted
+  /v1/platform/identities:
+    get:
+      tags: [platform]
+      summary: List the people who sign in with a password
+      description: "Each with `email`, `password_set` and `last_sign_in_at`. Add people with `faymail invite`."
+      security: [{key: []}, {session: []}]
+      responses: *read
   /v1/platform/session:
     post:
       tags: [platform]
       summary: Exchange a platform key for a 12-hour HttpOnly cookie
+      description: "403 key_sign_in_off when the server sets FAY_KEY_SIGNIN=off."
       responses: *read
     delete:
       tags: [platform]

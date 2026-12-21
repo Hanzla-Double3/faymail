@@ -45,6 +45,7 @@ services:
       FAY_PUBLIC_URL:
       FAY_PRODUCT_NAME:
       FAY_SYSTEM_SEND_KEY:
+      FAY_KEY_SIGNIN:
       # Platform sending through the operator's Amazon SES. The files live in .local.
       FAY_PLATFORM_SES_REGION:
       FAY_PLATFORM_SES_CONFIGURATION_SET:

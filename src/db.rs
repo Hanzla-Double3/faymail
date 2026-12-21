@@ -31,7 +31,7 @@ pub async fn runtime() -> Result<PgPool> {
     );
     // Platform tables are reached only through functions, schema_support only by the owner.
     let sealed: bool = sqlx::query_scalar("SELECT NOT bool_or(has_table_privilege(tbl,'SELECT,INSERT,UPDATE,DELETE'))
-        FROM unnest(ARRAY['platform_settings','email_tokens','platform_keys','platform_sessions','schema_support','deleted_tenants','platform_relay','ses_cleanup']) tbl")
+        FROM unnest(ARRAY['platform_settings','email_tokens','platform_keys','platform_sessions','schema_support','deleted_tenants','platform_relay','ses_cleanup','identities']) tbl")
         .fetch_one(&pool).await?;
     ensure!(
         sealed,
@@ -112,7 +112,9 @@ pub async fn migrate() -> Result<()> {
             fay_daily_limit(uuid),fay_hold_senders(),fay_hold_notices(),fay_hold_noticed(uuid,timestamptz),
             fay_platform_relay(),fay_ses_tenants(),fay_ses_tenant_made(uuid,text,text),fay_ses_domains(),
             fay_ses_domain_seen(uuid,text,text,text[]),fay_ses_status(uuid,text,text),
-            fay_ses_cleanups(),fay_ses_cleaned(bigint) TO {role};
+            fay_ses_cleanups(),fay_ses_cleaned(bigint),fay_identity_password(text),
+            fay_identity_attempt(uuid,boolean),fay_identity_keys(uuid),fay_password_token(text,bytea),
+            fay_set_password(bytea,text),fay_password_link(bytea),fay_tenant_people(uuid),fay_identities() TO {role};
         GRANT SELECT,INSERT,UPDATE ON sends,callback_settings TO {role};
         GRANT SELECT,INSERT ON send_events TO {role};
         GRANT SELECT,INSERT,DELETE ON suppressions TO {role};

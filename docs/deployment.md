@@ -25,7 +25,19 @@ This builds the newest code. To run a release without building it, check out its
 
 `init` writes `.env` with new random secrets and a local PostgreSQL 17. **Copy `FAY_MASTER_KEY` to a password manager now.** Without it, a backup's provider credentials and webhook secrets cannot be read.
 
-`tenant-create` prints an admin key once. The number is the tenant's storage limit in bytes. Open `https://mail.example.org`, sign in with the key and follow the pages to claim a domain, create a mailbox and issue keys.
+`tenant-create` prints the tenant's ID and an admin key once. The number is the tenant's storage limit in bytes. Keep the key for programs. To sign in to the dashboard yourself, run:
+
+```sh
+./deploy invite you@example.org --operator --tenant TENANT_ID --print
+```
+
+Open `https://mail.example.org` followed by the printed `/app#/password/…` path, choose a password, and follow the pages to claim a domain, create a mailbox and issue keys. `--operator` also opens the operator console; `--tenant` can be repeated. Without `--print`, the link is emailed instead, which needs `FAY_PUBLIC_URL` and `FAY_SYSTEM_SEND_KEY`. Links from `invite` work once, within 7 days. Running it again for the same address adds what is missing and sends a new link.
+
+### Sign-in
+
+People sign in to the dashboard with their email address and a password of 12 to 128 characters. FayMail refuses the 10,000 most common passwords of that length and passwords containing the address. **Forgot password?** emails a one-hour link when `FAY_PUBLIC_URL` and `FAY_SYSTEM_SEND_KEY` are set. Choosing a password ends the person's other sessions. Ten wrong passwords in 15 minutes lock that sign-in for 15 minutes, and each client address gets 60 attempts an hour. Failures are logged by the `api` container as `Failed sign-in: service=web ip=203.0.113.7 failures=3`, so the fail2ban filter below covers them too. The operator console lists who signs in and when they last did.
+
+Pasting an API key into the sign-in page still works while `FAY_KEY_SIGNIN` is unset or `on`. Once everyone has signed in with a password, set `FAY_KEY_SIGNIN=off` and run `./deploy up`: keys then work only for programs, and the sign-in page offers only email and password.
 
 ### Offer IMAP
 
@@ -41,7 +53,7 @@ FAY_PUBLIC_URL=https://mail.example.org
 FAY_PRODUCT_NAME=Example Mail
 ```
 
-Create a tenant for yourself, a mailbox such as `hello@example.org` and a send key for it, then add `FAY_SYSTEM_SEND_KEY=` with that key and run `./deploy up` again. Sign-up and sign-in emails come from that mailbox. Run `./deploy platform-key`, sign in with the key at `https://mail.example.org/app` and open sign-up on the Platform settings page. Sign-up stays closed until you do.
+Create a tenant for yourself, a mailbox such as `hello@example.org` and a send key for it, then add `FAY_SYSTEM_SEND_KEY=` with that key and run `./deploy up` again. Sign-up and sign-in emails come from that mailbox. Run `./deploy invite you@example.org --operator`, choose a password from the emailed link, and open sign-up on the Platform settings page. Sign-up stays closed until you do.
 
 When **Offer a free allowance** is off, accounts pause at the end of their trial. Owners are emailed a week and a day before, and when it happens. A paused account can sign in and read its mail for a grace period (30 days by default), but cannot send or change anything. After the grace period, new mail is deferred and later bounced. Nothing is deleted unless you set **Delete after days**. Then owners are warned 30, 7 and 1 day before, and the account is deleted with its mail. Paying, or any plan change, cancels it. Run `./relay apply` after an account with relay settings is deleted. Set **Upgrade link** on the Platform settings page to your billing page: the dashboard shows it on every page of a paused account, with `?tenant=` and the account's ID added. After payment, your billing system ends the pause with `PUT /v1/platform/tenants/{id}` and a new plan, or `{"paused": false}`.
 
@@ -186,6 +198,7 @@ Then run `./deploy up` and `./deploy relay`. Run `./deploy relay` again after ro
 | See the services | `./deploy compose ps` |
 | Follow logs | `./deploy compose logs -f api maddy` |
 | Check stored mail and secrets | `./deploy verify` |
+| Let someone sign in to the dashboard | `./deploy invite EMAIL [--operator] [--tenant TENANT_UUID]... [--print]` |
 | Issue another admin key | `./deploy admin-key TENANT_UUID` |
 | Issue or revoke the operator's platform key | `./deploy platform-key`, `./deploy platform-key revoke KEY_ID` |
 | Stop everything | `./deploy compose down` |
@@ -250,7 +263,7 @@ Keys or suppressions changed after the backup return to their old state. **Revok
 - Each client address gets 600 HTTP requests per minute, set by `FAY_RATE_LIMIT`. An IPv6 /64 counts as one client. Add no other proxy or CDN in front of Caddy, since all its visitors would share one limit.
 - Maddy limits connections and messages, accepts only active mailboxes and never relays. It refuses senders whose domain cannot receive mail, and mail that a domain's DMARC policy says to reject.
 - Suspicious mail that is not refused is delivered normally. FayMail has no spam filter, virus scanner or junk folder. The `Authentication-Results` header in the raw message holds the SPF, DKIM and DMARC results.
-- The mail-app service blocks an address for 15 minutes after ten failed sign-ins. It logs each failure as `Failed sign-in: service=imap ip=203.0.113.7 failures=3` (or `service=smtp`), without the login name, so a tool such as fail2ban can ban for longer with a filter like `^Failed sign-in: service=\S+ ip=<HOST> `. Read the log with `docker logs` on the `imap` container.
+- The mail-app service blocks an address for 15 minutes after ten failed sign-ins. It logs each failure as `Failed sign-in: service=imap ip=203.0.113.7 failures=3` (or `service=smtp`), without the login name, so a tool such as fail2ban can ban for longer with a filter like `^Failed sign-in: service=\S+ ip=<HOST> `. Read the log with `docker logs` on the `imap` container. Dashboard sign-ins log the same line with `service=web` from the `api` container.
 - Tenants have storage limits, a daily recipient limit and a limit on attachments waiting to be sent. Waiting attachments use database space, up to 250 MiB per tenant.
 
 Anyone who can use Docker on this server, or read `.env`, controls all mail on it.

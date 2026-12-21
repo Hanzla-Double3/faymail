@@ -341,7 +341,7 @@ FAY_MODE=saas FAY_PUBLIC_URL=http://localhost:8080 FAY_SYSTEM_SEND_KEY=fs_... fa
 faymail platform-key
 ```
 
-`FAY_PUBLIC_URL` is the address put into emailed links. `FAY_SYSTEM_SEND_KEY` is an ordinary send key for the mailbox that sends sign-up and sign-in mail. `platform-key` prints the operator's key once. Sign in with it at `/app` to open sign-up, set trial and free allowances, and write the product page's plan cards and footer links. Revoke it with `faymail platform-key revoke KEY_ID`. `FAY_PRODUCT_NAME` renames the product page.
+`FAY_PUBLIC_URL` is the address put into emailed links. `FAY_SYSTEM_SEND_KEY` is an ordinary send key for the mailbox that sends sign-up and sign-in mail. `platform-key` prints the operator's key once, for programs. To sign in to the console with a password, run `faymail invite you@example.org --operator` (add `--print` to print the link instead of emailing it). In the console you can open sign-up, set trial and free allowances, and write the product page's plan cards and footer links. Revoke it with `faymail platform-key revoke KEY_ID`. `FAY_PRODUCT_NAME` renames the product page.
 
 ## 9. AI assistants (MCP)
 

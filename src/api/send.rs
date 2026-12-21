@@ -401,9 +401,23 @@ pub(super) async fn system(
     text: &str,
     key: String,
 ) -> Result<(), Error> {
-    const UNAVAILABLE: Error = Error(StatusCode::SERVICE_UNAVAILABLE, "system_mail_unavailable");
-    let unavailable = UNAVAILABLE;
-    let token = app.site.system_key.as_deref().ok_or(unavailable)?;
+    let token = app.site.system_key.as_deref().ok_or(SYSTEM_UNAVAILABLE)?;
+    system_with(&app.pool, token, to, subject, text, key).await
+}
+
+pub(super) const SYSTEM_UNAVAILABLE: Error =
+    Error(StatusCode::SERVICE_UNAVAILABLE, "system_mail_unavailable");
+
+/// Like `system`, for commands that run without the API's state.
+pub(super) async fn system_with(
+    pool: &PgPool,
+    token: &str,
+    to: &str,
+    subject: &str,
+    text: &str,
+    key: String,
+) -> Result<(), Error> {
+    const UNAVAILABLE: Error = SYSTEM_UNAVAILABLE;
     let body = serde_json::to_vec(&json!({"to":[to],"subject":subject,"text":text}))
         .map_err(|_| INVALID)?;
     let message: Message = serde_json::from_slice(&body).map_err(|_| INVALID)?;
@@ -411,7 +425,7 @@ pub(super) async fn system(
     let canonical =
         serde_json::to_vec(&(&validated.recipients, &validated.content)).map_err(|_| INVALID)?;
     let digest = Sha256::digest(&canonical).to_vec();
-    let g = Grant::open(&app.pool, "fm_", token, None)
+    let g = Grant::open(pool, "fm_", token, None)
         .await
         .map_err(|_| UNAVAILABLE)?;
     match enqueue(g, key, digest, validated, "api").await {
