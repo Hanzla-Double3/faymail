@@ -318,8 +318,12 @@ function adminKeyForm(call) {
         throw e.code === "wrong_password" ? new ApiError(e.status, "not_your_password") : e;
       });
       el.reset();
-      shown.replaceChildren(secret({ title: "New admin key", value: key.token,
-        text: "It manages domains, mailboxes and other keys, but cannot read mail. Copy it into the program or a password manager now. It is not shown again." }));
+      const box = secret({ title: "New admin key", value: key.token,
+        text: "It manages domains, mailboxes and other keys, but cannot read mail. Copy it into the program or a password manager now. It is not shown again." });
+      shown.replaceChildren(box);
+      // Bring the key into view, ready to copy.
+      box.scrollIntoView({ block: "nearest" });
+      box.querySelector("button")?.focus();
     } });
   return h("div", { class: "space-y-4" }, node, shown);
 }
