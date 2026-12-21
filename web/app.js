@@ -193,6 +193,20 @@ function pauseBanner(key) {
         : h("span", { class: "text-muted" }, "Contact the service to upgrade.")));
 }
 
+/** Shown on every page while sending is held for bounces, complaints or by the operator. */
+function holdBanner(key) {
+  const held = key?.sending_held;
+  if (!held) return null;
+  const why = {
+    bounces: `${held.bounces} of the ${held.recipients} recipients in the last 7 days bounced.`,
+    complaints: `${held.complaints} of the ${held.recipients} recipients in the last 7 days marked your mail as spam.`,
+  }[held.reason] ?? "The service has held sending for this account.";
+  return h("div", { class: "border-b border-line bg-bad-tint px-6 py-3 md:px-12", role: "status" },
+    h("p", { class: "max-w-5xl" },
+      h("span", { class: "block font-medium" }, "Sending is held. Mail keeps arriving and you can still read it."),
+      h("span", { class: "text-muted" }, `${why} Remove addresses that bounce, then contact the service to release sending.`)));
+}
+
 function frame(path, content, banner) {
   const menu = h("button", { class: "btn btn-quiet", "aria-label": "Open menu", onclick: () => {
     const drawer = h("dialog", { class: "drawer", "aria-label": "Menu" }, sidebar(path));
@@ -240,7 +254,7 @@ async function render() {
     document.title = `Sign in · ${info.name}`;
     return node.querySelector("input").focus();
   }
-  frame(path, bones(), pauseBanner(opens || key));
+  frame(path, bones(), [pauseBanner(opens || key), holdBanner(opens || key)]);
   let result;
   try {
     result = await view(opens ? box : key || platform, rest, { reload: render, info, signIn: async (token) => go(landing(await signIn(token))) });

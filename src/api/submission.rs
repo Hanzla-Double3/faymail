@@ -317,6 +317,11 @@ fn refusal(error: Error) -> Refusal {
         "invalid_request" => Refusal(554, "5.6.0", "The message could not be sent as written"),
         "account_suspended" => Refusal(554, "5.7.1", "This account is suspended"),
         "account_paused" => Refusal(554, "5.7.1", PAUSED_TEXT),
+        "sending_held" => Refusal(
+            554,
+            "5.7.1",
+            "Sending is held for this account. Sign in to the dashboard to see why",
+        ),
         "invalid_key" | "insufficient_scope" | "not_found" => Refusal(
             554,
             "5.7.1",

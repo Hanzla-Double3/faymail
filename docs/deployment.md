@@ -45,6 +45,8 @@ Create a tenant for yourself, a mailbox such as `hello@example.org` and a send k
 
 When **Offer a free allowance** is off, accounts pause at the end of their trial. Owners are emailed a week and a day before, and when it happens. A paused account can sign in and read its mail for a grace period (30 days by default), but cannot send or change anything. After the grace period, new mail is deferred and later bounced. Nothing is deleted unless you set **Delete after days**. Then owners are warned 30, 7 and 1 day before, and the account is deleted with its mail. Paying, or any plan change, cancels it. Run `./relay apply` after an account with relay settings is deleted. Set **Upgrade link** on the Platform settings page to your billing page: the dashboard shows it on every page of a paused account, with `?tenant=` and the account's ID added. After payment, your billing system ends the pause with `PUT /v1/platform/tenants/{id}` and a new plan, or `{"paused": false}`.
 
+Before opening sign-up, set **Sending holds** and **New accounts** on the Platform settings page. They match a typical acceptable use policy: hold at 4% hard bounces, or 0.1% spam complaints with at least 2, over 7 days once 50 recipients have been sent; a ramp of 14 days starting at 100 a day. Set **Alert address** to hear about every automatic hold. Holds rely on delivery callbacks, so set them up for every relay. Release a hold from the tenant's page once the cause is fixed. Lift the ramp on your own tenant so system mail is not limited.
+
 ### Change the Compose settings
 
 To change container settings such as memory limits, write your own Compose file and name it in `.env`. `./deploy` applies it after FayMail's files on every command, including upgrades.

@@ -1,5 +1,6 @@
 mod admin;
 mod callbacks;
+mod holds;
 mod mail;
 mod mcp;
 mod notifications;
@@ -233,6 +234,16 @@ impl Grant {
         )
     }
 
+    /// When sending is held: since when, why, and the numbers behind it.
+    async fn held(&mut self) -> Result<Value, sqlx::Error> {
+        sqlx::query_scalar(
+            "SELECT coalesce(send_hold||jsonb_build_object('since',send_held_at),'null') FROM tenants WHERE tenant_id=$1",
+        )
+        .bind(self.tenant)
+        .fetch_one(&mut *self.tx)
+        .await
+    }
+
     fn admit(self, method: &Method, path: &str) -> Result<Self, Error> {
         if self.paused.allows(&self.scope, method, path) {
             Ok(self)
@@ -351,8 +362,9 @@ pub async fn health_check() -> anyhow::Result<()> {
 
 async fn me(mut g: Grant) -> Reply {
     let paused = g.pause().await?;
+    let held = g.held().await?;
     let result = json!({"tenant_id":g.tenant,"key_id":g.key,"mailbox_id":g.mailbox,"scope":g.scope,
-        "push_register":g.push,"paused":paused});
+        "push_register":g.push,"paused":paused,"sending_held":held});
     g.finish(result).await
 }
 
@@ -397,6 +409,9 @@ pub async fn run() -> anyhow::Result<()> {
     let saas = state.site.saas;
     if saas && state.site.system_key.is_some() {
         tokio::spawn(signup::trial_notices(state.clone()));
+    }
+    if saas {
+        tokio::spawn(holds::run(state.clone()));
     }
     let router = Router::new()
         .route("/healthz", get(healthz))

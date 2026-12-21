@@ -205,7 +205,8 @@ FayMail deletes its copy of the files once the outcome is final. Providers have 
 | 413 `content_too_large` | The text or the files are over their limit |
 | 409 `relay_not_configured` | The tenant has no relay settings |
 | 422 `recipient_suppressed` | A recipient bounced, complained or was blocked |
-| 429 `daily_recipient_limit` | The tenant reached its UTC daily limit |
+| 403 `sending_held` | Sending is held after too many bounces or complaints, or by the operator. Receiving and reading still work |
+| 429 `daily_recipient_limit` | The tenant reached its UTC daily limit, which is lower for new accounts while a ramp is set |
 | 429 `attachment_backlog_full` | The tenant has 250 MiB of files in unfinished sends. Settle unknown sends or wait |
 | 429 `too_many_uploads` | The tenant has four requests over 3 MiB in progress. Try again shortly |
 

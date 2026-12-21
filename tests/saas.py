@@ -100,7 +100,8 @@ def exercise():
         proc.wait()
     print("PASS self-hosted mode has no sign-up and serves the dashboard at the root")
 
-    proc = start(FAY_MODE="saas", FAY_PUBLIC_URL=PUBLIC + "/", FAY_SYSTEM_SEND_KEY=system, FAY_TRIAL_NOTICE_SECONDS="1")
+    proc = start(FAY_MODE="saas", FAY_PUBLIC_URL=PUBLIC + "/", FAY_SYSTEM_SEND_KEY=system, FAY_TRIAL_NOTICE_SECONDS="1",
+                 FAY_HOLD_CHECK_SECONDS="1")
     try:
         _, page = request("GET", "/")
         assert b"/landing.js" in page and b"/app.js" not in page
@@ -299,6 +300,7 @@ def exercise():
         print("PASS a trial without a free allowance pauses: notices, reading grace, refusals and un-pausing")
 
         deletion(bearer)
+        holds(bearer)
 
         opened, res = api("POST", "platform/session", headers=bearer)
         console = cookie_of(res)
@@ -400,6 +402,120 @@ def deletion(bearer):
     call(key, "GET", "me", status=401)
     api("PUT", "platform/settings", {"delete_paused_days": None, "free_enabled": True}, headers=bearer)
     print("PASS paused trials: reading-ends notice, opt-in deletion with 30/7/1-day warnings, cancel on payment, full removal")
+
+
+def holds(bearer):
+    """Sending holds for bounces and complaints, operator holds, and the
+    new-account ramp. All are off until the operator sets them."""
+    admin = json.loads(cli("tenant-create", "Sender", "1000000"))["token"]
+    tenant = sql("SELECT tenant_id FROM tenants WHERE name='Sender'")
+    path = f"platform/tenants/{tenant}"
+    owner, ops = "sender@user.test", "ops@ops.test"
+    sql(f"UPDATE tenants SET owner_email='{owner}' WHERE tenant_id='{tenant}'")
+    box = "6f1c2c1e-0000-4000-8000-000000000003"
+    sql(f"""INSERT INTO domains(tenant_id,domain,challenge,verified_at) VALUES('{tenant}','far.test','x',now());
+        INSERT INTO mailboxes(tenant_id,mailbox_id,domain,address) VALUES('{tenant}','{box}','far.test','news@far.test')""")
+    call(admin, "PUT", "admin/relay", {"provider": "resend", "password": "synthetic"})
+    made = call(admin, "POST", "admin/keys", {"mailbox_id": box, "scope": "mail:send"})
+    key, key_id = made["token"], made["key_id"]
+
+    # The ramp: a new account starts low until the operator lifts it.
+    assert call(admin, "GET", "admin")["daily_limit"] == 1000
+    api("PUT", "platform/settings", {"ramp_days": 14, "ramp_daily_recipients": 2}, headers=bearer)
+    assert call(admin, "GET", "admin")["daily_limit"] == 2
+    send(key, "Ramp one", 202)
+    send(key, "Ramp two", 202)
+    send(key, "Ramp three", 429)
+    listed = api("PUT", path, {"ramp_lifted": True}, headers=bearer)[0]
+    assert listed["daily_limit"] == 1000 and listed["ramp_lifted"] is True
+    send(key, "Ramp three", 202)
+    api("PUT", "platform/settings", {"ramp_days": None}, headers=bearer)
+    print("PASS new accounts ramp up until the operator lifts the ramp")
+
+    def history(prefix, count):
+        sql(f"""INSERT INTO sends(tenant_id,mailbox_id,key_id,idempotency_key,request_digest,recipients,status)
+            SELECT '{tenant}','{box}','{key_id}','{prefix}'||n,sha256(('{prefix}'||n)::bytea),
+            ARRAY['{prefix}'||n||'@far.test'],'accepted' FROM generate_series(1,{count}) n""")
+
+    def event(prefix, numbers, kind, kind_type):
+        names = ",".join(f"'{prefix}{n}'" for n in numbers)
+        sql(f"""INSERT INTO send_events(tenant_id,provider,event_id,recipient,send_id,kind,occurred_at,reason)
+            SELECT tenant_id,'ses','e-'||idempotency_key,recipients[1],send_id,'{kind}',now(),
+            '{{"type":"{kind_type}"}}' FROM sends WHERE tenant_id='{tenant}' AND idempotency_key IN ({names})""")
+
+    def held():
+        return call(key, "GET", "me")["sending_held"]
+
+    def mails(to):
+        return int(sql(f"SELECT count(*) FROM sends WHERE recipients=ARRAY['{to}']"))
+
+    def claimable():
+        # Other queued mail waits, the claim is rolled back, and nothing is sent.
+        return sql(f"""BEGIN; UPDATE sends SET next_attempt_at=now()+interval '1 day' WHERE status='queued';
+            UPDATE sends SET next_attempt_at=now() WHERE tenant_id='{tenant}' AND status='queued';
+            SELECT count(*) FROM fay_claim_send();""").splitlines()[-1]
+
+    # Off by default, however bad the numbers.
+    history("a", 60)
+    event("a", [1, 2, 3, 4], "bounced", "permanent")
+    time.sleep(3)
+    assert held() is None
+    api("PUT", "platform/settings", {"hold_bounce_percent": 100.5}, 400, bearer)
+    api("PUT", "platform/settings", {"alert_email": "not an address"}, 400, bearer)
+    settings = api("PUT", "platform/settings", {"hold_bounce_percent": 10, "hold_complaint_percent": 0.1,
+                                                "alert_email": ops}, headers=bearer)[0]
+    assert settings["hold_min_recipients"] == 50 and settings["hold_min_complaints"] == 2
+    # 4 hard bounces and a soft one in 60 recipients is under 10%.
+    event("a", [5], "bounced", "transient")
+    time.sleep(3)
+    assert held() is None
+    api("PUT", "platform/settings", {"hold_bounce_percent": 4}, headers=bearer)
+    wait_for(lambda: held() is not None, 20)
+    hold = held()
+    assert hold["reason"] == "bounces" and hold["bounces"] == 4 and hold["recipients"] == 60, hold
+    send(key, "While held", 403)
+    assert claimable() == "0"
+    wait_for(lambda: mails(owner) == 1 and mails(ops) == 1, 20)
+    assert "4 of the 60 recipients" in last_mail(owner)[0], last_mail(owner)
+    assert "4 hard bounces and 0 spam complaints out of 60 recipients" in last_mail(ops)[0], last_mail(ops)
+    listed = next(t for t in api("GET", "platform/tenants", headers=bearer)[0]["tenants"] if t["tenant_id"] == tenant)
+    assert listed["send_hold"]["reason"] == "bounces" and listed["sending"]["bounces"] == 4, listed
+    print("PASS too many hard bounces hold sending, queued mail waits, and the owner and operator are told")
+
+    # Releasing starts the count again, so the same bounces do not hold twice.
+    api("PUT", path, {"send_held": False}, headers=bearer)
+    assert held() is None
+    assert claimable() != "0"
+    send(key, "After release", 202)
+    time.sleep(3)
+    assert held() is None
+    assert mails(ops) == 1
+
+    # Complaints: 2 in 60 is over 0.1%, and the minimum of 2 is met.
+    history("b", 60)
+    event("b", [1], "complained", "abuse")
+    event("b", [2], "complained", "not-spam")
+    time.sleep(3)
+    assert held() is None
+    event("b", [3], "complained", "abuse")
+    wait_for(lambda: held() is not None, 20)
+    assert held()["reason"] == "complaints" and held()["complaints"] == 2, held()
+    wait_for(lambda: mails(owner) == 2 and mails(ops) == 2, 20)
+    assert "marked it as spam" in last_mail(owner)[0]
+    # Released and held by the operator at once: the new hold gets its own
+    # email, and no alert.
+    api("PUT", path, {"send_held": False}, headers=bearer)
+    api("PUT", path, {"send_held": True}, headers=bearer)
+    assert held()["reason"] == "operator"
+    wait_for(lambda: mails(owner) == 3, 20)
+    assert "team has held sending" in last_mail(owner)[0]
+    time.sleep(2)
+    assert mails(ops) == 2
+    api("PUT", path, {"send_held": False}, headers=bearer)
+    send(key, "Released again", 202)
+    api("PUT", "platform/settings", {"hold_bounce_percent": None, "hold_complaint_percent": None,
+                                     "alert_email": None}, headers=bearer)
+    print("PASS complaint holds, release resets the count, operator holds notify only the owner")
 
 
 def checks():
