@@ -171,7 +171,8 @@ function productPage(key, s, reload) {
 }
 
 const share = (n, of) => of ? `${+(n * 100 / of).toFixed(2)}%` : "0%";
-const REASONS = { bounces: "of too many hard bounces", complaints: "of too many spam complaints", operator: "you held it" };
+const REASONS = { bounces: "of too many hard bounces", complaints: "of too many spam complaints", operator: "you held it",
+  provider: "Amazon SES paused its SES tenant" };
 
 /** The last 7 days of sending, the ramp, and holding or releasing sending. */
 function sending(t, save) {
@@ -185,7 +186,9 @@ function sending(t, save) {
   const lift = ramping && h("button", { class: "btn", onclick: () => act({ ramp_lifted: true }, "Full daily limit given") }, "Give full daily limit");
   if (t.send_held_at) {
     const hold = t.send_hold ?? {};
-    const counted = hold.reason !== "operator" && hold.recipients != null
+    const counted = hold.reason === "provider"
+      ? `SES gave this cause: ${hold.cause ?? "none"}. Resume the tenant in the SES console; the hold then ends within ten minutes. `
+      : hold.reason !== "operator" && hold.recipients != null
       ? `At the time, ${hold.bounces.toLocaleString()} hard bounces and ${hold.complaints.toLocaleString()} spam complaints came from ${hold.recipients.toLocaleString()} recipients. ` : "";
     return section("Sending held", ["Since ", when(t.send_held_at), `, because ${REASONS[hold.reason] ?? "of a limit"}. `, counted,
       "It can still receive and read mail. Releasing starts the 7-day count again. ", ...stats],
@@ -246,7 +249,7 @@ async function settings(key, _, { reload, info }) {
           hint: "Told about every automatic hold. Needs the system send key." })]),
       group("New accounts", "Limits how much a new account can send while it builds a record.", [
         field({ label: "Ramp-up days", name: "ramp_days", type: "number", min: "1", max: "365", step: "1",
-          value: s.ramp_days == null ? "" : String(s.ramp_days), hint: "Counted from when the account was made. Leave empty for no ramp." }),
+          value: s.ramp_days == null ? "" : String(s.ramp_days), hint: "For accounts made after you turn it on, counted from when each was made. Leave empty for no ramp." }),
         field({ label: "First week's daily limit", name: "ramp_daily_recipients", type: "number", min: "1", step: "1", required: true,
           value: String(s.ramp_daily_recipients), hint: "Doubles every week of the ramp. The plan's daily limit still applies when it is lower." })]))],
     save: async (v) => {

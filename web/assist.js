@@ -7,6 +7,9 @@ export function records(domain, access) {
   const list = [];
   if (!domain.verified_at) list.push(["TXT", "_faymail." + domain.domain, domain.challenge, "proves the account owns the domain"]);
   if (access?.mx) list.push(["MX", domain.domain, `10 ${access.mx}.`, "delivers incoming mail to this server"]);
+  // Platform sending signs mail with Amazon SES Easy DKIM.
+  for (const token of domain.ses_dkim ?? [])
+    list.push(["CNAME", `${token}._domainkey.${domain.domain}`, `${token}.dkim.amazonses.com`, "lets this service sign mail from the domain (DKIM)"]);
   return list;
 }
 

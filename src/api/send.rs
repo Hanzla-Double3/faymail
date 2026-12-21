@@ -470,8 +470,12 @@ pub(super) async fn enqueue(
     if held {
         return Err(HELD);
     }
-    let (relay, blocked, limit, waiting, from_name): (bool, bool, i32, i64, Option<String>) = sqlx::query_as(
+    type Checks = (bool, bool, bool, bool, i32, i64, Option<String>);
+    let (relay, platform, ready, blocked, limit, waiting, from_name): Checks = sqlx::query_as(
         "SELECT EXISTS(SELECT 1 FROM relay_settings WHERE tenant_id=$1),
+        EXISTS(SELECT 1 FROM fay_platform_relay()),
+        coalesce((SELECT d.ses_state='verified' FROM mailboxes m JOIN domains d USING(tenant_id,domain)
+            WHERE m.tenant_id=$1 AND m.mailbox_id=$5),false),
         EXISTS(SELECT 1 FROM suppressions WHERE tenant_id=$1
             AND address IN (SELECT lower(r) FROM unnest($2::text[]||$4::text[]) r)),
         fay_daily_limit($1),
@@ -483,12 +487,18 @@ pub(super) async fn enqueue(
     .bind(&recipients)
     .bind(g.key)
     .bind(&bcc)
+    .bind(mailbox)
     .fetch_one(&mut *g.tx)
     .await?;
     // A name set on the send key wins over one a mail app supplies.
     content.from_name = from_name.or(content.from_name);
-    if !relay {
+    // Without a relay of its own, a tenant sends through the platform once SES
+    // has verified the domain.
+    if !relay && !platform {
         return Err(Error(StatusCode::CONFLICT, "relay_not_configured"));
+    }
+    if !relay && !ready {
+        return Err(Error(StatusCode::CONFLICT, "sending_domain_pending"));
     }
     if blocked {
         return Err(SUPPRESSED);

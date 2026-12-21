@@ -105,6 +105,9 @@ function assistant(d) {
     copyButton(prompt(d), "Copy for AI"));
 }
 
+/** Platform sending per domain, from the SES identity's state. */
+const SENDING = { pending: ["Sending: waiting for DKIM", "warn"], verified: ["Can send", "good"], conflict: ["Cannot send", "bad"] };
+
 async function domains(key, _, { reload }) {
   const { call, change } = context(key, reload), d = await call("GET", "");
   const record = ([type, name, value, why]) => h("div", { class: "grid gap-x-3 gap-y-1 border-t border-line pt-2 first:border-0 first:pt-0 sm:grid-cols-[3rem_1fr]" },
@@ -118,10 +121,15 @@ async function domains(key, _, { reload }) {
     section("Your domains", "Mailboxes can only use a domain you have proved you own.",
       d.domains.length ? h("ul", { class: "divide-y divide-line border-y border-line" }, d.domains.map((x) => h("li", { class: "space-y-3 py-4" },
         h("div", { class: "flex flex-wrap items-center gap-3" }, h("h3", { class: "break-all" }, x.domain), x.verified_at ? badge("Verified", "good") : badge("Waiting for DNS", "warn"),
+          SENDING[x.ses_state] && badge(...SENDING[x.ses_state]),
           !x.verified_at && h("span", { class: "ml-auto" }, button("Verify", () => change("Domain verified", "POST", `/domains/${x.domain}/verify`)))),
         records(x, d.access).length > 0 && h("div", { class: "space-y-3" },
-          h("p", { class: "text-muted" }, x.verified_at ? "Keep this record at your DNS provider." : "Add these records at your DNS provider, then verify."),
-          records(x, d.access).map(record)))))
+          h("p", { class: "text-muted" }, !x.verified_at ? "Add these records at your DNS provider, then verify."
+            : x.ses_state === "pending" ? "Add the DKIM records below at your DNS provider."
+            : records(x, d.access).length > 1 ? "Keep these records at your DNS provider." : "Keep this record at your DNS provider."),
+          records(x, d.access).map(record)),
+        x.ses_state === "pending" && h("p", { class: "hint" }, "Sending starts once the DKIM records are found. This is checked every few minutes."),
+        x.ses_state === "conflict" && h("p", { class: "hint" }, "This domain is already set up for sending elsewhere on this service, so it cannot send from here. Contact the service."))))
         : h("p", { class: "text-muted" }, "No domains yet. Add the first one below.")),
     section("Add a domain", null, form({ action: "Add domain",
       fields: [field({ label: "Domain", name: "domain", required: true, placeholder: "example.com", autocomplete: "off", spellcheck: "false" })],

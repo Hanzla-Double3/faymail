@@ -45,6 +45,12 @@ services:
       FAY_PUBLIC_URL:
       FAY_PRODUCT_NAME:
       FAY_SYSTEM_SEND_KEY:
+      # Platform sending through the operator's Amazon SES. The files live in .local.
+      FAY_PLATFORM_SES_REGION:
+      FAY_PLATFORM_SES_CONFIGURATION_SET:
+      FAY_PLATFORM_SES_TOPIC_ARN:
+      FAY_PLATFORM_SES_SMTP_FILE:
+      FAY_PLATFORM_SES_KEYS_FILE:
       FAY_STORAGE: &storage ${FAY_STORAGE:-local}
       S3_BUCKET:
       S3_REGION:

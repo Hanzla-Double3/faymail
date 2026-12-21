@@ -298,6 +298,7 @@ paths:
     get:
       tags: [admin]
       summary: Get all tenant settings, usage and recent activity
+      description: "With platform sending, each domain has `ses_state` (null, pending, verified or conflict) and `ses_dkim`, the tokens of its three DKIM CNAME records: `TOKEN._domainkey.DOMAIN` pointing to `TOKEN.dkim.amazonses.com`."
       responses: *read
   /v1/admin/quota:
     put:
@@ -655,7 +656,7 @@ paths:
                 hold_min_recipients: {type: integer, minimum: 1, maximum: 1000000, default: 50, description: "Fewer recipients than this in the window never cause a hold."}
                 hold_min_complaints: {type: integer, minimum: 1, maximum: 1000, default: 2, description: "Complaints needed before the complaint check applies."}
                 alert_email: {type: [string, "null"], maxLength: 320, description: "Told by email about every automatic hold, through the system send key."}
-                ramp_days: {type: [integer, "null"], minimum: 1, maximum: 365, description: "Days after an account is created that its daily limit ramps up. Null, the default, turns the ramp off."}
+                ramp_days: {type: [integer, "null"], minimum: 1, maximum: 365, description: "Days after an account is created that its daily limit ramps up. Only accounts created after the ramp is turned on are covered; `ramp_since` reports when that was. Null, the default, turns the ramp off."}
                 ramp_daily_recipients: {type: integer, minimum: 1, maximum: 1000000, default: 100, description: "The daily limit in the ramp's first week. It doubles every week, and the account's own daily limit applies when lower."}
                 plans:
                   type: array
@@ -738,6 +739,13 @@ paths:
       summary: Receive a signed SNS message about SES
       security: []
       responses: *read
+  /v1/callbacks/ses-platform:
+    post:
+      tags: [callbacks]
+      summary: Receive a signed SNS message about platform sending
+      description: "Events from the platform relay's configuration set, signed by the topic in FAY_PLATFORM_SES_TOPIC_ARN. The worker tags each message with its tenant, and events only match that tenant's sends. 404 when platform sending has no topic."
+      security: []
+      responses: *read
 
 components:
   securitySchemes:
@@ -760,7 +768,8 @@ components:
         account may sign in, look and, during its grace period, read mail, but
         not send or change anything), 403 wrong scope or sending_held (too many
         bounces or complaints, or held by the operator), 404 not found or not
-        yours, 409 conflict, 422 suppressed recipient, 429 limit reached, 503 a
+        yours, 409 conflict (sending_domain_pending until SES finds a platform
+        domain's DKIM records), 422 suppressed recipient, 429 limit reached, 503 a
         dependency is down.
       content:
         application/json:
