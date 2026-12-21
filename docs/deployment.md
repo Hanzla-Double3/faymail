@@ -218,7 +218,7 @@ Then run `./deploy up` and `./deploy relay`. Run `./deploy relay` again after ro
 | Follow logs | `./deploy compose logs -f api maddy` |
 | Check stored mail and secrets | `./deploy verify` |
 | Let someone sign in to the dashboard | `./deploy invite EMAIL [--operator] [--tenant TENANT_UUID]... [--print]` |
-| Issue another admin key | `./deploy admin-key TENANT_UUID` |
+| Issue another admin key | `./deploy admin-key TENANT_UUID`, or **Keys → Create an admin key** in the dashboard |
 | Issue or revoke the operator's platform key | `./deploy platform-key`, `./deploy platform-key revoke KEY_ID` |
 | Stop everything | `./deploy compose down` |
 

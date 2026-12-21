@@ -483,6 +483,7 @@ pub async fn run() -> anyhow::Result<()> {
         )
         .route("/v1/admin/relay", put(admin::relay))
         .route("/v1/admin/keys", post(admin::issue))
+        .route("/v1/admin/keys/admin", post(admin::admin_key))
         .route("/v1/admin/keys/{id}", delete(admin::revoke))
         .route("/v1/admin/sending", put(admin::sending))
         .route("/v1/admin/server", get(admin::server))

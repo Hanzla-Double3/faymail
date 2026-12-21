@@ -237,13 +237,11 @@ pub(super) async fn join(
     .fetch_one(&mut *tx)
     .await?;
     admin::audit(&mut tx, tenant, Some(key), "tenant.signed_up", &email).await?;
-    // An admin key for programs, shown once; people sign in with the password.
-    let program = db::issue(&mut tx, tenant, None, "admin", false, None).await?;
     tx.commit().await?;
     let (cookies, keys) = accounts::open(&app.pool, identity).await?;
     Ok((
         AppendHeaders(cookies),
-        Json(json!({"tenant_id":tenant,"keys":keys,"token":program["token"]})),
+        Json(json!({"tenant_id":tenant,"keys":keys})),
     ))
 }
 

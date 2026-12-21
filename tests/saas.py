@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess as sp
 import time
 import urllib.error
@@ -32,6 +33,21 @@ def request(method, path, body=None, headers=None, status=200):
 def api(method, path, body=None, status=200, headers=None):
     res, raw = request(method, "/v1/" + path, body, headers, status)
     return (json.loads(raw) if raw.startswith(b"{") else raw), res
+
+
+def sign_in_page():
+    """Which links the first sign-in page offers, rendered in a real browser."""
+    from playwright.sync_api import sync_playwright
+    with sync_playwright() as p:
+        browser = p.chromium.launch(executable_path=shutil.which("chromium") or shutil.which("google-chrome"))
+        try:
+            page = browser.new_page()
+            page.goto(f"http://127.0.0.1:{os.environ['FAY_API_PORT']}/app#/signin")
+            page.get_by_role("button", name="Sign in", exact=True).wait_for(timeout=8000)
+            return {name for name in ("Sign up", "Sign in with an API key")
+                    if page.get_by_text(name, exact=True).count()}
+        finally:
+            browser.close()
 
 
 def sql(statement):
@@ -330,6 +346,7 @@ def passwords(ops, system):
     proc = start(FAY_KEY_SIGNIN="off")
     try:
         assert api("GET", "info")[0]["key_signin"] is False
+        assert sign_in_page() == set(), "key sign-in is off, so the page offers no API key"
         assert api("POST", "session", headers=bearer, status=403)[0]["error"] == "key_sign_in_off"
         platform_key = json.loads(cli("platform-key"))["token"]
         api("POST", "platform/session", headers={"Authorization": "Bearer " + platform_key}, status=403)
@@ -373,6 +390,8 @@ def exercise():
         info = api("GET", "info")[0]
         assert info["mode"] == "saas" and info["signups_open"] is False and info["trial_days"] == 14
         api("POST", "signup", {"email": "new@user.test"}, 403)
+        # The owner's rule: no way to sign up shows while sign-ups are closed.
+        assert sign_in_page() == {"Sign in with an API key"}
         # In hosted mode only the operator sets limits, even for tenants it made.
         for path, body in (("admin/quota", {"quota_bytes": 3000000}), ("admin/sending", {"daily_recipients": 5})):
             assert call(ops, "PUT", path, body, 403)["error"] == "managed_by_operator"
@@ -390,6 +409,7 @@ def exercise():
         api("PUT", "platform/settings", {"trial_days": 0, "free_enabled": False}, 400, bearer)
         api("PUT", "platform/settings", {"owner": "x"}, 422, bearer)
         assert api("GET", "info")[0]["trial"]["mailboxes"] == 5
+        assert sign_in_page() == {"Sign up", "Sign in with an API key"}
         print("PASS platform keys configure sign-up and other keys are refused")
 
         card = {"name": "Paid", "price": "$3", "period": "a month", "features": ["5 addresses", "5 GiB"],
@@ -420,9 +440,22 @@ def exercise():
         api("POST", "signup/complete", {"token": token, "name": "New Co"}, 422)
         joined, res = api("POST", "signup/complete", {"token": token, "name": "New Co", "password": "new company secret"})
         session = cookie_of(res)
-        admin = joined["token"]
         [owner] = joined["keys"]
-        assert owner["scope"] == "admin" and owner["tenant_id"] == joined["tenant_id"] and admin.startswith("fm_"), joined
+        assert owner["scope"] == "admin" and owner["tenant_id"] == joined["tenant_id"] and "token" not in joined, joined
+        # Programs get admin keys later, from a signed-in owner who types the password again.
+        mine = {"Cookie": session, "X-FayMail-Key": owner["key_id"]}
+        assert api("POST", "admin/keys/admin", {"password": "a wrong guess here"}, 403, mine)[0]["error"] == "wrong_password"
+        api("POST", "admin/keys/admin", {}, 422, mine)
+        api("POST", "admin/keys/admin", {"password": "new company secret"}, 403, {**mine, "Authorization": "Bearer " + ops})
+        pasted = {"Cookie": cookie_of(api("POST", "session", headers={"Authorization": "Bearer " + ops})[1]),
+                  "X-FayMail-Key": call(ops, "GET", "me")["key_id"]}
+        assert api("POST", "admin/keys/admin", {"password": "new company secret"}, 404, pasted)[0]["error"] == "not_a_person"
+        api("POST", "admin/keys/admin", {"password": "new company secret"}, 401)
+        made = api("POST", "admin/keys/admin", {"password": "new company secret"}, headers=mine)[0]
+        admin = made["token"]
+        assert made["scope"] == "admin" and made["tenant_id"] == joined["tenant_id"] and admin.startswith("fm_"), made
+        assert call(admin, "GET", "admin")["tenant"]["name"] == "New Co"
+        call(admin, "POST", "admin/keys/admin", {"password": "new company secret"}, 403)
         api("POST", "signup/complete", {"token": token, "name": "Again", "password": "new company secret"}, 410)
         api("POST", "signup/link", {"token": token}, 410)
         keys = api("GET", "session", headers={"Cookie": session, "X-FayMail-Key": owner["key_id"]})[0]["keys"]
@@ -435,7 +468,7 @@ def exercise():
         # The password signs in later; emailed sign-in links are gone.
         assert [k["tenant_id"] for k in signed_in("new@user.test", "new company secret")[0]] == [joined["tenant_id"]]
         api("POST", "signin/email", {"email": "new@user.test"}, 404)
-        print("PASS sign-up by email link chooses a password and creates a trial account once")
+        print("PASS sign-up by email link chooses a password and creates a trial account once; admin keys need the password again")
 
         api("POST", "signup", {"email": "new@user.test"}, 202)
         text, _ = last_mail("new@user.test")

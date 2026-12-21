@@ -577,6 +577,22 @@ paths:
                 expires_in_seconds: {type: [integer, "null"], minimum: 1}
                 from_name: {type: [string, "null"], minLength: 1, maxLength: 100, description: Only for mail:send. The display name in From for everything this key sends.}
       responses: *read
+  /v1/admin/keys/admin:
+    post:
+      tags: [admin]
+      summary: Create an admin key for programs
+      description: "Only from a dashboard session of an admin who signs in with a password, which they type again (403 wrong_password, counted like a failed sign-in). A pasted key or an Authorization header gets 403. The token is returned once."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [password]
+              properties:
+                password: {type: string, writeOnly: true}
+      responses: *read
   /v1/admin/keys/{id}:
     parameters: *uuid
     delete:
@@ -710,7 +726,7 @@ paths:
     post:
       tags: [hosted]
       summary: Use a sign-up link and create the account
-      description: "Creates the account and signs its owner in like POST /v1/signin, returning `tenant_id` and `keys`. A new address chooses `password`, with the rules of POST /v1/password. An address that already signs in here gives its current password instead (403 wrong_password) and keeps it. `token` is an admin key for programs, returned only this once. 410 link_expired when the link is used or old."
+      description: "Creates the account and signs its owner in like POST /v1/signin, returning `tenant_id` and `keys`. A new address chooses `password`, with the rules of POST /v1/password. An address that already signs in here gives its current password instead (403 wrong_password) and keeps it. Programs get an admin key later from POST /v1/admin/keys/admin. 410 link_expired when the link is used or old."
       security: []
       requestBody:
         required: true

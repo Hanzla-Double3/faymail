@@ -338,10 +338,11 @@ Step three of the login rework.
 
 The last step of the login rework. Sign-up stays closed on hosted servers until the owner opens it.
 
-- The sign-up link now asks for an account name and a password. The owner then signs in with that password like everyone else, with optional two-step sign-in. An admin key for programs is still shown once.
+- The sign-up link now asks for an account name and a password. The owner then signs in with that password like everyone else, with optional two-step sign-in. No key is shown at sign-up.
+- Admin keys for programs come from the Keys page: an admin signed in with a password types it again, and the key is shown once. Pasted keys cannot make them.
 - Someone who already signs in here confirms their current password instead, and the new account opens next to their others.
 - Sign-in links by email are gone. Owners who signed up before get a sign-in with no password yet; **Forgot password?** emails them a link to choose one.
 - Operators already have two-step sign-in from Phase 22, since it belongs to the person.
 
-**Evidence** — The [SaaS suite](tests/saas.py) signs up with a new password, refuses weak ones and a reused link, signs in later with the password, checks that the email sign-in route is gone and the existing-account notice points to the password, and adds an account for someone who already signs in (refusing a wrong password). The owner backfill was run twice on a disposable database: one identity without a password and one bound admin key per owner, skipping accounts being deleted.
+**Evidence** — The [SaaS suite](tests/saas.py) signs up with a new password, refuses weak ones and a reused link, signs in later with the password, checks that the email sign-in route is gone and the existing-account notice points to the password, and adds an account for someone who already signs in (refusing a wrong password). It creates an admin key from the owner's session and refuses a wrong password, a pasted-key session, a bearer key and no session. In a real browser it checks that the sign-in page offers no **Sign up** while sign-ups are closed and no API-key sign-in when `FAY_KEY_SIGNIN=off`. The owner backfill was run twice on a disposable database: one identity without a password and one bound admin key per owner, skipping accounts being deleted.
 

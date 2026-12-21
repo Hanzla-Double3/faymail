@@ -355,16 +355,9 @@ async function joinView(token) {
       save: async ({ name, password, again }) => {
         if (!has_password && password !== again) throw new ApiError(400, "passwords_differ");
         const made = await request(null, "POST", "signup/complete", { body: { token, name: name.trim(), password } });
-        history.replaceState(null, "", "#/welcome");
         await reload();
         const key = session.keys.find((k) => k.tenant_id === made.tenant_id && k.scope === "admin");
-        const out = document.querySelector("main > div");
-        out.replaceChildren(brand("Your account is ready"),
-          h("p", { class: "mb-6 text-muted" }, `Sign in with ${email} and your password. For programs that manage this account, here is an admin key.`),
-          secret({ title: "Admin key", value: made.token,
-            text: "It manages domains, mailboxes and other keys. Save it in a password manager if a program needs it. It is not shown again." }),
-          h("div", { class: "mt-6" }, h("button", { class: "btn btn-primary", onclick: () => go(landing(key)) }, "Continue to setup")));
-        out.querySelector("h1").focus();
+        go(landing(key));
       } }));
 }
 

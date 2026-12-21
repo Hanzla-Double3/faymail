@@ -70,6 +70,7 @@ const ERRORS = {
   system_mail_unavailable: "This server cannot send email right now. Try again later.",
   too_many_links: "Too many links were requested. Try again in an hour.",
   wrong_password: "Wrong email or password.",
+  not_your_password: "That is not your password.",
   passwords_differ: "The passwords don't match.",
   account_locked: "Too many wrong passwords. This sign-in is locked for 15 minutes. You can reset the password meanwhile.",
   too_many_attempts: "Too many sign-in attempts from this network. Try again in an hour.",

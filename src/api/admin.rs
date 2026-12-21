@@ -366,6 +366,43 @@ pub(super) async fn issue(
         .await
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Confirm {
+    password: String,
+}
+
+/// An admin key for programs, made by an admin signed in with a password who
+/// types it again. The key is shown once. A pasted key cannot make one.
+pub(super) async fn admin_key(
+    State(app): State<App>,
+    headers: axum::http::HeaderMap,
+    Json(req): Json<Confirm>,
+) -> Reply {
+    if headers.contains_key(header::AUTHORIZATION) {
+        return Err(DENIED);
+    }
+    let me = people::me(&app, &headers).await?;
+    if req.password.len() > 1024 {
+        return Err(Error(StatusCode::FORBIDDEN, "wrong_password"));
+    }
+    // The password check runs before any transaction opens.
+    people::confirm(&app, &me, req.password).await?;
+    let (key, token) = session::selected(&headers).ok_or(UNAUTHORIZED)?;
+    if token.starts_with(platform::SESSION_PREFIX) {
+        return Err(DENIED);
+    }
+    let mut g = Grant::from_session(&app.pool, key, token)
+        .await?
+        .admit(&Method::POST, "/v1/admin/keys/admin")?;
+    if g.scope != "admin" {
+        return Err(DENIED);
+    }
+    let key = db::issue(&mut g.tx, g.tenant, None, "admin", false, None).await?;
+    g.change("key.issued", key["key_id"].as_str().unwrap().into(), key)
+        .await
+}
+
 pub(super) async fn revoke(Admin(mut g): Admin, Path(id): Path<Uuid>) -> Reply {
     sqlx::query("UPDATE api_keys SET revoked_at=coalesce(revoked_at,now()) WHERE tenant_id=$1 AND key_id=$2 AND identity_id IS NULL RETURNING key_id")
         .bind(g.tenant).bind(id).fetch_one(&mut *g.tx).await?;
