@@ -210,6 +210,8 @@ Content-Type: application/json
 
 **Attachments.** Files arrive as base64 in the request and wait in PostgreSQL, in their own column of the job. The job and its files are therefore committed, backed up and restored together. Status queries never read the files. A trigger deletes them with the message content once the outcome is final. An unknown job keeps them, so a manual retry sends the whole message. One tenant can have 250 MiB of files waiting and four large uploads open. The worker encodes every file as base64, so its bytes arrive unchanged.
 
+**Batches.** `POST /v1/send/batch` takes up to 100 messages without attachments. It runs the same checks for each message in one transaction, so limits count the whole batch and nothing is queued if one message fails. Message `n` gets the idempotency key `{key}/{n}`, so a repeated batch returns its jobs and a single send can look one up.
+
 A mailbox and idempotency key identify one job. Repeating the same request returns it, even after relay or limit changes. A different payload under the same key returns 409.
 
 **Relay isolation.** `faymail relays` renders one Maddy [SMTP target](https://github.com/foxcpp/maddy/blob/v0.9.8/docs/reference/targets/smtp.md) per tenant, with required STARTTLS and that tenant's credentials. Each target has its own Unix socket, named after the tenant and a credential version. Saving relay settings changes the version, so the worker waits for the new socket and cannot use old credentials. This replaces the earlier plan to select a relay by envelope sender. The outbound container is separate from the inbound one and publishes no ports.
@@ -276,6 +278,7 @@ The receiver holds over-quota copies and deliveries to disabled addresses separa
 | 14 · Complete locally · Deleting paused accounts | Opt-in deletion of unpaid paused trials, with a notice before reading ends and warnings 30, 7 and 1 day before | Nothing is deleted while off, paying cancels, stored mail and every tenant row go, and the owner is told |
 | 15 · Complete locally · Sending holds and new-account ramp | Opt-in holds for hard bounces and spam complaints over 7 days, operator holds, and a weekly-doubling daily limit for new accounts | Nothing is held while off, thresholds and minimums apply, queued mail waits, release restarts the count, owner and operator are told |
 | 16 · Complete locally · Platform sending through SES | Tenants without a relay send through the operator's SES account, each as an SES tenant with a DKIM identity per domain; SES pauses become holds | Domains wait for DKIM, mail carries the tenant, events find their tenant, pauses hold and release only themselves, foreign identities are never used or removed. A live SES account is still to be tested |
+| 17 · Complete locally · Batch sending | `POST /v1/send/batch` with up to 100 messages, queued whole or not at all | Validation, limits and suppressions name the failing message and queue nothing, replays return the same jobs, each message arrives once |
 
 ## 9. Owner decisions
 

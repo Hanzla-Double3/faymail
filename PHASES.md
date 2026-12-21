@@ -256,4 +256,14 @@
 
 **Operational limits** — Not yet tested against a live SES account. Pauses are read every 10 minutes (`FAY_SES_STATUS_SECONDS`) and the sync runs every minute (`FAY_SES_SYNC_SECONDS`). Only one region and one configuration set are supported.
 
+## Phase 17 · Batch sending · Complete locally
+
+- `POST /v1/send/batch` queues up to 100 messages from the key's mailbox in one request, for reminders, reports and other mail that goes to many people one by one. Each message has the same fields and checks as a single send, except attachments.
+- The batch is queued whole or not at all. An error names the failing message, as in `{"error":"daily_recipient_limit","index":2}`, and limits count the whole batch.
+- Message `n` gets the idempotency key `{key}/{n}`. Repeating a batch returns the same jobs, and changing one message returns `409 idempotency_key_reused` with its index.
+
+**Evidence** — The [sending suite](tests/sending.py) checks the key and scope, empty, oversized and malformed batches, an invalid message and an attachment by index, delivery of each message with its own Cc, HTML and Reply-To, replay, per-message keys, a changed message, and that a suppression or the daily limit in the last message queues nothing and spends nothing.
+
+**Operational limits** — A batch body may be 3 MiB. Messages are queued in order in one transaction, so a batch holds the tenant's sending lock for its length.
+
 See the [architecture](ARCHITECTURE.md) for release gates and the [setup guide](SETUP.md#10-repeatable-checks) for verification commands.

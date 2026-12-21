@@ -656,7 +656,66 @@ def exercise(worker, sns_paths, ses, lock):
     sql(f"UPDATE tenants SET monthly_recipients=NULL WHERE tenant_id='{tenant['tenant_id']}'")
     print("PASS monthly recipient limit and its reset at the start of a month")
 
+    batches(b, bob, reader)
+
     platform(ses, lock)
+
+
+def batch(admin, key, status=202, idem="batch", messages=None, raw=None):
+    headers = {"Authorization": "Bearer " + key, "Content-Type": "application/json"}
+    if idem:
+        headers["Idempotency-Key"] = idem
+    body = raw if raw is not None else json.dumps(messages).encode()
+    return request("send/batch", body, headers, status)
+
+
+def batches(b, bob, reader):
+    def one(n, **extra):
+        return {"to": [f"user{n}@c.test"], "subject": f"Batch {n}", "text": f"Hello {n}", **extra}
+
+    def queued():
+        return sql("SELECT count(*) FROM sends WHERE idempotency_key LIKE 'batch%'")
+
+    batch(b, bob, 400, idem=None, messages=[one(0)])
+    batch(b, reader, 403, messages=[one(0)])
+    for bad in ([], [one(n) for n in range(101)], {"to": ["a@c.test"]}):
+        assert batch(b, bob, 400, messages=bad)["error"] == "invalid_request"
+    batch(b, bob, 400, raw=b"[{")
+    failed = batch(b, bob, 400, messages=[one(0), one(1, to=["a@b.test\r\nX: y"])])
+    assert failed == {"error": "invalid_request", "index": 1}, failed
+    files = [{"name": "a.txt", "content": b64(b"a")}]
+    assert batch(b, bob, 400, messages=[one(0, attachments=files)])["index"] == 0
+    assert queued() == "0"
+
+    messages = [one(0), one(1, cc=["copy@c.test"]), one(2, html="<p>2</p>", reply_to="help@two.test")]
+    sent = batch(b, bob, messages=messages)["data"]
+    ids = [s["id"] for s in sent]
+    assert len(set(ids)) == 3 and all(s["status"] == "queued" for s in sent), sent
+    for n, job in enumerate(ids):
+        settled(bob, job, "accepted")
+        [copy] = received(job)
+        assert copy["to"] == [f"user{n}@c.test"] + (["copy@c.test"] if n == 1 else []), copy
+        assert f"Subject: Batch {n}" in copy["raw"]
+    assert [s["id"] for s in batch(b, bob, messages=messages)["data"]] == ids
+    # Each message's key is the batch key with its position.
+    assert submit(bob, "batch/2", **messages[2]) == ids[2]
+    changed = batch(b, bob, 409, messages=[one(0), one(1, subject="Other")])
+    assert changed == {"error": "idempotency_key_reused", "index": 1}, changed
+    assert queued() == "3"
+    print("PASS batch validation, per-message keys, replay and delivery")
+
+    call(b, "POST", "admin/suppressions", {"address": "user5@c.test"})
+    blocked = batch(b, bob, 422, idem="batch-b", messages=[one(3), one(4), one(5)])
+    assert blocked == {"error": "recipient_suppressed", "index": 2}, blocked
+    assert queued() == "3"
+    call(b, "DELETE", "admin/suppressions/user5@c.test")
+    spent = call(b, "GET", "admin")["tenant"]["sent_recipients"]
+    call(b, "PUT", "admin/sending", {"daily_recipients": spent + 2})
+    over = batch(b, bob, 429, idem="batch-c", messages=[one(6), one(7), one(8)])
+    assert over == {"error": "daily_recipient_limit", "index": 2}, over
+    assert queued() == "3" and call(b, "GET", "admin")["tenant"]["sent_recipients"] == spent
+    call(b, "PUT", "admin/sending", {"daily_recipients": 1000})
+    print("PASS a batch is queued whole or not at all, and names the failing message")
 
 
 def platform(ses, lock):
