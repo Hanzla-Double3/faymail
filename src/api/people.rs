@@ -289,9 +289,7 @@ pub(super) async fn password(
         return Err(Error(StatusCode::BAD_REQUEST, reason));
     }
     let password = req.password;
-    let stored = tokio::task::spawn_blocking(move || accounts::hash(&password))
-        .await
-        .map_err(|_| SEALING)?;
+    let stored = accounts::hash_async(password).await?;
     sqlx::query("SELECT fay_account_password($1,$2)")
         .bind(me.identity)
         .bind(stored)

@@ -9,6 +9,7 @@ import shutil
 import socket
 import ssl
 import subprocess as sp
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -19,6 +20,7 @@ from storage import mock_s3
 from transport import lab, wait_for
 
 ALICE = "alice@one.test"
+PROCS = []
 PLAIN = (b"From: Bob <bob@two.test>\r\nTo: alice@one.test\r\nSubject: Lunch plans\r\n"
          b"Date: Tue, 3 Feb 2026 10:00:00 +0000\r\nMessage-ID: <lunch@two.test>\r\n\r\nNoon at the usual place.\r\n")
 MIXED = (b"From: Carol <carol@three.test>\r\nTo: alice@one.test\r\nSubject: =?utf-8?q?Caf=C3=A9_report?=\r\n"
@@ -226,6 +228,36 @@ def mailbox_user(admin, mailbox):
     print("PASS a mailbox user's password opens IMAP and SMTP for that mailbox only, until removed")
 
 
+def memory():
+    """Wrong passwords from many addresses at once must not grow the process: each check needs 19 MiB."""
+    host, port_ = os.environ["FAY_IMAP_ADDR"].rsplit(":", 1)
+    pid = PROCS[2].pid
+
+    def rss():
+        return next(int(l.split()[1]) for l in open(f"/proc/{pid}/status") if l.startswith("VmRSS")) // 1024
+
+    def attempt(source):
+        with socket.socket() as s:
+            s.bind((source, 0))
+            s.settimeout(60)
+            s.connect((host, int(port_)))
+            f = s.makefile("rb")
+            f.readline()
+            for n in range(2):
+                s.sendall(f'a{n} LOGIN "nobody{n}@one.test" "not a mail-app key"\r\n'.encode())
+                assert b"AUTHENTICATIONFAILED" in f.readline()
+
+    for wave in range(3):
+        threads = [threading.Thread(target=attempt, args=(f"127.0.{wave + 10}.{i + 1}",)) for i in range(16)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+    used = rss()
+    assert used < 120, f"IMAP uses {used} MiB after failed logins"
+    print(f"PASS 96 wrong passwords from 48 addresses at once leave IMAP at {used} MiB")
+
+
 def exercise():
     admin, mailbox, read, send = provision("one.test", ALICE)
     for raw in (PLAIN, MIXED, note(1)):
@@ -336,6 +368,7 @@ def exercise():
     print("PASS a paused account reads during its grace period, then IMAP stops and new mail is deferred")
 
     mailbox_user(admin, mailbox)
+    memory()
 
     d = client(ALICE, key)
     d.select("INBOX")
@@ -372,6 +405,7 @@ def checks():
     log = open("imap.log", "w")
     procs = [sp.Popen([BIN, "receive"]), sp.Popen([BIN, "api"]), sp.Popen([BIN, "imap"], stderr=log),
              sp.Popen([BIN, "imap"], env=tls_env)]
+    PROCS[:] = procs
     try:
         wait_for(lambda: Path(".local/sockets/inbox.sock").exists())
         for addr in (os.environ["FAY_IMAP_ADDR"], tls_env["FAY_IMAP_ADDR"], tls_env["FAY_SMTP_ADDR"],

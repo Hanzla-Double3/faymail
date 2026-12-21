@@ -6,8 +6,8 @@
 use super::{two_factor, *};
 use crate::limit;
 use argon2::{
-    Algorithm, Argon2, Params, Version,
-    password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString},
+    Algorithm, Argon2, Block, Params, Version,
+    password_hash::{Output, ParamsString, PasswordHash, SaltString},
 };
 use axum::{
     Extension,
@@ -31,36 +31,98 @@ static ATTEMPTS: Mutex<Option<(Instant, HashMap<IpAddr, u32>)>> = Mutex::new(Non
 const INVITE_DAYS: i32 = 7;
 
 /// OWASP's argon2id baseline: 19 MiB, two passes, one lane.
-fn hasher() -> Argon2<'static> {
-    Argon2::new(
-        Algorithm::Argon2id,
-        Version::V0x13,
-        Params::new(19 * 1024, 2, 1, None).expect("valid argon2 parameters"),
-    )
+const MEMORY_KIB: u32 = 19 * 1024;
+
+fn params() -> Params {
+    Params::new(MEMORY_KIB, 2, 1, None).expect("valid argon2 parameters")
 }
 
+/// Each hash needs 19 MiB. Freed, the allocator keeps it per thread, so
+/// failed logins from many addresses at once grew the IMAP process past a
+/// gigabyte. Instead at most two hashes run at a time, each in one of at most
+/// two buffers that are kept and reused: 38 MiB at most, however busy.
+const HASHERS: usize = 2;
+static HASHING: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(HASHERS);
+static BLOCKS: Mutex<Vec<Vec<Block>>> = Mutex::new(Vec::new());
+
+/// Runs `work` with a pooled buffer of `count` blocks. A stored hash with
+/// other parameters gets a buffer of its own, which is then dropped.
+fn with_blocks<T>(count: usize, work: impl FnOnce(&mut [Block]) -> T) -> T {
+    let pooled = BLOCKS.lock().unwrap_or_else(|e| e.into_inner()).pop();
+    let mut blocks = match pooled {
+        Some(b) if b.len() == count => b,
+        _ => vec![Block::default(); count],
+    };
+    let out = work(&mut blocks);
+    if count == params().block_count() {
+        let mut pool = BLOCKS.lock().unwrap_or_else(|e| e.into_inner());
+        if pool.len() < HASHERS {
+            pool.push(blocks);
+        }
+    }
+    out
+}
+
+/// A PHC string, the same as argon2's own `hash_password` makes.
 pub(crate) fn hash(password: &str) -> String {
     let salt = SaltString::encode_b64(&rand::random::<[u8; 16]>()).expect("16-byte salt");
-    hasher()
-        .hash_password(password.as_bytes(), &salt)
-        .expect("argon2 hashes any input")
-        .to_string()
+    let mut raw = [0u8; 16];
+    let bytes = salt.as_salt().decode_b64(&mut raw).expect("encoded above");
+    let params = params();
+    let argon = Argon2::new(Algorithm::Argon2id, Version::V0x13, params.clone());
+    let mut out = [0u8; Params::DEFAULT_OUTPUT_LEN];
+    with_blocks(params.block_count(), |blocks| {
+        argon
+            .hash_password_into_with_memory(password.as_bytes(), bytes, &mut out, blocks)
+            .expect("argon2 hashes any input")
+    });
+    PasswordHash {
+        algorithm: Algorithm::Argon2id.ident(),
+        version: Some(Version::V0x13.into()),
+        params: ParamsString::try_from(&params).expect("valid parameters"),
+        salt: Some(salt.as_salt()),
+        hash: Some(Output::new(&out).expect("32-byte output")),
+    }
+    .to_string()
 }
 
 fn verify(password: &str, stored: &str) -> bool {
-    PasswordHash::new(stored)
-        .map(|parsed| {
-            hasher()
-                .verify_password(password.as_bytes(), &parsed)
-                .is_ok()
+    let check = || -> Option<bool> {
+        let parsed = PasswordHash::new(stored).ok()?;
+        let algorithm = Algorithm::try_from(parsed.algorithm).ok()?;
+        let version = Version::try_from(parsed.version.unwrap_or(0x13)).ok()?;
+        let params = Params::try_from(&parsed).ok()?;
+        let expected = parsed.hash?;
+        let mut raw = [0u8; 64];
+        let salt = parsed.salt?.decode_b64(&mut raw).ok()?;
+        let mut out = vec![0u8; expected.len()];
+        let argon = Argon2::new(algorithm, version, params.clone());
+        with_blocks(params.block_count(), |blocks| {
+            argon.hash_password_into_with_memory(password.as_bytes(), salt, &mut out, blocks)
         })
-        .unwrap_or(false)
+        .ok()?;
+        // Output compares in constant time.
+        Some(Output::new(&out).ok()? == expected)
+    };
+    check().unwrap_or(false)
 }
 
-/// Checks a password off the async threads. Unknown addresses check against
-/// a throwaway hash, so they take as long as known ones.
+/// Hashes a new password off the async threads, within the hashing limit.
+pub(crate) async fn hash_async(password: String) -> Result<String, Error> {
+    let _turn = HASHING.acquire().await.map_err(|_| SEALING)?;
+    tokio::task::spawn_blocking(move || hash(&password))
+        .await
+        .map_err(|_| SEALING)
+}
+
+/// Checks a password off the async threads, within the hashing limit.
+/// Unknown addresses check against a throwaway hash, so they take as long as
+/// known ones.
 pub(super) async fn checks(password: String, stored: Option<String>) -> bool {
     static DECOY: OnceLock<String> = OnceLock::new();
+    let Ok(_turn) = HASHING.acquire().await else {
+        return false;
+    };
     tokio::task::spawn_blocking(move || match stored {
         Some(stored) => verify(&password, &stored),
         None => {
@@ -375,9 +437,7 @@ pub(super) async fn set_password(
         return Err(Error(StatusCode::BAD_REQUEST, reason));
     }
     let password = req.password;
-    let stored = tokio::task::spawn_blocking(move || hash(&password))
-        .await
-        .map_err(|_| SEALING)?;
+    let stored = hash_async(password).await?;
     let identity: Option<Uuid> = sqlx::query_scalar("SELECT fay_set_password($1,$2)")
         .bind(&digest)
         .bind(stored)
@@ -629,5 +689,37 @@ mod tests {
         assert!(verify("correct horse battery", &stored));
         assert!(!verify("correct horse batterz", &stored));
         assert!(!verify("anything", "not a hash"));
+    }
+
+    #[test]
+    fn matches_the_standard_hasher() {
+        use argon2::password_hash::{PasswordHasher, PasswordVerifier};
+        let standard = Argon2::new(Algorithm::Argon2id, Version::V0x13, params());
+        let salt = SaltString::encode_b64(&[7u8; 16]).unwrap();
+        // Hashes stored before the pool still verify, and new ones verify the standard way.
+        let old = standard
+            .hash_password(b"long enough secret", &salt)
+            .unwrap()
+            .to_string();
+        assert!(verify("long enough secret", &old));
+        assert!(!verify("long enough secreT", &old));
+        let new = hash("long enough secret");
+        assert!(
+            standard
+                .verify_password(b"long enough secret", &PasswordHash::new(&new).unwrap())
+                .is_ok()
+        );
+        // Other parameters work too, with a buffer of their own.
+        let small = Argon2::new(
+            Algorithm::Argon2id,
+            Version::V0x13,
+            Params::new(8 * 1024, 1, 1, None).unwrap(),
+        );
+        let other = small
+            .hash_password(b"long enough secret", &salt)
+            .unwrap()
+            .to_string();
+        assert!(verify("long enough secret", &other));
+        assert!(BLOCKS.lock().unwrap().len() <= HASHERS);
     }
 }
