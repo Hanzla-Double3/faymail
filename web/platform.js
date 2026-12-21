@@ -1,6 +1,6 @@
 // The platform console: every tenant's plan and limits, and sign-up settings.
 // Platform keys reach no mail and no tenant settings beyond these.
-import { badge, bytes, confirm, field, form, h, on, page, request, section, table, toast, when } from "./ui.js";
+import { badge, bytes, confirm, field, form, h, on, page, request, section, seen, table, toast, when } from "./ui.js";
 import { providerName, providerSection, reportsSection, serverCard } from "./providers.js";
 
 const MB = 1048576;
@@ -249,8 +249,18 @@ async function settings(key, _, { reload, info }) {
     h("div", { class: "mb-10" }, section("Sign-ins", `People who sign in with an email and password. Add someone with ./deploy invite. ${info.key_signin === false
       ? "Signing in with a pasted key is off."
       : "Pasted keys still sign in too. Set FAY_KEY_SIGNIN=off once everyone here has signed in with a password."}`,
-      table(["Email", "Password", "Last sign-in"], people.data.map((p) => [h("span", { class: "break-all" }, p.email),
-        p.password_set ? "Set" : badge("Link sent", "warn"), p.last_sign_in_at ? when(p.last_sign_in_at) : "Never"]), "Nobody yet."))),
+      table(["Email", "Password", "Last sign-in", "Two-step", ""], people.data.map((p) => [h("span", { class: "break-all" }, p.email),
+        p.password_set ? "Set" : badge("Link sent", "warn"), seen(p.last_sign_in_at),
+        p.two_factor ? badge("On", "good") : "Off",
+        p.two_factor && h("button", { type: "button", class: "btn", onclick: async () => {
+          if (!await confirm({ title: `Turn off two-step sign-in for ${p.email}?`, action: "Turn off",
+            text: "Do this only if you are sure it is them and they can't get codes. They are emailed about it." })) return;
+          try {
+            await request(key, "DELETE", `platform/identities/${p.identity_id}/two-factor`);
+            toast("Two-step sign-in turned off");
+            reload();
+          } catch (e) { toast(e.message); }
+        } }, "Reset two-step")]), "Nobody yet."))),
     !hosted && h("p", { class: "notice mb-8 max-w-2xl" }, "This server runs self-hosted, so sign-up is off. Set FAY_MODE=saas to show the product page and let people sign up. The allowances below still apply when you put a tenant on Trial or Free."),
     form({ action: "Save settings", wide: true, fields: [h("div", { class: "grid max-w-3xl gap-10 md:grid-cols-2" },
       hosted && h("div", { class: "md:col-span-2" }, toggle("signups_open", "Allow sign-up", "Anyone with an email address can create an account from the product page.", s.signups_open)),

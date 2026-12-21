@@ -83,6 +83,10 @@ const ERRORS = {
   not_a_person: "This session comes from a pasted key, which has no account settings. Sign in with your email to change them.",
   cannot_remove_self: "You cannot remove yourself. Ask another admin.",
   key_sign_in_off: "Signing in with a key is turned off on this server. Sign in with your email and password.",
+  wrong_code: "That code is not right. Check the latest email, or use a backup code.",
+  code_expired: "That code has expired or was tried too often. Go back and sign in again to get a new one.",
+  two_factor_off: "Two-step sign-in is off, so there are no backup codes to replace.",
+  signs_in_elsewhere: "They also sign in to other accounts on this server, so only the server's operator can turn off their two-step sign-in.",
   attachment_backlog_full: "Too many attachments are still waiting to be sent. Wait for earlier messages, or ask an admin to settle those marked unknown.",
   content_too_large: "The message is too large. The limits are 1 MB of text and 10 MB of attachments.",
   daily_recipient_limit: "This tenant has reached its daily recipient limit. It resets at midnight UTC.",
@@ -297,6 +301,14 @@ const dateOnly = new Intl.DateTimeFormat(undefined, { day: "numeric", month: "lo
 export function on(value) {
   const date = new Date(value);
   return h("time", { datetime: value, title: full.format(date), class: "whitespace-nowrap" }, dateOnly.format(date));
+}
+
+/** When someone last signed in: always with a day, since "03:24" alone reads as a duration. */
+export function seen(value) {
+  if (!value) return "Never";
+  const node = when(value);
+  if (new Date(value).toDateString() === new Date().toDateString()) node.textContent = `Today, ${node.textContent}`;
+  return node;
 }
 
 export function when(value, long) {

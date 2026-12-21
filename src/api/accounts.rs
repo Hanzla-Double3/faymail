@@ -3,7 +3,7 @@
 //! if it runs the server. Those keys have no usable token, so they only ever
 //! back the same sessions a pasted key would get, and row-level security
 //! works as before. API keys stay for programs.
-use super::*;
+use super::{two_factor, *};
 use crate::limit;
 use argon2::{
     Algorithm, Argon2, Params, Version,
@@ -23,7 +23,7 @@ use std::{
 
 const WRONG: Error = Error(StatusCode::UNAUTHORIZED, "wrong_password");
 const LOCKED: Error = Error(StatusCode::TOO_MANY_REQUESTS, "account_locked");
-const NO_ACCESS: Error = Error(StatusCode::FORBIDDEN, "no_access");
+pub(super) const NO_ACCESS: Error = Error(StatusCode::FORBIDDEN, "no_access");
 const EXPIRED: Error = Error(StatusCode::GONE, "link_expired");
 const ATTEMPTS_PER_ADDRESS_HOUR: u32 = 60;
 static ATTEMPTS: Mutex<Option<(Instant, HashMap<IpAddr, u32>)>> = Mutex::new(None);
@@ -104,7 +104,7 @@ pub(crate) fn weak(password: &str, email: &str) -> Option<&'static str> {
 
 /// Sixty sign-in attempts per client address and hour, on top of the lock
 /// on each identity.
-fn throttle(client: &limit::Client) -> Result<(), Error> {
+pub(super) fn throttle(client: &limit::Client) -> Result<(), Error> {
     let Some(ip) = client.0 else {
         return Ok(());
     };
@@ -123,7 +123,7 @@ fn throttle(client: &limit::Client) -> Result<(), Error> {
 }
 
 /// The format fail2ban already reads from the mail-app service. No address.
-fn failed(client: &limit::Client, failures: i32) {
+pub(super) fn failed(client: &limit::Client, failures: i32) {
     let ip = client
         .0
         .map_or_else(|| "unknown".into(), |ip| ip.to_string());
@@ -310,6 +310,16 @@ pub(super) async fn sign_in(
         return Err(LOCKED);
     }
     let ok = checks(req.password, Some(stored)).await;
+    // With two-step sign-in, success is recorded once the code is entered.
+    let second = match ok {
+        true => Some(two_factor::status(&app.pool, identity).await?).filter(|s| s.enabled),
+        false => None,
+    };
+    if let Some(s) = second {
+        let email = address.unwrap_or_default();
+        let challenge = two_factor::send_code(&app, identity, "signin", &email, &s.send_to).await?;
+        return Ok(Json(json!({"two_factor":challenge})).into_response());
+    }
     let failures: i32 = sqlx::query_scalar("SELECT fay_identity_attempt($1,$2)")
         .bind(identity)
         .bind(ok)
@@ -323,7 +333,7 @@ pub(super) async fn sign_in(
     if keys.is_empty() {
         return Err(NO_ACCESS);
     }
-    Ok((AppendHeaders(cookies), Json(json!({"keys":keys}))))
+    Ok((AppendHeaders(cookies), Json(json!({"keys":keys}))).into_response())
 }
 
 #[derive(Deserialize)]
@@ -374,6 +384,13 @@ pub(super) async fn set_password(
         .fetch_one(&app.pool)
         .await?;
     let identity = identity.ok_or(EXPIRED)?;
+    // A reset link alone does not pass two-step sign-in.
+    if two_factor::status(&app.pool, identity).await?.enabled {
+        return Ok((
+            AppendHeaders(Vec::new()),
+            Json(json!({"email":email,"keys":[],"two_factor":true})),
+        ));
+    }
     let (cookies, keys) = open(&app.pool, identity).await?;
     Ok((
         AppendHeaders(cookies),

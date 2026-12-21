@@ -1,6 +1,6 @@
 // Tenant administration. Every page reads one overview and reloads after changes.
 import {
-  badge, button, bytes, confirm, copyButton, field, form, h, on, page, reason, request, secret, section, status, table, toast, when,
+  badge, button, bytes, confirm, copyButton, field, form, h, on, page, reason, request, secret, section, seen, status, table, toast, when,
 } from "./ui.js";
 import { prompt, records } from "./assist.js";
 import { providerName, providerSection, relayStatus, reportsSection, serverCard } from "./providers.js";
@@ -344,12 +344,18 @@ async function people(key, _, { reload }) {
     h("div", { class: "min-w-0" }, h("p", { class: "break-all font-medium" }, p.email),
       p.recovery_email && h("p", { class: "hint break-all" }, "Recovery: " + p.recovery_email)),
     role(p),
-    p.password_set ? (p.last_sign_in_at ? when(p.last_sign_in_at) : "Never") : badge("No password yet", "warn"),
+    p.password_set ? seen(p.last_sign_in_at) : badge("No password yet", "warn"),
+    p.two_factor ? badge("On", "good") : "Off",
     h("div", { class: "flex flex-wrap gap-2" },
       button("Send password link", async () => {
         if (await confirm({ title: `Send ${p.email} a password link?`, action: "Send link",
           text: `The link goes to ${p.recovery_email ?? p.email} and lets them choose a new password. Their current password keeps working until they do.` }))
           told(await call("POST", `/people/${p.identity_id}/link`), p.email);
+      }),
+      p.two_factor && !p.key_ids.includes(key.key_id) && button("Reset two-step", async () => {
+        if (await confirm({ title: `Turn off two-step sign-in for ${p.email}?`, action: "Turn off",
+          text: "Do this only if you are sure it is them and they can't get codes. They will sign in with their password alone until they turn it on again, and they are emailed about it." }))
+          await change("Two-step sign-in turned off", "DELETE", `/people/${p.identity_id}/two-factor`);
       }),
       !p.key_ids.includes(key.key_id) && button("Remove", async () => {
         if (await confirm({ title: `Remove ${p.email}?`, danger: true, action: "Remove",
@@ -365,7 +371,7 @@ async function people(key, _, { reload }) {
   return { node: page("People",
     h("p", { class: "-mt-5 mb-6 max-w-[68ch] text-muted" }, "People sign in to the dashboard with their email address and a password. API keys on the Keys page are for programs."),
     result,
-    section("Who can sign in", null, table(["Person", "Opens", "Last sign-in", ""], d.members.map(row), "Nobody signs in with a password yet.")),
+    section("Who can sign in", null, table(["Person", "Opens", "Last sign-in", "Two-step", ""], d.members.map(row), "Nobody signs in with a password yet.")),
     h("div", { class: "columns" },
       section("Add an admin", "Admins manage domains, mailboxes, keys and people. They cannot read mail.",
         form({ wide: true, action: "Add admin", fields: [field({ label: "Email", name: "email", type: "email", required: true, autocomplete: "off" })],

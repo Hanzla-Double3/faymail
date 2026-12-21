@@ -39,6 +39,8 @@ People sign in to the dashboard with their email address and a password of 12 to
 
 Admins add people on the **People** page: other admins by email, and mailbox users who sign in as a mailbox's address. A mailbox user's password also signs in IMAP and SMTP for that mailbox; give them a recovery address, where their password links go. New people get a link to choose a password, emailed when the server can send mail and otherwise shown once to the admin. **Send password link** emails a new one, never to the admin. **Your account** lets each person change their password and recovery address; changing the recovery address tells the old one. A mail app that is already connected stays connected after a password change until it reconnects; remove the person to cut it off at once.
 
+Each person can turn on **two-step sign-in** in **Your account** when the server can send mail. After the password, a six-digit code goes to their recovery address, or sign-in address without one. Ten backup codes, shown once, finish a sign-in when no code arrives. It protects the dashboard only; mail apps keep using the password. If someone loses both, an admin can turn it off on the **People** page for people who sign in only to that tenant. The operator can turn it off for anyone under **Sign-ins** in the console. The person is emailed when that happens.
+
 Pasting an API key into the sign-in page still works while `FAY_KEY_SIGNIN` is unset or `on`. Once everyone has signed in with a password, set `FAY_KEY_SIGNIN=off` and run `./deploy up`: keys then work only for programs, and the sign-in page offers only email and password.
 
 ### Offer IMAP
