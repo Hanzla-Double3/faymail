@@ -284,6 +284,8 @@ async function settings(key, _, { reload, info }) {
       group("Sending holds", hosted
         ? "Holds an account's sending when too many of its recipients in the last 7 days bounce or complain. Receiving and reading keep working, and the owner is emailed. You release it on the tenant's page."
         : "Holds only run when FAY_MODE=saas.", [
+        server.platform_sending?.provider === "resend" && s.hold_bounce_percent == null && s.hold_complaint_percent == null
+          && h("p", { class: "notice notice-warn", role: "status" }, "You send through Resend, which counts every tenant against your one account. Set a bounce or complaint hold: holds are your only protection. Settings cannot be saved without one."),
         field({ label: "Hold at hard bounces, %", name: "hold_bounce_percent", type: "number", min: "0.01", max: "100", step: "0.01",
           value: s.hold_bounce_percent == null ? "" : String(s.hold_bounce_percent), hint: "Leave empty for no bounce check." }),
         field({ label: "Hold at spam complaints, %", name: "hold_complaint_percent", type: "number", min: "0.001", max: "100", step: "0.001",

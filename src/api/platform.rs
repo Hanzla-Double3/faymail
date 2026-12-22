@@ -335,6 +335,21 @@ pub(super) async fn configure(
     if !req.valid() {
         return Err(INVALID);
     }
+    // Resend counts every tenant against one account, so holds must stay on.
+    if app.resend.is_some() {
+        let current: Value = sqlx::query_scalar("SELECT fay_platform_settings()")
+            .fetch_one(&app.pool)
+            .await?;
+        let after = |change: &Option<Option<f64>>, name: &str| match change {
+            Some(value) => value.is_some(),
+            None => !current[name].is_null(),
+        };
+        if !after(&req.hold_bounce_percent, "hold_bounce_percent")
+            && !after(&req.hold_complaint_percent, "hold_complaint_percent")
+        {
+            return Err(Error(StatusCode::CONFLICT, "holds_required_with_resend"));
+        }
+    }
     let changes = serde_json::to_value(&req).map_err(|_| INVALID)?;
     let value: Value = sqlx::query_scalar("SELECT fay_platform_configure($1)")
         .bind(changes)

@@ -451,6 +451,16 @@ pub async fn run() -> anyhow::Result<()> {
     }
     if let Some(config) = state.resend.as_ref().clone() {
         let client = config.client()?;
+        let holds: bool = sqlx::query_scalar(
+            "SELECT s->>'hold_bounce_percent' IS NOT NULL OR s->>'hold_complaint_percent' IS NOT NULL FROM fay_platform_settings() s",
+        )
+        .fetch_one(&state.pool)
+        .await?;
+        if !holds {
+            eprintln!(
+                "Platform Resend runs without bounce or complaint holds. Set one on Platform settings: Resend counts every tenant against your account"
+            );
+        }
         if state.resend_hook.is_none() {
             eprintln!(
                 "Platform Resend has no FAY_PLATFORM_RESEND_WEBHOOK_SECRET_FILE, so delivery reports and bounces are not recorded"

@@ -213,7 +213,7 @@ Then run `./deploy up` and `./deploy relay`. Run `./deploy relay` again after ro
 
 Set `FAY_PLATFORM_PROVIDER=resend` to send platform mail through your Resend account instead of SES. FayMail adds each verified domain of a tenant on platform sending to Resend, with tracking off, and shows Resend's records on the tenant's Domains page: a DKIM TXT record at `resend._domainkey`, and an MX and an SPF TXT record at `send.`. A domain sends once Resend finds them. Until then the API answers `409 sending_domain_pending`.
 
-> **Resend does not keep tenants apart.** SES tenants each have their own reputation and suppression list; Resend counts every tenant's bounces and complaints against your whole account, and can pause all of it. FayMail's bounce and complaint holds are the protection. Prefer SES when you host many tenants, and set an **Alert address** on Platform settings.
+> **Resend does not keep tenants apart.** SES tenants each have their own reputation and suppression list; Resend counts every tenant's bounces and complaints against your whole account, and can pause all of it. FayMail's bounce and complaint holds are the protection. Prefer SES when you host many tenants. With Resend, Platform settings cannot be saved without a bounce or complaint hold, and the API logs a warning at start while both are off. Set an **Alert address** too.
 
 In Resend, create:
 

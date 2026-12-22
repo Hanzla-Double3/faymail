@@ -243,11 +243,11 @@ def fake_resend():
     state = {"domains": {}, "calls": [], "auth": set(), "agents": set(), "refuse": set(), "throttle": 0, "throttled": 0}
     lock = threading.Lock()
 
-    def records(name):
+    def records(name, region):
         return [{"record": "DKIM", "name": "resend._domainkey", "type": "TXT", "ttl": "Auto", "status": "not_started",
                  "value": "p=" + name.split(".")[0].upper()},
                 {"record": "SPF", "name": "send", "type": "MX", "ttl": "Auto", "status": "not_started",
-                 "value": "feedback-smtp.us-east-1.amazonses.com", "priority": 10},
+                 "value": f"feedback-smtp.{region}.amazonses.com", "priority": 10},
                 {"record": "SPF", "name": "send", "type": "TXT", "ttl": "Auto", "status": "not_started",
                  "value": "v=spf1 include:amazonses.com ~all"}]
 
@@ -284,7 +284,7 @@ def fake_resend():
                     return self.answer(403, {"name": "validation_error", "message": "You have reached the domains included in your plan."})
                 if any(d["name"] == name for d in domains.values()):
                     return self.answer(403, {"name": "validation_error", "message": f"The `{name}` domain has been registered already."})
-                found = {"id": str(uuid.uuid4()), "name": name, "status": "not_started", "records": records(name)}
+                found = {"id": str(uuid.uuid4()), "name": name, "status": "not_started", "records": records(name, body["region"])}
                 domains[found["id"]] = found
                 return self.answer(201, found)
             if (method, path) == ("GET", "/domains"):
@@ -917,7 +917,7 @@ def resend_platform(rs, lock, secret, other_job):
     assert domain["resend_id"] == found["id"] and domain["ses_state"] is None, domain
     assert domain["resend_records"] == [
         {"type": "TXT", "name": "resend._domainkey.four.test", "value": "p=FOUR", "priority": None},
-        {"type": "MX", "name": "send.four.test", "value": "feedback-smtp.us-east-1.amazonses.com", "priority": 10},
+        {"type": "MX", "name": "send.four.test", "value": "feedback-smtp.eu-west-1.amazonses.com", "priority": 10},
         {"type": "TXT", "name": "send.four.test", "value": "v=spf1 include:amazonses.com ~all", "priority": None}], domain
     submit(key, "platform", 409, "sending_domain_pending")
     with lock:
@@ -949,6 +949,22 @@ def resend_platform(rs, lock, secret, other_job):
         assert rs["throttled"] == 2, rs["throttled"]
     print("PASS Resend's 429 pauses the domain sync, which carries on after Retry-After")
 
+    platform_key = json.loads(cli("platform-key"))["token"]
+    def configure(body, status=200):
+        req = urllib.request.Request(f"http://127.0.0.1:{os.environ['FAY_API_PORT']}/v1/platform/settings", method="PUT",
+            data=json.dumps(body).encode(), headers={"Authorization": "Bearer " + platform_key, "Content-Type": "application/json"})
+        try:
+            res = urllib.request.urlopen(req, timeout=10)
+        except urllib.error.HTTPError as e:
+            res = e
+        assert res.status == status, (res.status, res.read())
+        return json.loads(res.read())
+    sql("UPDATE platform_settings SET hold_bounce_percent=NULL, hold_complaint_percent=NULL")
+    assert configure({"trial_days": 10}, 409)["error"] == "holds_required_with_resend"
+    configure({"hold_bounce_percent": 5})
+    assert configure({"hold_bounce_percent": None}, 409)["error"] == "holds_required_with_resend"
+    configure({"hold_complaint_percent": 0.1, "hold_bounce_percent": None})
+    print("PASS on Resend, platform settings cannot leave both sending holds off")
     sql("UPDATE platform_settings SET alert_email='ops@ops.test'")
     with lock:
         rs["refuse"].add("full.test")
@@ -956,7 +972,10 @@ def resend_platform(rs, lock, secret, other_job):
     wait_for(lambda: state("full.test") == "refused")
     alerts = lambda: sql("SELECT count(*) FROM sends WHERE recipients=ARRAY['ops@ops.test']")
     wait_for(lambda: alerts() == "1")
-    text = sql("SELECT content->>'text' FROM sends WHERE recipients=ARRAY['ops@ops.test']")
+    # The text leaves the database once the provider has it, so read the copy it received.
+    alert = sql("SELECT send_id FROM sends WHERE recipients=ARRAY['ops@ops.test']")
+    wait_for(lambda: received(alert))
+    text = received(alert)[0]["raw"].replace("=\r\n", "").replace("\r\n", " ")
     assert "full.test" in text and "domain limit" in text and "domains included in your plan" in text, text
     [refused] = [d for d in call(admin, "GET", "admin")["domains"] if d["domain"] == "full.test"]
     assert refused["resend_records"] is None and refused["resend_id"] is None, refused
