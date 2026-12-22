@@ -248,11 +248,17 @@ def exercise(fake, plain, starttls, stranger):
     until(lambda: call(admin, "GET", f"admin/imports/{imp}")["state"] == "syncing", "resume after new password")
     print("PASS backs off on too many connections, stops after three refused passwords, resumes with a new one")
 
-    # Finish: one last pass, then the password goes.
+    # Finish: one last pass, then the password goes. Pressed during a slow
+    # pass, it must not wait for that pass's lease to run out.
     inbox_box = account.folders["INBOX"][1]
     inbox_box.add(message("Last one in", "last@source.test"))
+    for n in range(4):
+        inbox_box.add(message(f"Late {n}", f"late{n}@source.test"))
+    fake.delay = 0.5
+    until(lambda: sql(f"SELECT lease_id IS NOT NULL FROM imports WHERE import_id='{imp}'") == "t", "a pass in progress")
     call(admin, "POST", f"admin/imports/{imp}/finish")
-    done = until(lambda: (s := call(admin, "GET", f"admin/imports/{imp}"))["state"] == "done" and s, "finish")
+    done = until(lambda: (s := call(admin, "GET", f"admin/imports/{imp}"))["state"] == "done" and s, "finish", 30)
+    fake.delay = 0
     assert not done["password_kept"] and done["secret_deleted_at"]
     assert "Last one in" in subjects(read)
     assert sql(f"SELECT secret IS NULL FROM imports WHERE import_id='{imp}'") == "t"
