@@ -54,7 +54,7 @@ Pick FayMail when you want an API-first mail service on your own domain and serv
 - **Hosted mode** — Set `FAY_MODE=saas` for a product page with your own plan cards and footer links, sign-up with a confirmed email and a password, trials, a free allowance or a pause with an upgrade link when a trial ends, monthly sending limits and an operator console.
 - **Operations** — One script installs, upgrades, backs up and restores a server.
 
-IMAP has only the inbox: no folders and no saving sent copies yet. There is no spam filter, virus scanner or billing. Outgoing mail cannot have custom headers. BCC is available from mail apps only.
+Mail apps get folders, and a mailbox can keep copies of what the API sends in Sent. Importing mail from another server is not built yet. There is no spam filter, virus scanner or billing. Outgoing mail cannot have custom headers. BCC is available from mail apps only.
 
 ## Dashboard
 

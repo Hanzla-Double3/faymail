@@ -260,7 +260,8 @@ pub(super) struct Settings {
     quota_bytes: Option<i64>,
     /// Omitted keeps the current value.
     imap: Option<bool>,
-    /// Keep copies of API sends in the Sent folder. Omitted keeps the current value.
+    /// Keep copies of API sends in the Sent folder. Omitted keeps the current
+    /// value, except that turning mail apps on turns copies on.
     keep_sent: Option<bool>,
 }
 pub(super) async fn update(
@@ -273,7 +274,8 @@ pub(super) async fn update(
         return Err(IMAP_OFF);
     }
     let (imap, receives, keep_sent): (bool, bool, bool) = sqlx::query_as(
-        "UPDATE mailboxes SET active=$1,quota_bytes=$2,imap=coalesce($5,imap),keep_sent=coalesce($6,keep_sent)
+        "UPDATE mailboxes SET active=$1,quota_bytes=$2,imap=coalesce($5,imap),
+        keep_sent=coalesce($6,CASE WHEN $5 AND NOT imap THEN receives ELSE keep_sent END)
         WHERE tenant_id=$3 AND mailbox_id=$4 RETURNING imap,receives,keep_sent",
     )
     .bind(req.active)

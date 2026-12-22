@@ -545,7 +545,7 @@ paths:
                 active: {type: boolean}
                 quota_bytes: {type: [integer, "null"], minimum: 1, description: Null removes the mailbox limit.}
                 imap: {type: boolean, description: "Allow IMAP for this mailbox. Omitted keeps the current value. 409 imap_not_enabled when the server offers no IMAP; 409 send_only_mailbox, also for a storage limit, on a send-only address."}
-                keep_sent: {type: boolean, description: "Store a copy of each accepted API send in the Sent folder. Copies count toward storage and are skipped when it is full. Omitted keeps the current value. 409 send_only_mailbox on a send-only address."}
+                keep_sent: {type: boolean, description: "Store a copy of each accepted API send in the Sent folder. Copies count toward storage and are skipped when it is full. Omitted keeps the current value, except that turning IMAP on turns copies on. 409 send_only_mailbox on a send-only address."}
       responses: *read
   /v1/admin/mailboxes/{id}/recover:
     parameters: *uuid

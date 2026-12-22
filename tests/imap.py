@@ -264,7 +264,11 @@ def exercise():
         deliver(raw)
     key = call(admin, "POST", "admin/keys", {"mailbox_id": mailbox, "scope": "mail:imap"})["token"]
     assert "AUTHORIZATIONFAILED" in refused(ALICE, key)
+    keep = f"SELECT keep_sent FROM mailboxes WHERE mailbox_id='{mailbox}'"
+    assert sql(keep) == "f"
     call(admin, "PUT", f"admin/mailboxes/{mailbox}", {"active": True, "imap": True})
+    # Mail apps expect a Sent folder with everything sent.
+    assert sql(keep) == "t"
     assert call(admin, "GET", "admin")["access"]["imap"]["port"] == int(os.environ["FAY_IMAP_ADDR"].rsplit(":", 1)[1])
     altered = key[:-1] + ("1" if key[-1] == "0" else "0")
     for user, password in [(ALICE, read), ("bob@one.test", key), (ALICE, altered), (ALICE, "x")]:
