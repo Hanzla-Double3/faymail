@@ -2,6 +2,10 @@
 
 Each release's notes are on its [GitHub release](https://github.com/Hanzla-Double3/faymail/releases). This file records what those pages cannot.
 
+## 0.1.25
+
+Domain Connect ([Phase 30](PHASES.md)): one-click DNS setup at providers that have the operator's templates. Off unless `FAY_DOMAIN_CONNECT_ID` and `FAY_DOMAIN_CONNECT_KEY_FILE` are set, so upgrading changes nothing. No migration. See [Domain Connect](docs/domain-connect.md).
+
 ## 0.1.24
 
 Open tracking ([Phase 29](PHASES.md)), off for every mailbox until an admin turns it on. Adds migration 0029 and the public image route `/o/{token}`, which a proxy in front of the API must pass through. Tracking needs `FAY_PUBLIC_URL`. See [open tracking](docs/open-tracking.md).
