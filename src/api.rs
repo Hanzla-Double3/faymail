@@ -2,6 +2,7 @@ mod accounts;
 mod admin;
 mod budget;
 mod callbacks;
+mod connect;
 mod holds;
 mod imports;
 mod mail;
@@ -52,6 +53,8 @@ struct App {
     resend: Arc<Option<crate::platform_resend::Config>>,
     /// The signing key of the platform Resend webhook.
     resend_hook: Arc<Option<Vec<u8>>>,
+    /// Domain Connect, when the operator has a provider id and key.
+    connect: Arc<Option<crate::domain_connect::Config>>,
     /// This router itself, for the MCP tools to call REST routes.
     api: Arc<std::sync::OnceLock<Router>>,
 }
@@ -432,8 +435,13 @@ pub async fn run() -> anyhow::Result<()> {
             Some(config) => config.webhook_key()?,
             None => None,
         }),
+        connect: Arc::new(crate::domain_connect::Config::configured()?),
         api: Arc::default(),
     };
+    anyhow::ensure!(
+        state.connect.is_none() || state.site.public_url.is_some(),
+        "FAY_DOMAIN_CONNECT_ID needs FAY_PUBLIC_URL for the return link"
+    );
     let api = state.api.clone();
     let saas = state.site.saas;
     if saas && state.site.system_key.is_some() {
@@ -479,6 +487,8 @@ pub async fn run() -> anyhow::Result<()> {
     let router = Router::new()
         .route("/healthz", get(healthz))
         .route("/o/{token}", get(opens::load))
+        .route("/v1/domain-connect/return", get(connect::back))
+        .route("/v1/admin/domains/{domain}/connect", get(connect::offer))
         .route(
             "/mcp",
             post(mcp::handle)

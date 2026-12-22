@@ -66,6 +66,7 @@ python3 tests/inbox.py
 python3 tests/sending.py
 python3 tests/notify.py
 python3 tests/dashboard.py
+python3 tests/connect.py
 python3 tests/imap.py
 python3 tests/saas.py
 python3 tests/deploy.py
@@ -74,7 +75,7 @@ python3 tests/rollback.py
 
 Pull requests run the deploy and rollback suites only when they touch deployment, migrations, the database setup or the mail-app service; `main` always runs every suite. `rollback.py` upgrades from the newest earlier tag and goes back. It needs the repository's tags and is skipped before the first release. `FAY_PREVIOUS` names another commit.
 
-`notify.py` needs the Python `cryptography` package. `dashboard.py` also needs `playwright` and an installed Chromium or Chrome. Set `FAY_SHOTS` to a directory to save screenshots. The Python suites create temporary resources. DNS answers and provider endpoints are simulated. Report which checks ran and distinguish local results from live-provider verification.
+`notify.py` needs the Python `cryptography` package. `dashboard.py` and `connect.py` also need `playwright` and an installed Chromium or Chrome. Set `FAY_SHOTS` to a directory to save screenshots. The Python suites create temporary resources. DNS answers and provider endpoints are simulated. Report which checks ran and distinguish local results from live-provider verification.
 
 ## Release
 

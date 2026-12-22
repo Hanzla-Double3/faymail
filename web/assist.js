@@ -13,7 +13,7 @@ export function records(domain, access) {
   // Or with Resend: a DKIM key, plus SPF and bounce handling on a subdomain.
   for (const r of domain.resend_records ?? [])
     list.push([r.type, r.name, r.type === "MX" ? `${r.priority ?? 10} ${r.value}` : r.value,
-      r.name.includes("._domainkey.") ? "lets this service sign mail from the domain (DKIM)" : "lets this service send from the domain and handle bounces (SPF)"]);
+      /\._domainkey(\.|$)/.test(r.name) ? "lets this service sign mail from the domain (DKIM)" : "lets this service send from the domain and handle bounces (SPF)"]);
   return list;
 }
 

@@ -169,20 +169,14 @@ pub(super) async fn domain(Admin(mut g): Admin, Json(req): Json<Domain>) -> Repl
     g.change("domain.claimed", name, result).await
 }
 
-async fn check_dns(name: &str, challenge: &str) -> Result<(), Error> {
+/// The TXT strings at a name, without quotes. Joined when split by DNS.
+pub(super) async fn txt(name: &str) -> Result<Vec<String>, Error> {
     let unavailable = || Error(StatusCode::SERVICE_UNAVAILABLE, "dns_unavailable");
     let mut cmd = Command::new("dig");
     cmd.env_clear()
         .env("PATH", env::var_os("PATH").unwrap_or_default())
         .kill_on_drop(true)
-        .args([
-            "-r",
-            "+short",
-            "+time=3",
-            "+tries=1",
-            "TXT",
-            &format!("_faymail.{name}."),
-        ]);
+        .args(["-r", "+short", "+time=3", "+tries=1", "TXT", name]);
     let output = tokio::time::timeout(std::time::Duration::from_secs(5), cmd.output())
         .await
         .map_err(|_| unavailable())?
@@ -190,9 +184,17 @@ async fn check_dns(name: &str, challenge: &str) -> Result<(), Error> {
     if !output.status.success() {
         return Err(unavailable());
     }
-    if !String::from_utf8_lossy(&output.stdout)
+    Ok(String::from_utf8_lossy(&output.stdout)
         .lines()
-        .any(|line| line == format!("\"{challenge}\""))
+        .map(|line| line.split('"').skip(1).step_by(2).collect::<String>())
+        .collect())
+}
+
+async fn check_dns(name: &str, challenge: &str) -> Result<(), Error> {
+    if !txt(&format!("_faymail.{name}."))
+        .await?
+        .iter()
+        .any(|value| value == challenge)
     {
         return Err(Error(StatusCode::CONFLICT, "txt_not_found"));
     }

@@ -51,6 +51,14 @@ paths:
           description: A transparent 1×1 GIF
           content:
             image/gif: {}
+  /v1/domain-connect/return:
+    get:
+      tags: [admin]
+      summary: Where a DNS provider sends the person back
+      description: Redirects to the account's Domains page, which checks DNS itself. An expired or altered state leads to the dashboard.
+      security: []
+      responses:
+        "303": {description: To the dashboard}
   /mcp:
     post:
       tags: [mcp]
@@ -635,6 +643,36 @@ paths:
               required: [domain]
               properties: {domain: {type: string, examples: [example.org]}}
       responses: *read
+  /v1/admin/domains/{domain}/connect:
+    parameters:
+      - {name: domain, in: path, required: true, schema: {type: string}}
+    get:
+      tags: [admin]
+      summary: Links that add this domain's records at its DNS provider
+      description: |
+        Domain Connect. When the domain's DNS provider supports the server's templates, returns its
+        name and signed links: verify (the TXT challenge, until verified), send (the sending DKIM and
+        SPF records, until sending is ready) and receive (MX, only once verified; this moves incoming
+        mail away from the old provider). provider is null when there is nothing to offer, including
+        on servers without FAY_DOMAIN_CONNECT_ID. Lookups are kept a day; 429 too_many_lookups after
+        10 new lookups an hour per account.
+      responses:
+        "200":
+          description: The provider and links
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [provider, links]
+                properties:
+                  provider: {type: [string, "null"]}
+                  links:
+                    type: object
+                    properties:
+                      verify: {type: string, format: uri}
+                      send: {type: string, format: uri}
+                      receive: {type: string, format: uri}
+        default: {$ref: "#/components/responses/Error"}
   /v1/admin/domains/{domain}/verify:
     parameters:
       - {name: domain, in: path, required: true, schema: {type: string}}
