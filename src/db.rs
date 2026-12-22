@@ -141,7 +141,7 @@ pub async fn migrate() -> Result<()> {
         GRANT EXECUTE ON FUNCTION fay_default_folders(uuid,uuid) TO {role};
         -- The old server's password is written here but read only through fay_import_secret.
         GRANT INSERT,UPDATE,DELETE ON imports TO {role};
-        GRANT SELECT(tenant_id,import_id,mailbox_id,state,reason,resume,error,preset,host,port,username,use_packs,
+        GRANT SELECT(tenant_id,import_id,mailbox_id,state,reason,resume,error,detail,preset,host,port,username,use_packs,
             created_by,created_at,first_pass_at,last_pass_at,finished_at,secret_deleted_at,next_run_at,backoff,
             login_failures,noticed,copied_noticed,lease_id,lease_expires_at) ON imports TO {role};
         GRANT SELECT,INSERT,UPDATE,DELETE ON import_folders,import_failures TO {role};

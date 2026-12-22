@@ -362,7 +362,7 @@ pub(super) async fn start(
 async fn view(tx: &mut Tx, id: Uuid) -> Result<Value, Error> {
     let value: Option<Value> = sqlx::query_scalar(
         "SELECT jsonb_build_object('import_id',i.import_id,'mailbox_id',i.mailbox_id,'state',i.state,'reason',i.reason,
-            'resume',i.resume,'error',i.error,'preset',i.preset,'host',i.host,'port',i.port,'username',i.username,
+            'resume',i.resume,'error',i.error,'detail',i.detail,'preset',i.preset,'host',i.host,'port',i.port,'username',i.username,
             'use_packs',i.use_packs,'created_at',i.created_at,'first_pass_at',i.first_pass_at,
             'last_pass_at',i.last_pass_at,'finished_at',i.finished_at,'secret_deleted_at',i.secret_deleted_at,
             'next_run_at',i.next_run_at,'password_kept',i.secret_deleted_at IS NULL AND i.state IN ('copying','syncing','finishing','paused'),
@@ -476,7 +476,7 @@ pub(super) async fn failures(Admin(mut g): Admin, Path(id): Path<Uuid>) -> Reply
     view(&mut g.tx, id).await?;
     let mut rows: Vec<Value> = sqlx::query_scalar(
         "SELECT jsonb_build_object('failure_id',failure_id,'source',source,'uid',uid,'date',internal_date,
-            'subject',subject,'size_bytes',size_bytes,'kind',kind,'error',error,'retry',retry)
+            'subject',subject,'size_bytes',size_bytes,'kind',kind,'error',error,'detail',detail,'retry',retry)
         FROM import_failures WHERE tenant_id=$1 AND import_id=$2 ORDER BY source,uid LIMIT 1000",
     )
     .bind(g.tenant)
@@ -657,7 +657,7 @@ pub(super) async fn password(
     let mut tx = db::begin(&app.pool, tenant).await?;
     active(&mut tx, tenant, id).await?;
     sqlx::query(
-        "UPDATE imports SET secret=$3,login_failures=0,backoff=0,error=NULL,next_run_at=now(),
+        "UPDATE imports SET secret=$3,login_failures=0,backoff=0,error=NULL,detail=NULL,next_run_at=now(),
             state=CASE WHEN state='paused' AND reason IN ('login','imap_off') THEN coalesce(resume,'copying') ELSE state END,
             reason=CASE WHEN state='paused' AND reason IN ('login','imap_off') THEN NULL ELSE reason END,
             noticed=CASE WHEN state='paused' AND reason IN ('login','imap_off') THEN NULL ELSE noticed END

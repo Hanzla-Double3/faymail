@@ -194,7 +194,10 @@ def exercise(fake, plain, starttls, stranger):
     failures = call(admin, "GET", f"admin/imports/{imp}/failures")["failures"]
     kinds = {f["subject"]: f for f in failures}
     assert kinds["Broken on the old server"]["kind"] == "unreadable"
-    assert "could not be FETCHed" in kinds["Broken on the old server"]["error"]
+    broken = kinds["Broken on the old server"]
+    assert broken["error"].startswith("The old server refused to hand over this message"), broken
+    assert "could not be FETCHed" in broken["detail"] and "FETCHed" not in broken["error"], broken
+    assert kinds["Huge attachment"]["detail"] is None
     assert kinds["Huge attachment"]["kind"] == "too_large" and kinds["Huge attachment"]["folder"] == "INBOX"
     body, headers = raw(admin, f"admin/imports/{imp}/failures/{kinds['Huge attachment']['failure_id']}/message")
     assert headers["X-FayMail-Partial"] == "no" and len(body) >= 30000 and b"Huge attachment" in body
@@ -234,7 +237,8 @@ def exercise(fake, plain, starttls, stranger):
     until(lambda: call(admin, "GET", f"admin/imports/{imp}")["state"] == "syncing" and account.busy == 0, "recovery")
     account.password = "a new password"
     paused = until(lambda: (s := call(admin, "GET", f"admin/imports/{imp}"))["reason"] == "login" and s, "login pause", 90)
-    assert paused["state"] == "paused" and "AUTHENTICATIONFAILED" in paused["error"]
+    assert paused["state"] == "paused" and "did not accept" in paused["error"], paused
+    assert "AUTHENTICATIONFAILED" in paused["detail"] and "AUTHENTICATIONFAILED" not in paused["error"], paused
     logins = account.commands.count("LOGIN")
     time.sleep(4)
     assert account.commands.count("LOGIN") == logins, "kept trying a refused password"
@@ -412,6 +416,10 @@ def browser(admin):
             page.set_viewport_size({"width": 1280, "height": 900})
             page.get_by_role("button", name=re.compile("could not be copied")).click()
             expect(page.get_by_role("cell", name="Broken on the old server")).to_be_visible()
+            expect(page.get_by_text("refused to hand over this message")).to_be_visible()
+            expect(page.get_by_text("could not be FETCHed")).to_be_hidden()
+            page.get_by_text("Details", exact=True).first.click()
+            expect(page.get_by_text("could not be FETCHed")).to_be_visible()
             view.show("import-failures", size=(1280, 900))
             view.show("import-failures", size=(390, 844))
             page.set_viewport_size({"width": 1280, "height": 900})
@@ -459,7 +467,7 @@ def checks():
               f"localhost:{starttls.server_address[1]}/starttls", f"localhost:{stranger.server_address[1]}",
               f"localhost:{os.environ['TLS_PORT']}"]
     os.environ.update({
-        "FAY_IMPORTS": "on", "FAY_IMPORT_PRIVATE_HOSTS": ",".join(listed), "FAY_IMPORT_CA": "ca.pem",
+        "FAY_IMPORTS": "on", "FAY_TEST_IMPORT_PRIVATE_HOSTS": ",".join(listed), "FAY_TEST_IMPORT_CA": "ca.pem",
         "FAY_IMPORT_SYNC_SECONDS": "1", "FAY_IMPORT_BACKOFF_SECONDS": "1", "FAY_IMPORT_MAX_MESSAGE_BYTES": "20000",
         "FAY_IMPORT_WORKERS": "2", "FAY_IMPORT_CHECKS_PER_HOUR": "200",
     })

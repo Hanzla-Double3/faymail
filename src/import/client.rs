@@ -98,13 +98,29 @@ pub fn classify(text: &str) -> Fail {
     }
 }
 
-/// host:port pairs on a private network that the operator allows, for tests
-/// and for a self-hosted server importing from a machine next to it. Any port
-/// works there: TLS from the start, or STARTTLS when written host:port/starttls.
+/// Test-only: host:port pairs the test suite may reach on loopback. Production
+/// never sets this; compose.prod.yaml does not pass it to any container, and
+/// a process that has it set says so on start. Any port works for a listed
+/// pair: TLS from the start, or STARTTLS when written host:port/starttls.
 /// Returns whether the entry asks for STARTTLS.
+pub const TEST_HOSTS: &str = "FAY_TEST_IMPORT_PRIVATE_HOSTS";
+/// Test-only: an extra root certificate for the suite's fake servers.
+pub const TEST_CA: &str = "FAY_TEST_IMPORT_CA";
+
+/// Warns when a test-only bypass is set, so it cannot go unnoticed.
+pub fn warn_test_bypass(process: &str) {
+    for name in [TEST_HOSTS, TEST_CA] {
+        if env::var_os(name).is_some_and(|v| !v.is_empty()) {
+            eprintln!(
+                "{process}: {name} is set. It is for tests only and must not be set in production."
+            );
+        }
+    }
+}
+
 fn private_allowed(host: &str, port: u16) -> Option<bool> {
     let wanted = format!("{host}:{port}");
-    env::var("FAY_IMPORT_PRIVATE_HOSTS")
+    env::var(TEST_HOSTS)
         .unwrap_or_default()
         .split(',')
         .find_map(|entry| {
@@ -153,6 +169,12 @@ async fn resolve(host: &str, port: u16) -> Result<Vec<SocketAddr>> {
         .map_err(|_| Fail::Network("The server's name did not resolve in time".into()))?
         .map_err(|_| Fail::Network("The server's name does not resolve".into()))?
         .collect();
+    checked(found, listed)
+}
+
+/// Every address in the answer must be public, so a name that resolves to
+/// both a public and a private address is refused rather than tried.
+fn checked(found: Vec<SocketAddr>, listed: bool) -> Result<Vec<SocketAddr>> {
     if found.is_empty() {
         return Err(Fail::Network("The server's name does not resolve".into()));
     }
@@ -171,7 +193,7 @@ fn tls() -> std::result::Result<Arc<ClientConfig>, String> {
                 roots.add(cert).ok();
             }
             // Tests add their own authority. Production uses the system's.
-            if let Some(path) = env::var_os("FAY_IMPORT_CA").map(PathBuf::from) {
+            if let Some(path) = env::var_os(TEST_CA).map(PathBuf::from) {
                 use rustls::pki_types::{CertificateDer, pem::PemObject};
                 let certs = CertificateDer::pem_file_iter(&path).map_err(|e| e.to_string())?;
                 for cert in certs {
@@ -755,6 +777,46 @@ pub fn uid_set(uids: &[i64]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn refuses_private_answers() {
+        let addr = |s: &str| s.parse::<SocketAddr>().unwrap();
+        assert!(checked(vec![addr("1.1.1.1:993")], false).is_ok());
+        for bad in [
+            vec![addr("127.0.0.1:993")],
+            vec![addr("169.254.169.254:993")],
+            vec![addr("10.0.0.1:993")],
+            vec![addr("[::1]:993")],
+            vec![addr("[fd00:ec2::254]:993")],
+            vec![addr("[::ffff:127.0.0.1]:993")],
+            // A rebinding answer: one public address does not excuse the other.
+            vec![addr("1.1.1.1:993"), addr("127.0.0.1:993")],
+            vec![],
+        ] {
+            assert!(checked(bad.clone(), false).is_err(), "{bad:?}");
+        }
+        // Names, not addresses: an IP literal or a bare name is refused before DNS.
+        for host in [
+            "127.0.0.1",
+            "localhost",
+            "169.254.169.254",
+            "::1",
+            "metadata",
+        ] {
+            assert!(!valid_host(host), "{host}");
+        }
+        assert!(valid_host("imap.example.com"));
+    }
+
+    #[test]
+    fn bypass_is_exact_and_test_only() {
+        assert_eq!(TEST_HOSTS, "FAY_TEST_IMPORT_PRIVATE_HOSTS");
+        // Unset, nothing private is listed and only 993 and 143 are offered.
+        if env::var_os(TEST_HOSTS).is_none() {
+            assert_eq!(private_allowed("localhost", 993), None);
+            assert_eq!(mode("localhost", 2525), None);
+        }
+    }
 
     #[test]
     fn parses_fetch_with_literal() {

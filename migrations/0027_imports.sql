@@ -22,8 +22,10 @@ CREATE TABLE imports (
     reason text CHECK (reason IN ('quota', 'provider_limit', 'login', 'imap_off', 'server', 'expired', 'mailbox')),
     -- The state to return to when a pause ends.
     resume text CHECK (resume IN ('copying', 'syncing', 'finishing')),
-    -- The old server's last reply, shortened. Never contains the password.
+    -- What went wrong last, in plain words, and the old server's own reply,
+    -- shortened. Neither contains the password.
     error text CHECK (length(error) <= 500),
+    detail text CHECK (length(detail) <= 500),
     preset text NOT NULL CHECK (length(preset) <= 40),
     host text NOT NULL CHECK (length(host) <= 253),
     port integer NOT NULL CHECK (port BETWEEN 1 AND 65535),
@@ -90,7 +92,9 @@ CREATE TABLE import_failures (
     subject text CHECK (length(subject) <= 300),
     size_bytes bigint,
     kind text NOT NULL CHECK (kind IN ('unreadable', 'too_large')),
+    -- In plain words, then the old server's own reply when there is one.
     error text CHECK (length(error) <= 500),
+    detail text CHECK (length(detail) <= 500),
     retry boolean NOT NULL DEFAULT false,
     created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
     PRIMARY KEY (tenant_id, import_id, failure_id),

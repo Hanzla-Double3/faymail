@@ -869,7 +869,7 @@ paths:
     get:
       tags: [admin]
       summary: An import's progress
-      description: "`state` is copying, syncing, finishing, paused, done, failed or cancelled. `reason` explains a pause or the end: quota, provider_limit, login, imap_off, mailbox, expired. `folders` has counts of messages `imported`, `present` (already here) and `failed`. `failures` counts messages that could not be copied. `password_kept` is true while the app password is stored; `password_deleted_by` is when it will be deleted if the move is not finished."
+      description: "`state` is copying, syncing, finishing, paused, done, failed or cancelled. `reason` explains a pause or the end: quota, provider_limit, login, imap_off, mailbox, expired. `folders` has counts of messages `imported`, `present` (already here) and `failed`. `error` says in plain words why the last try failed and `detail` holds the old server's own reply (both null when nothing failed). `failures` counts messages that could not be copied. `password_kept` is true while the app password is stored; `password_deleted_by` is when it will be deleted if the move is not finished."
       responses: *read
     delete:
       tags: [admin]
@@ -880,7 +880,7 @@ paths:
     get:
       tags: [admin]
       summary: Messages that could not be copied
-      description: "Each with `failure_id`, `folder`, `date`, `subject`, `size_bytes`, `kind` (unreadable or too_large), `error` and `retry` (true while waiting to be tried again)."
+      description: "Each with `failure_id`, `folder`, `date`, `subject`, `size_bytes`, `kind` (unreadable or too_large), `error` (what went wrong, in plain words), `detail` (the old server's own reply, or null) and `retry` (true while waiting to be tried again)."
       responses: *read
   /v1/admin/imports/{id}/failures/{failure}/message:
     get:

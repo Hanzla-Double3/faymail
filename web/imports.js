@@ -10,11 +10,20 @@ const count = (n) => Number(n).toLocaleString();
 const plural = (n, one, many = one + "s") => `${count(n)} ${n === 1 ? one : many}`;
 const external = (href, text) => h("a", { href, target: "_blank", rel: "noopener noreferrer" }, text);
 
+/** Raw server replies stay under a toggle. Open toggles survive the 4-second redraw. */
+const opened = new Set();
+function details(key, raw) {
+  if (!raw) return null;
+  return h("details", { class: "text-[13px] text-muted", open: opened.has(key), ontoggle: (e) => e.target.open ? opened.add(key) : opened.delete(key) },
+    h("summary", { class: "cursor-pointer text-accent" }, "Details"),
+    h("p", { class: "mt-1 break-words font-mono text-[12px]" }, "The old server said: " + raw));
+}
+
 /** A refused sign-in: what to do, the provider's help page, and what the server said. */
 function problem(e) {
   const box = h("div", { class: "notice notice-bad max-w-xl space-y-1.5", role: "alert" }, h("p", {}, e.message));
   if (e instanceof ApiError && e.body?.help) box.append(h("p", {}, external(e.body.help, "How to do this at your provider")));
-  if (e instanceof ApiError && e.body?.detail) box.append(h("p", { class: "text-[13px] text-muted" }, "The server said: " + e.body.detail));
+  if (e instanceof ApiError && e.body?.detail) box.append(details("check", e.body.detail));
   return box;
 }
 
@@ -240,7 +249,7 @@ async function follow(key, box, call, id) {
       failures.replaceChildren(h("div", { class: "space-y-3" },
         table(["Folder", "Date", "Subject", "Size", "Problem", ""], rows.map((f) => [
           h("span", { class: "break-words" }, f.folder), f.date ? when(f.date) : "Unknown", f.subject || h("span", { class: "text-muted" }, "No subject"),
-          f.size_bytes != null ? h("span", { class: "whitespace-nowrap" }, bytes(f.size_bytes)) : "", h("span", {}, f.retry ? badge("Retrying", "info") : f.error),
+          f.size_bytes != null ? h("span", { class: "whitespace-nowrap" }, bytes(f.size_bytes)) : "", f.retry ? badge("Retrying", "info") : h("div", { class: "space-y-1" }, h("p", {}, f.error), details("fail:" + f.failure_id, f.detail)),
           i.password_kept && h("div", { class: "flex flex-wrap gap-2" },
             f.kind === "unreadable" && !f.retry && button("Retry", act("Will retry on the next check", "POST", "/retry", { failure_ids: [f.failure_id] })),
             download(f))]), "Nothing failed."),
@@ -269,8 +278,9 @@ async function follow(key, box, call, id) {
     holder.replaceChildren(section("Import from " + i.username, null,
       h("div", { class: "flex flex-wrap items-center gap-2" }, badge(...STATES[i.state]), i.use_packs && badge("May add storage packs", "info")),
       status && h("p", { class: "max-w-[68ch] text-muted" }, ...[status].flat()),
-      pause && h("div", { class: "notice notice-warn max-w-xl space-y-2" }, ...pause),
-      active && i.error && i.state !== "paused" && h("p", { class: "hint max-w-xl" }, `The last try failed: ${i.error}. FayMail tries again `, when(i.next_run_at), "."),
+      pause && h("div", { class: "notice notice-warn max-w-xl space-y-2" }, ...pause, details("pause:" + id, i.detail)),
+      active && i.error && i.state !== "paused" && h("div", { class: "max-w-xl space-y-1" },
+        h("p", { class: "hint" }, `The last try failed: ${i.error.replace(/\.$/, "")}. FayMail tries again `, when(i.next_run_at), "."), details("last:" + id, i.detail)),
       h("div", { class: "max-w-xl space-y-3" }, selected.map((f) => h("div", { class: "space-y-1" },
         h("div", { class: "flex flex-wrap justify-between gap-x-3" }, h("span", { class: "break-all" }, f.target_name === f.name || f.special === "all" ? f.target_name : `${f.name} → ${f.target_name}`),
           h("span", { class: "text-[13px] text-muted" }, `${count(f.imported)} copied${f.present ? ` · ${count(f.present)} already here` : ""}${f.failed ? ` · ${count(f.failed)} failed` : ""}`)),

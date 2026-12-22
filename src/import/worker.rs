@@ -16,6 +16,24 @@ use std::{env, sync::Arc, sync::atomic::Ordering, time::Duration};
 use tokio::time::sleep;
 use uuid::Uuid;
 
+/// A plain sentence for the owner and the old server's own reply, if any.
+type Said<'a> = Option<(&'a str, Option<&'a str>)>;
+
+/// A message the old server would not hand over: a plain sentence, and the
+/// server's reply under it. Sentences FayMail wrote itself need no detail.
+fn unreadable(error: &str) -> (String, Option<String>) {
+    match error {
+        "The old server did not list this message" | "The old server did not send this message" => (
+            "The message was gone from the old server before it could be copied. It may have been deleted there.".into(),
+            None,
+        ),
+        raw => (
+            "The old server refused to hand over this message. It may be damaged there.".into(),
+            Some(client::short(raw)).filter(|s| !s.is_empty()),
+        ),
+    }
+}
+
 /// mailbox, state, resume, host, port, username, use_packs, expired.
 type JobRow = (
     Uuid,
@@ -66,6 +84,7 @@ struct Worker {
 
 pub async fn run() -> Result<()> {
     ensure!(super::configured(), "set FAY_IMPORTS=on to run imports");
+    super::client::warn_test_bypass("import-worker");
     let workers: usize = env::var("FAY_IMPORT_WORKERS")
         .ok()
         .and_then(|v| v.parse().ok())
@@ -630,13 +649,14 @@ impl Worker {
                 }
                 Err(error) => {
                     sqlx::query(
-                        "UPDATE import_failures SET retry=false,error=left($4,500)
+                        "UPDATE import_failures SET retry=false,error=left($4,500),detail=left($5,500)
                         WHERE tenant_id=$1 AND import_id=$2 AND failure_id=$3",
                     )
                     .bind(job.tenant)
                     .bind(job.import)
                     .bind(failure)
-                    .bind(error)
+                    .bind(unreadable(&error).0)
+                    .bind(unreadable(&error).1)
                     .execute(&mut *tx)
                     .await?;
                 }
@@ -657,11 +677,16 @@ impl Worker {
         kind: &str,
         error: &str,
     ) -> Result<(), Stop> {
+        let (text, detail) = if kind == "unreadable" {
+            unreadable(error)
+        } else {
+            (client::short(error), None)
+        };
         let mut tx = begin(&self.pool, job.tenant).await?;
         sqlx::query(
-            "INSERT INTO import_failures(tenant_id,import_id,source,uid_validity,uid,internal_date,subject,size_bytes,kind,error)
-            VALUES($1,$2,$3,$4,$5,to_timestamp($6),$7,$8,$9,left($10,500))
-            ON CONFLICT (tenant_id,import_id,source,uid_validity,uid) DO UPDATE SET error=EXCLUDED.error,retry=false",
+            "INSERT INTO import_failures(tenant_id,import_id,source,uid_validity,uid,internal_date,subject,size_bytes,kind,error,detail)
+            VALUES($1,$2,$3,$4,$5,to_timestamp($6),$7,$8,$9,left($10,500),left($11,500))
+            ON CONFLICT (tenant_id,import_id,source,uid_validity,uid) DO UPDATE SET error=EXCLUDED.error,detail=EXCLUDED.detail,retry=false",
         )
         .bind(job.tenant)
         .bind(job.import)
@@ -672,7 +697,8 @@ impl Worker {
         .bind(meta.and_then(|m| m.subject.clone()))
         .bind(meta.map(|m| m.size))
         .bind(kind)
-        .bind(client::short(error))
+        .bind(&text)
+        .bind(detail)
         .execute(&mut *tx)
         .await?;
         tx.commit().await?;
@@ -762,7 +788,7 @@ impl Worker {
         let mut tx = begin(&self.pool, job.tenant).await?;
         sqlx::query(
             "UPDATE imports SET state='syncing',first_pass_at=coalesce(first_pass_at,now()),last_pass_at=now(),
-                backoff=0,login_failures=0,error=NULL,next_run_at=now()+make_interval(secs=>$4),lease_id=NULL,lease_expires_at=NULL
+                backoff=0,login_failures=0,error=NULL,detail=NULL,next_run_at=now()+make_interval(secs=>$4),lease_id=NULL,lease_expires_at=NULL
             WHERE tenant_id=$1 AND import_id=$2 AND lease_id=$3 AND state IN ('copying','syncing','paused')",
         )
         .bind(job.tenant)
@@ -803,10 +829,11 @@ impl Worker {
         Ok(())
     }
 
-    async fn pause(&self, job: &Job, reason: &str, error: Option<&str>, after: i64) -> Result<()> {
+    async fn pause(&self, job: &Job, reason: &str, error: Said<'_>, after: i64) -> Result<()> {
         let mut tx = begin(&self.pool, job.tenant).await?;
         sqlx::query(
             "UPDATE imports SET state='paused',reason=$4,resume=$5,error=coalesce($6,error),
+                detail=CASE WHEN $6 IS NULL THEN detail ELSE $8 END,
                 next_run_at=now()+make_interval(secs=>$7),lease_id=NULL,lease_expires_at=NULL
             WHERE tenant_id=$1 AND import_id=$2 AND lease_id=$3",
         )
@@ -815,8 +842,9 @@ impl Worker {
         .bind(job.lease)
         .bind(reason)
         .bind(&job.state)
-        .bind(error.map(client::short))
+        .bind(error.map(|e| client::short(e.0)))
         .bind(after as f64)
+        .bind(error.and_then(|e| e.1).map(client::short))
         .execute(&mut *tx)
         .await?;
         tx.commit().await?;
@@ -838,24 +866,26 @@ impl Worker {
         .await?
         .unwrap_or((0, 0));
         tx.commit().await?;
-        let text = fail.to_string();
+        let said = super::plain(&fail);
+        let said = Some((said.0.as_str(), said.1.as_deref()));
         match fail {
             // Three refusals in a row: stop, so the provider does not lock the account.
-            Fail::Login(_) if logins >= 3 => self.pause(job, "login", Some(&text), 0).await,
-            Fail::ImapOff(_) => self.pause(job, "imap_off", Some(&text), 0).await,
+            Fail::Login(_) if logins >= 3 => self.pause(job, "login", said, 0).await,
+            Fail::ImapOff(_) => self.pause(job, "imap_off", said, 0).await,
             Fail::Limit(_) => {
-                self.pause(job, "provider_limit", Some(&text), backoff_seconds(backoff))
+                self.pause(job, "provider_limit", said, backoff_seconds(backoff))
                     .await
             }
-            _ => self.retry_later(job, &text, backoff_seconds(backoff)).await,
+            _ => self.retry_later(job, said, backoff_seconds(backoff)).await,
         }
     }
 
     /// Something went wrong that may pass: note it and try again later.
-    async fn retry_later(&self, job: &Job, error: &str, after: i64) -> Result<()> {
+    async fn retry_later(&self, job: &Job, error: Said<'_>, after: i64) -> Result<()> {
+        let (error, detail) = error.unwrap_or(("", None));
         let mut tx = begin(&self.pool, job.tenant).await?;
         sqlx::query(
-            "UPDATE imports SET error=$4,next_run_at=now()+make_interval(secs=>$5),lease_id=NULL,lease_expires_at=NULL
+            "UPDATE imports SET error=$4,detail=$6,next_run_at=now()+make_interval(secs=>$5),lease_id=NULL,lease_expires_at=NULL
             WHERE tenant_id=$1 AND import_id=$2 AND lease_id=$3",
         )
         .bind(job.tenant)
@@ -863,6 +893,7 @@ impl Worker {
         .bind(job.lease)
         .bind(client::short(error))
         .bind(after as f64)
+        .bind(detail.map(client::short))
         .execute(&mut *tx)
         .await?;
         tx.commit().await?;

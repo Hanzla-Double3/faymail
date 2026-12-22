@@ -466,6 +466,24 @@ pub fn subject(block: &[u8]) -> Option<String> {
 }
 
 /// What a failed sign-in means for the person, with the provider's help page.
+/// What went wrong while an import ran, in plain words, and the old server's
+/// own reply for a Details toggle. Sentences FayMail wrote itself need none.
+pub fn plain(fail: &Fail) -> (String, Option<String>) {
+    let other = PRESETS
+        .iter()
+        .find(|p| p.id == "other")
+        .expect("other preset");
+    let (_, message, _) = advice(other, fail);
+    let message = message.replacen("The server", "The old server", 1);
+    match fail {
+        Fail::Refused(_) => (message, None),
+        _ => {
+            let raw = fail.to_string();
+            (message, Some(raw).filter(|r| !r.is_empty()))
+        }
+    }
+}
+
 pub fn advice(preset: &Preset, fail: &Fail) -> (&'static str, String, &'static str) {
     let label = if preset.id == "other" {
         "The server"
@@ -483,7 +501,12 @@ pub fn advice(preset: &Preset, fail: &Fail) -> (&'static str, String, &'static s
         Fail::ImapOff(_) => (
             "import_imap_off",
             format!(
-                "IMAP is turned off for this account. Turn it on in {label}'s settings, then try again."
+                "IMAP is turned off for this account. Turn it on in {}, then try again.",
+                if preset.id == "other" {
+                    "the provider's settings".to_string()
+                } else {
+                    format!("{}'s settings", preset.label)
+                }
             ),
             preset.imap_help,
         ),

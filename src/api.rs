@@ -439,6 +439,7 @@ pub async fn run() -> anyhow::Result<()> {
         tokio::spawn(signup::trial_notices(state.clone()));
     }
     if crate::import::configured() {
+        crate::import::client::warn_test_bypass("api");
         tokio::spawn(imports::notices(state.clone()));
     }
     if saas {
