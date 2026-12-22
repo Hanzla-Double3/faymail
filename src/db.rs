@@ -6,7 +6,10 @@ use sqlx::{
     PgPool, Postgres, Transaction,
     postgres::{PgConnectOptions, PgSslMode},
 };
-use std::{collections::BTreeMap, env};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    env,
+};
 use uuid::Uuid;
 
 pub type Tx = Transaction<'static, Postgres>;
@@ -23,7 +26,7 @@ fn options(key: &str) -> Result<PgConnectOptions> {
 
 pub async fn runtime() -> Result<PgPool> {
     let pool = PgPool::connect_with(options("DATABASE_URL")?).await?;
-    let safe: bool = sqlx::query_scalar("SELECT bool_and(row_security_active(tbl)) FROM unnest(ARRAY['tenants','domains','mailboxes','api_keys','relay_settings','audit_events','mail','mail_events','sends','send_events','suppressions','callback_settings','webhook_endpoints','push_subscriptions','notification_jobs','sessions','send_notices','budget_packs','folders','imports','import_folders','import_failures','import_uploads','import_pieces']) tbl")
+    let safe: bool = sqlx::query_scalar("SELECT bool_and(row_security_active(tbl)) FROM unnest(ARRAY['tenants','domains','mailboxes','api_keys','relay_settings','audit_events','mail','mail_events','sends','send_events','suppressions','callback_settings','webhook_endpoints','push_subscriptions','notification_jobs','sessions','send_notices','budget_packs','folders','imports','import_folders','import_failures','import_uploads','import_pieces','aliases']) tbl")
         .fetch_one(&pool).await?;
     ensure!(
         safe,
@@ -148,6 +151,7 @@ pub async fn migrate() -> Result<()> {
         GRANT SELECT,INSERT,UPDATE,DELETE ON import_folders,import_failures TO {role};
         GRANT SELECT,INSERT,UPDATE ON import_uploads TO {role};
         GRANT SELECT,INSERT ON import_pieces TO {role};
+        GRANT SELECT,INSERT,DELETE ON aliases TO {role};
         GRANT SELECT,INSERT,DELETE ON suppressions TO {role};
         GRANT SELECT,INSERT,UPDATE,DELETE ON webhook_endpoints,push_subscriptions,sessions TO {role};
         GRANT SELECT,INSERT,UPDATE ON notification_jobs TO {role};
@@ -216,18 +220,37 @@ pub async fn bootstrap(name: Option<(&str, i64)>, tenant: Uuid) -> Result<()> {
 
 // Only the operator can export across tenant boundaries. These targets are offline fixtures.
 pub async fn export() -> Result<()> {
+    let pool = operator().await?;
+    // An inactive or send-only mailbox, and an alias to one, receives nothing.
     let rows: Vec<(String, Option<String>, bool)> = sqlx::query_as(
-        "SELECT address,provider,receives FROM mailboxes JOIN domains USING(tenant_id,domain)
-        LEFT JOIN relay_settings USING(tenant_id) WHERE active AND verified_at IS NOT NULL",
+        "SELECT address,CASE WHEN active THEN provider END,active AND receives FROM mailboxes JOIN domains USING(tenant_id,domain)
+        LEFT JOIN relay_settings USING(tenant_id) WHERE verified_at IS NOT NULL
+        UNION ALL
+        SELECT a.address,NULL,m.active AND m.receives FROM aliases a JOIN domains d USING(tenant_id,domain)
+        JOIN mailboxes m USING(tenant_id,mailbox_id) WHERE d.verified_at IS NOT NULL",
     )
-    .fetch_all(&operator().await?)
+    .fetch_all(&pool)
+    .await?;
+    let catch_all: Vec<String> = sqlx::query_scalar(
+        "SELECT d.domain FROM domains d JOIN mailboxes m ON m.tenant_id=d.tenant_id AND m.mailbox_id=d.catch_all
+        WHERE d.verified_at IS NOT NULL AND m.active AND m.receives",
+    )
+    .fetch_all(&pool)
     .await?;
     let mut table = BTreeMap::new();
     for (addr, relay, receives) in rows {
         ensure!(super::valid_address(&addr), "invalid database address");
         table.insert(addr, (relay.unwrap_or_default(), receives));
     }
-    super::write_routes(table)
+    let mut domains = BTreeSet::new();
+    for domain in catch_all {
+        ensure!(
+            super::valid_address(&format!("x@{domain}")),
+            "invalid database domain"
+        );
+        domains.insert(domain);
+    }
+    super::write_routes(table, domains)
 }
 
 /// Issues a platform console key, or revokes one. Operator only.

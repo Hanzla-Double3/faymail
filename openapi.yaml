@@ -709,6 +709,47 @@ paths:
       tags: [admin]
       summary: Check the TXT record
       responses: *read
+  /v1/admin/domains/{domain}/catch-all:
+    parameters:
+      - {name: domain, in: path, required: true, schema: {type: string}}
+    put:
+      tags: [admin]
+      summary: Turn a domain's catch-all on or off
+      description: "Mail for any address at the domain that has no mailbox or alias goes to this mailbox. Off by default: most mail to made-up addresses is spam. Addresses of send-only or inactive mailboxes still refuse mail. 409 domain_not_verified, 409 mailbox_sends_only."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [mailbox_id]
+              properties:
+                mailbox_id: {type: [string, "null"], format: uuid, description: Null turns the catch-all off.}
+      responses: *read
+  /v1/admin/aliases:
+    post:
+      tags: [admin]
+      summary: Add another address for a mailbox
+      description: "The alias delivers to a mailbox that receives mail, on any verified domain of the account. Aliases count toward no plan limit. 409 already_exists when a mailbox or alias has the address, 409 domain_not_verified, 409 mailbox_sends_only."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [address, mailbox_id]
+              properties:
+                address: {type: string, format: email}
+                mailbox_id: {type: string, format: uuid}
+      responses: *read
+  /v1/admin/aliases/{id}:
+    parameters: *uuid
+    delete:
+      tags: [admin]
+      summary: Remove an alias
+      responses: *read
   /v1/admin/mailboxes:
     post:
       tags: [admin]

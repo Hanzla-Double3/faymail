@@ -525,6 +525,12 @@ pub async fn run() -> anyhow::Result<()> {
         .route("/v1/admin/quota", put(admin::quota))
         .route("/v1/admin/domains", post(admin::domain))
         .route("/v1/admin/domains/{domain}/verify", post(admin::verify))
+        .route(
+            "/v1/admin/domains/{domain}/catch-all",
+            put(admin::catch_all),
+        )
+        .route("/v1/admin/aliases", post(admin::alias))
+        .route("/v1/admin/aliases/{id}", delete(admin::unalias))
         .route("/v1/admin/mailboxes", post(admin::mailbox))
         .route("/v1/admin/mailboxes/{id}", put(admin::update))
         .route(

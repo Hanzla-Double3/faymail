@@ -395,6 +395,70 @@ BROWSER_PUSH = """(keys) => {
 }"""
 
 
+def aliases_ui(page, view, tenant, a):
+    """Other addresses on a mailbox, and a domain's catch-all."""
+    page.set_viewport_size({"width": 1280, "height": 820})
+    team = next(m for m in call(a, "GET", "admin")["mailboxes"] if m["address"] == "team@second.test")["mailbox_id"]
+    view.go(f"#/admin/{tenant}/mailboxes/{team}")
+    other = page.locator("section", has=page.get_by_role("heading", name="Other addresses"))
+    other.get_by_label("Address").fill("Sales@second.test")
+    other.get_by_role("button", name="Add address").click()
+    expect(other.get_by_text("sales@second.test", exact=True)).to_be_visible()
+    other.get_by_label("Address").fill("team@second.test")
+    other.get_by_role("button", name="Add address").click()
+    expect(other.get_by_role("alert")).to_contain_text("already uses that address")
+    other.get_by_label("Address").fill("help@second.test")
+    other.get_by_role("button", name="Add address").click()
+    expect(other.get_by_text("help@second.test", exact=True)).to_be_visible()
+
+    view.go(f"#/admin/{tenant}/domains")
+    expect(page.locator("[aria-busy]")).to_have_count(0)
+    slot = page.locator("[data-catch-all='second.test']")
+    expect(slot).to_contain_text("Off.")
+    slot.locator("summary").click()
+    expect(slot.get_by_text("Most mail to made-up addresses is spam")).to_be_visible()
+    assert slot.get_by_label("Deliver to").input_value() == team
+    item = slot.locator("xpath=..")
+    if view.shots:
+        item.screenshot(path=f"{view.shots}/catch-all-off-1280.png")
+    slot.get_by_role("button", name="Turn on catch-all").click()
+    expect(slot.get_by_role("button", name="Turn off catch-all")).to_be_visible()
+    expect(slot).to_contain_text("Mail to any other address at second.test goes to team@second.test.")
+    view.show("domains-catch-all")
+    if view.shots:
+        item.screenshot(path=f"{view.shots}/catch-all-on-1280.png")
+        page.set_viewport_size({"width": 390, "height": 780})
+        expect(page.locator("[aria-busy]")).to_have_count(0)
+        item.screenshot(path=f"{view.shots}/catch-all-on-390.png")
+    assert {d["domain"]: d["catch_all"] for d in call(a, "GET", "admin")["domains"]}["second.test"] == team
+
+    view.show("mailbox-aliases", f"#/admin/{tenant}/mailboxes/{team}")
+    expect(other.get_by_text("Also gets mail for any unknown address at")).to_be_visible()
+    if view.shots:
+        other.screenshot(path=f"{view.shots}/aliases-1280.png")
+        page.set_viewport_size({"width": 390, "height": 780})
+        expect(page.locator("[aria-busy]")).to_have_count(0)
+        other.screenshot(path=f"{view.shots}/aliases-390.png")
+        page.set_viewport_size({"width": 1280, "height": 820})
+    view.show("mailboxes-aliases", f"#/admin/{tenant}/mailboxes")
+    row = page.get_by_role("row", name=re.compile("team@second.test"))
+    expect(row).to_contain_text("2 other addresses")
+    expect(row).to_contain_text("Catch-all")
+
+    view.go(f"#/admin/{tenant}/mailboxes/{team}")
+    other.get_by_role("listitem").filter(has_text="help@second.test").get_by_role("button", name="Remove").click()
+    page.get_by_role("dialog").get_by_role("button", name="Remove").click()
+    expect(other.get_by_text("help@second.test", exact=True)).to_have_count(0)
+    view.go(f"#/admin/{tenant}/domains")
+    page.locator("[data-catch-all='second.test']").get_by_role("button", name="Turn off catch-all").click()
+    expect(page.locator("[data-catch-all='second.test']")).to_contain_text("Off.")
+    view.go(f"#/admin/{tenant}/activity")
+    for name in ["Address added", "Address removed", "Catch-all turned on", "Catch-all turned off"]:
+        expect(page.get_by_role("cell", name=name, exact=True).first).to_be_visible()
+    assert [x["address"] for x in call(a, "GET", "admin")["aliases"]] == ["sales@second.test"]
+    print("PASS aliases and catch-all in the browser, with the spam warning before turning it on")
+
+
 def push(page, view, a, box, base):
     page.context.grant_permissions(["notifications"], origin=base.rstrip("/"))
     token = call(a, "POST", "admin/keys", {"mailbox_id": box, "scope": "mail:read", "push_register": True})["token"]
@@ -482,6 +546,7 @@ def checks():
             view = Pages(page, SHOTS)
             try:
                 browse(page, view, a, box, reader, sender, base)
+                aliases_ui(page, view, tenant, a)
                 push(page, view, a, box, base)
                 send = sql("UPDATE sends SET status='unknown',error='response_lost',data_at=now() RETURNING send_id").split()[0]
                 sql(f"UPDATE mailboxes SET notify_mode='webhook' WHERE mailbox_id='{box}'")

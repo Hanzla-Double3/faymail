@@ -65,7 +65,7 @@ def download(key, path):
 
 def exercise():
     a, mailbox, key, sender = provision("one.test", ALICE)
-    b, _, other, _ = provision("two.test", BOB)
+    b, bob_box, other, _ = provision("two.test", BOB)
     cli("routes-db")
     lab("up", "-d")
     wait_for(ready)
@@ -191,6 +191,68 @@ def exercise():
     assert call(a, "POST", "admin/mailboxes/" + sibling + "/recover")["released"] == 1
     assert download(sibling_key, "1/raw") == note(80)
     print("PASS same-tenant mailbox isolation and stale route recovery")
+    aliases(a, b, bob_box, other)
+
+
+def accepted(recipients, subject):
+    """Maddy reloads its tables a few seconds after the files change."""
+    try:
+        send("inbound", EXTERNAL, recipients, subject)
+        return True
+    except AssertionError:
+        return False
+
+
+def aliases(a, b, bob_box, other):
+    codes = call(b, "POST", "admin/mailboxes", {"address": "codes@two.test", "receives": False})["mailbox_id"]
+    sales = call(b, "POST", "admin/aliases", {"address": "Sales@two.test", "mailbox_id": bob_box})
+    assert sales["address"] == "sales@two.test", sales
+    for body, error in [({"address": BOB, "mailbox_id": bob_box}, "address_taken"),
+                        ({"address": "sales@two.test", "mailbox_id": bob_box}, "address_taken"),
+                        ({"address": "help@two.test", "mailbox_id": codes}, "mailbox_sends_only"),
+                        ({"address": "help@one.test", "mailbox_id": bob_box}, "domain_not_verified")]:
+        assert call(b, "POST", "admin/aliases", body, 409)["error"] == error, body
+    call(b, "POST", "admin/aliases", {"address": "not an address", "mailbox_id": bob_box}, 400)
+    call(a, "POST", "admin/aliases", {"address": "help@one.test", "mailbox_id": bob_box}, 404)
+    call(b, "POST", "admin/mailboxes", {"address": "sales@two.test"}, 409)
+    call(a, "DELETE", "admin/aliases/" + sales["alias_id"], status=404)
+    assert call(a, "GET", "admin")["aliases"] == []
+    listed = call(b, "GET", "admin")["aliases"]
+    assert [(x["address"], x["mailbox_id"]) for x in listed] == [("sales@two.test", bob_box)], listed
+    print("PASS aliases: one address per mailbox or alias, receiving mailboxes, own verified domains")
+
+    catch_all = "admin/domains/two.test/catch-all"
+    assert call(b, "PUT", catch_all, {"mailbox_id": codes}, 409)["error"] == "mailbox_sends_only"
+    call(a, "PUT", catch_all, {"mailbox_id": bob_box}, 404)
+    domain = lambda: next(d for d in call(b, "GET", "admin")["domains"] if d["domain"] == "two.test")
+    assert domain()["catch_all"] is None
+    call(b, "PUT", catch_all, {"mailbox_id": bob_box})
+    assert domain()["catch_all"] == bob_box
+    cli("routes-db")
+    routes = Path(".local/routes")
+    assert (routes / "catchall").read_text() == "two.test\n"
+    assert "codes@two.test\n" in (routes / "closed").read_text()
+    assert "sales@two.test\n" in (routes / "recipients").read_text()
+    seen = len(sync(other)["emails"])
+    wait_for(lambda: accepted([("made-up@two.test", 250), ("codes@two.test", 550), ("nobody@one.test", 550)], "Catch-all"), 40)
+    send("inbound", EXTERNAL, [("sales@two.test", 250)], "Alias")
+    # The same message to two addresses of one mailbox is kept once.
+    send("inbound", EXTERNAL, [("sales@two.test", 250), (BOB, 250)], "Both")
+    wait_for(lambda: len(sync(other)["emails"]) == seen + 3)
+    assert sorted(m["subject"] for m in sync(other)["emails"][seen:]) == ["Alias", "Both", "Catch-all"]
+    print("PASS Maddy delivers aliases and the catch-all; send-only addresses still refuse mail")
+
+    call(b, "PUT", catch_all, {"mailbox_id": None})
+    call(b, "DELETE", "admin/aliases/" + sales["alias_id"])
+    call(b, "DELETE", "admin/aliases/" + sales["alias_id"], status=404)
+    cli("routes-db")
+    assert (routes / "catchall").read_text() == ""
+    assert "sales@two.test" not in (routes / "recipients").read_text()
+    wait_for(lambda: accepted([("sales@two.test", 550), ("made-up@two.test", 550), (BOB, 250)], "After removal"), 40)
+    actions = [x["action"] for x in call(b, "GET", "admin")["audit"]]
+    for action in ["alias.created", "alias.removed", "domain.catch_all_on", "domain.catch_all_off"]:
+        assert action in actions, actions
+    print("PASS removing an alias or the catch-all refuses its mail again")
 
 
 def checks():

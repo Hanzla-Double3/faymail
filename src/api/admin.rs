@@ -258,6 +258,116 @@ pub(super) async fn mailbox(Admin(mut g): Admin, Json(req): Json<Mailbox>) -> Re
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+pub(super) struct Alias {
+    address: String,
+    mailbox_id: Uuid,
+}
+/// Another address for a mailbox that receives. Aliases count toward no plan
+/// limit, and never share an address with a mailbox.
+pub(super) async fn alias(Admin(mut g): Admin, Json(req): Json<Alias>) -> Reply {
+    let address = req.address.to_ascii_lowercase();
+    if !crate::valid_address(&address) {
+        return Err(INVALID);
+    }
+    let domain = address.split_once('@').unwrap().1;
+    let receives: bool =
+        sqlx::query_scalar("SELECT receives FROM mailboxes WHERE tenant_id=$1 AND mailbox_id=$2")
+            .bind(g.tenant)
+            .bind(req.mailbox_id)
+            .fetch_one(&mut *g.tx)
+            .await?;
+    if !receives {
+        return Err(Error(StatusCode::CONFLICT, "mailbox_sends_only"));
+    }
+    let id: Uuid = sqlx::query_scalar(
+        "INSERT INTO aliases(tenant_id,domain,address,mailbox_id)
+        SELECT tenant_id,domain,$2,$4 FROM domains WHERE tenant_id=$1 AND domain=$3 AND verified_at IS NOT NULL
+        RETURNING alias_id",
+    )
+    .bind(g.tenant)
+    .bind(&address)
+    .bind(domain)
+    .bind(req.mailbox_id)
+    .fetch_optional(&mut *g.tx)
+    .await
+    .map_err(|e| match e {
+        sqlx::Error::Database(d) if d.is_unique_violation() => {
+            Error(StatusCode::CONFLICT, "address_taken")
+        }
+        other => other.into(),
+    })?
+    .ok_or(Error(StatusCode::CONFLICT, "domain_not_verified"))?;
+    g.change(
+        "alias.created",
+        address.clone(),
+        json!({"alias_id":id,"address":address,"mailbox_id":req.mailbox_id}),
+    )
+    .await
+}
+
+pub(super) async fn unalias(Admin(mut g): Admin, Path(id): Path<Uuid>) -> Reply {
+    let address: String = sqlx::query_scalar(
+        "DELETE FROM aliases WHERE tenant_id=$1 AND alias_id=$2 RETURNING address",
+    )
+    .bind(g.tenant)
+    .bind(id)
+    .fetch_one(&mut *g.tx)
+    .await?;
+    g.change("alias.removed", address, json!({"removed":true}))
+        .await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct CatchAll {
+    /// Null turns the catch-all off.
+    mailbox_id: Option<Uuid>,
+}
+/// Mail for any address at the domain without a mailbox or alias goes to this
+/// mailbox. Off unless set: most of that mail is spam.
+pub(super) async fn catch_all(
+    Admin(mut g): Admin,
+    Path(domain): Path<String>,
+    Json(req): Json<CatchAll>,
+) -> Reply {
+    let domain = domain.to_ascii_lowercase();
+    if let Some(mailbox) = req.mailbox_id {
+        let receives: bool = sqlx::query_scalar(
+            "SELECT receives FROM mailboxes WHERE tenant_id=$1 AND mailbox_id=$2",
+        )
+        .bind(g.tenant)
+        .bind(mailbox)
+        .fetch_one(&mut *g.tx)
+        .await?;
+        if !receives {
+            return Err(Error(StatusCode::CONFLICT, "mailbox_sends_only"));
+        }
+    }
+    let verified: Option<bool> = sqlx::query_scalar(
+        "UPDATE domains SET catch_all=$3 WHERE tenant_id=$1 AND domain=$2 RETURNING verified_at IS NOT NULL",
+    )
+    .bind(g.tenant)
+    .bind(&domain)
+    .bind(req.mailbox_id)
+    .fetch_one(&mut *g.tx)
+    .await?;
+    if req.mailbox_id.is_some() && verified != Some(true) {
+        return Err(Error(StatusCode::CONFLICT, "domain_not_verified"));
+    }
+    g.change(
+        if req.mailbox_id.is_some() {
+            "domain.catch_all_on"
+        } else {
+            "domain.catch_all_off"
+        },
+        domain.clone(),
+        json!({"domain":domain,"catch_all":req.mailbox_id}),
+    )
+    .await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(super) struct Settings {
     active: bool,
     quota_bytes: Option<i64>,

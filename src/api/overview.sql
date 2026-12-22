@@ -3,6 +3,8 @@ SELECT jsonb_build_object(
   'daily_limit', fay_daily_limit(t.tenant_id),
   'domains', (SELECT coalesce(jsonb_agg(d), '[]') FROM domains d),
   'mailboxes', (SELECT coalesce(jsonb_agg(m), '[]') FROM mailboxes m),
+  'aliases', (SELECT coalesce(jsonb_agg(a ORDER BY a.address), '[]') FROM
+    (SELECT alias_id,address,mailbox_id,created_at FROM aliases) a),
   'recovery', (SELECT coalesce(jsonb_agg(h),'[]') FROM
     (SELECT mailbox_id,count(*) AS messages,sum(size_bytes) AS bytes FROM mail WHERE state='held' GROUP BY mailbox_id) h),
   'relay', (SELECT jsonb_build_object('provider',provider,'region',region,'configuration_set',configuration_set,'updated_at',updated_at) FROM relay_settings),

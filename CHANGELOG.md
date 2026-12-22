@@ -2,6 +2,10 @@
 
 Each release's notes are on its [GitHub release](https://github.com/Hanzla-Double3/faymail/releases). This file records what those pages cannot.
 
+## 0.1.27
+
+Aliases and catch-all ([Phase 32](PHASES.md)). Adds migration 0031 and two Maddy route tables, `closed` and `catchall`, which `routes-db` writes. The bundled Maddy configurations use them. With `FAY_EDGE=own`, aliases work with the old configuration, since they are listed in `recipients`, but a catch-all needs the new `table.chain catchall` and `destination_in` blocks from [maddy.prod.conf](config/maddy.prod.conf). After a rollback to 0.1.26, aliases and catch-alls stop receiving mail; their rows stay.
+
 ## 0.1.26
 
 One-click unsubscribe for bulk mail ([Phase 31](PHASES.md)): `"unsubscribe": true` on a send to one recipient. Adds migration 0030 and the public route `/u/{token}`, which a proxy in front of the API must pass through. The link needs `FAY_PUBLIC_URL`. Before 0.1.26, an `unsubscribed` suppression does not exist; after a rollback to 0.1.25 such an address is blocked for all mail until an admin unblocks it.

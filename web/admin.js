@@ -27,6 +27,10 @@ function context(key, reload) {
   };
   return { base, call, change };
 }
+const aliasCount = (d, m) => {
+  const n = d.aliases.filter((a) => a.mailbox_id === m.mailbox_id).length;
+  return n ? `${n} other address${n > 1 ? "es" : ""}` : "";
+};
 const addressOf = (data, id) => data.mailboxes.find((m) => m.mailbox_id === id)?.address ?? "Unknown mailbox";
 
 function usage(label, used, limit, show = String) {
@@ -114,7 +118,7 @@ const SENDING = { creating: ["Sending: setting up", "warn"], pending: ["Sending:
 const sendingOf = (x) => x.resend_state ?? x.ses_state;
 
 async function domains(key, [kind, back], { reload }) {
-  const { call, change } = context(key, reload), d = await call("GET", "");
+  const { base, call, change } = context(key, reload), d = await call("GET", "");
   const returned = kind === "connected" && back ? decodeURIComponent(back) : null;
   const record = ([type, name, value, why]) => h("div", { "data-inbound": String(type === "MX" && value === `10 ${d.access?.mx}.`), class: "grid gap-x-3 gap-y-1 border-t border-line pt-2 first:border-0 first:pt-0 sm:grid-cols-[3rem_1fr]" },
     h("span", { class: "font-medium" }, type),
@@ -139,11 +143,33 @@ async function domains(key, [kind, back], { reload }) {
           ? "Sending starts once the records are found. This is checked every minute." : "Sending starts once the DKIM records are found. This is checked every few minutes."),
         sendingOf(x) === "failed" && h("p", { class: "hint" }, "The records were not found yet. Check them at your DNS provider; this is checked again every few minutes."),
         sendingOf(x) === "refused" && h("p", { class: "hint" }, "This service cannot add more sending domains right now. Its operator has been told, and sending from this domain starts once they make room. Receiving mail is not affected."),
-        sendingOf(x) === "conflict" && h("p", { class: "hint" }, "This domain is already set up for sending elsewhere on this service, so it cannot send from here. Contact the service."))))
+        sendingOf(x) === "conflict" && h("p", { class: "hint" }, "This domain is already set up for sending elsewhere on this service, so it cannot send from here. Contact the service."),
+        x.verified_at && catchAll(x, d, { base, change }))))
         : h("p", { class: "text-muted" }, "No domains yet. Add the first one below.")),
     section("Add a domain", null, form({ action: "Add domain",
       fields: [field({ label: "Domain", name: "domain", required: true, placeholder: "example.com", autocomplete: "off", spellcheck: "false" })],
       save: ({ domain }) => change("Domain added", "POST", "/domains", { domain: domain.trim() }) }))) };
+}
+
+/** Mail to any unknown address at a domain goes to one mailbox. Off unless turned on. */
+function catchAll(x, d, { base, change }) {
+  const path = `/domains/${encodeURIComponent(x.domain)}/catch-all`;
+  const wrap = (...children) => h("div", { "data-catch-all": x.domain, class: "max-w-2xl space-y-3 border-t border-line pt-4" },
+    h("h4", { class: "font-medium" }, "Catch-all"), ...children);
+  if (x.catch_all) return wrap(
+    h("p", { class: "flex flex-wrap items-center gap-2" }, badge("On", "warn"),
+      h("span", { class: "min-w-0 wrap-anywhere" }, "Mail to any other address at ", h("strong", {}, x.domain), " goes to ",
+        h("a", { href: `${base}mailboxes/${x.catch_all}` }, addressOf(d, x.catch_all)), ".")),
+    button("Turn off catch-all", () => change("Catch-all turned off", "PUT", path, { mailbox_id: null })));
+  const boxes = d.mailboxes.filter((m) => m.receives && m.active && m.domain === x.domain)
+    .concat(d.mailboxes.filter((m) => m.receives && m.active && m.domain !== x.domain));
+  const intro = h("p", { class: "text-muted" }, `Off. Mail to addresses at ${x.domain} that have no mailbox or alias is refused.`);
+  if (!boxes.length) return wrap(intro);
+  return wrap(intro, h("details", { class: "space-y-3" }, h("summary", { class: "text-accent" }, "Turn on catch-all"),
+    h("p", { class: "notice notice-warn" }, "Most mail to made-up addresses is spam, and a catch-all lets all of it in. Prefer aliases for the addresses you use. Send-only and disabled addresses still refuse mail."),
+    form({ action: "Turn on catch-all",
+      fields: [field({ label: "Deliver to", name: "mailbox", options: boxes.map((m) => [m.mailbox_id, m.address]) })],
+      save: ({ mailbox }) => change("Catch-all turned on", "PUT", path, { mailbox_id: mailbox }) })));
 }
 
 /**
@@ -179,7 +205,7 @@ function connectSlot(x, d, { call, returned }) {
       const inbound = records?.querySelectorAll('[data-inbound="true"]') ?? [];
       inbound.forEach((row) => row.remove());
       if (records && inbound.length && !records.querySelector("[data-inbound]")) records.remove();
-      slot.parentElement.append(moveStep(c, at));
+      slot.parentElement.insertBefore(moveStep(c, at), slot.parentElement.querySelector("[data-catch-all]"));
     }
   }
   const moveStep = (c, at) => h("div", { class: "max-w-2xl space-y-3 border-t border-line pt-4" },
@@ -235,7 +261,8 @@ async function mailboxes(key, [id, sub, importId], { reload, signIn }) {
   return { node: page("Mailboxes",
     section("All mailboxes", null, table(["Address", "Status", "Storage", "Notifications"], d.mailboxes.map((m) => [
       h("a", { class: "font-medium", href: `${base}mailboxes/${m.mailbox_id}` }, m.address),
-      h("div", { class: "flex gap-1.5" }, m.active ? badge("Active", "good") : badge("Disabled"), !m.receives && badge("Send only"),
+      h("div", { class: "flex flex-wrap gap-1.5" }, m.active ? badge("Active", "good") : badge("Disabled"), !m.receives && badge("Send only"),
+        aliasCount(d, m) && badge(aliasCount(d, m)), d.domains.some((x) => x.catch_all === m.mailbox_id) && badge("Catch-all"),
         held.has(m.mailbox_id) && badge(`${held.get(m.mailbox_id)} held`, "warn")),
       m.receives ? bytes(m.used_bytes) + (m.quota_bytes ? " of " + bytes(m.quota_bytes) : "") : "None",
       m.receives ? modes[m.notify_mode] : "None"]),
@@ -294,6 +321,7 @@ function mailbox(key, box, d, { base, call, change, signIn }, imported) {
         const r = await change("Release finished", "POST", path + "/recover");
         toast(r.remaining ? `${r.released} released, ${r.remaining} still held. Check the limits.` : `${r.released} released`);
       })),
+    aliasSection(box, d, { base, change }),
     section("Notifications", "Tell an app or device that new mail arrived. Events contain identifiers only, never mail content.",
       form({ action: "Save notifications", fields: [h("fieldset", { class: "space-y-3" }, h("legend", { class: "sr-only" }, "How to notify"),
         choice("off", "Off", "Clients check for new mail themselves."),
@@ -314,6 +342,26 @@ function mailbox(key, box, d, { base, call, change, signIn }, imported) {
         hint: `Using ${bytes(box.used_bytes)}. Leave empty to share the tenant limit.` })],
       save: ({ mb }) => change("Storage limit saved", ...settings(box.active, toBytes(mb, box.quota_bytes))) })),
     toggle) };
+}
+
+/** Other addresses that deliver here. They count toward no limit. */
+function aliasSection(box, d, { base, change }) {
+  const mine = d.aliases.filter((a) => a.mailbox_id === box.mailbox_id);
+  const verified = d.domains.filter((x) => x.verified_at);
+  const caught = verified.filter((x) => x.catch_all === box.mailbox_id);
+  return section("Other addresses", "Mail to these addresses arrives in this mailbox. They do not count as mailboxes.",
+    mine.length > 0 && h("ul", { class: "max-w-2xl divide-y divide-line border-y border-line" }, mine.map((a) => h("li", { class: "flex flex-wrap items-center gap-3 py-2.5" },
+      h("span", { class: "min-w-0 flex-1 wrap-anywhere" }, a.address),
+      button("Remove", async () => {
+        if (await confirm({ title: `Remove ${a.address}?`, text: "Mail to this address will be refused. Mail that already arrived stays in the mailbox.", action: "Remove", danger: true }))
+          await change("Address removed", "DELETE", "/aliases/" + a.alias_id);
+      })))),
+    caught.length > 0 && h("p", { class: "notice max-w-2xl" }, "Also gets mail for any unknown address at ", caught.map((x, i) => [i ? ", " : "", h("strong", { class: "wrap-anywhere" }, x.domain)]),
+      ". ", h("a", { href: base + "domains" }, "Change the catch-all"), "."),
+    form({ action: "Add address",
+      fields: [field({ label: "Address", name: "address", required: true, placeholder: "info@" + box.domain, autocomplete: "off", spellcheck: "false",
+        hint: "On any verified domain: " + verified.map((x) => x.domain).join(", ") + ". It starts receiving within about two minutes." })],
+      save: ({ address }) => change("Address added", "POST", "/aliases", { address: address.trim(), mailbox_id: box.mailbox_id }) }));
 }
 
 /** Copies of API sends in the Sent folder. Mail apps save their own. */
@@ -700,6 +748,7 @@ const ACTIONS = {
   "platform.trial_ended": "Trial ended", "tenant.signed_up": "Account created",
   "suppression.added": "Address blocked", "suppression.removed": "Address unblocked", "tenant.quota": "Storage limit changed", "tenant.sending": "Daily limit changed",
   "budget.changed": "Budget packs changed", "mailbox.opens.on": "Open tracking turned on", "mailbox.opens.off": "Open tracking turned off", "suppression.unsubscribed": "Recipient unsubscribed",
+  "alias.created": "Address added", "alias.removed": "Address removed", "domain.catch_all_on": "Catch-all turned on", "domain.catch_all_off": "Catch-all turned off",
   "import.started": "Import started", "import.finishing": "Import finishing", "import.finished": "Import finished",
   "import.cancelled": "Import cancelled", "import.secret_deleted": "Import password deleted", "import.password_changed": "Import password changed",
 };
