@@ -26,12 +26,57 @@ fn retention_days() -> Result<i32> {
     Ok(days)
 }
 
-/// Remove abandoned uploads, ended sessions and old finished records. Received
-/// mail, audit records and unknown sends always stay.
+fn trash_days() -> Result<i32> {
+    let days = env::var("FAY_TRASH_DAYS")
+        .unwrap_or_else(|_| "30".into())
+        .parse()?;
+    ensure!((0..=36500).contains(&days), "invalid FAY_TRASH_DAYS");
+    Ok(days)
+}
+
+/// Deletes mail that has been in Trash longer than `days`, counted from when
+/// it was moved there, and returns its storage.
+async fn empty_trash(pool: &sqlx::PgPool, days: i32) -> Result<usize> {
+    let store = crate::storage::Store::configured()?;
+    let due: Vec<(Uuid, Uuid, Uuid, Vec<i64>)> = sqlx::query_as(
+        "SELECT m.tenant_id,m.mailbox_id,m.folder_id,array_agg(m.email_id)
+        FROM mail m JOIN folders f USING(tenant_id,mailbox_id,folder_id)
+        WHERE f.special='trash' AND m.state='ready' AND m.received_at<now()-$1*interval '1 day'
+        GROUP BY 1,2,3",
+    )
+    .bind(days)
+    .fetch_all(pool)
+    .await?;
+    let mut count = 0;
+    for (tenant, mailbox, folder, ids) in due {
+        count += crate::mailbox::remove(
+            pool,
+            &store,
+            tenant,
+            mailbox,
+            Some(folder),
+            Some(&ids),
+            true,
+        )
+        .await?
+        .len();
+    }
+    Ok(count)
+}
+
+/// Remove abandoned uploads, ended sessions, old finished records and mail
+/// left in Trash. Other received mail, audit records and unknown sends stay.
 pub async fn cleanup() -> Result<()> {
     let days = retention_days()?;
-    inbox::cleanup().await?;
+    let trash = trash_days()?;
     let pool = db::operator().await?;
+    if trash > 0 {
+        println!(
+            "Emptied {} messages from Trash",
+            empty_trash(&pool, trash).await?
+        );
+    }
+    inbox::cleanup().await?;
     sqlx::query("DELETE FROM sessions WHERE expires_at<now()")
         .execute(&pool)
         .await?;

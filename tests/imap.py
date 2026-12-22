@@ -482,6 +482,76 @@ def folders(a, b, admin, read):
     a.select("INBOX")
     print("PASS IMAP renames folders with what is inside, protects special folders, and deleting returns storage")
 
+    def api(method, path, body=None, status=200):
+        return call(read, method, path, body, status)
+    made = api("POST", "mail/folders", {"name": "Reçus/2026"})
+    assert (made["name"], made["display_name"]) == ("Re&AOc-us/2026", "Reçus/2026"), made
+    assert b'"Re&AOc-us/2026"' in b"".join(a.list()[1]) and b'"Re&AOc-us"' in b"".join(a.list()[1])
+    for bad in ["reçus/2026", "INBOX", "a*b", "/x", " "]:
+        api("POST", "mail/folders", {"name": bad}, 409)
+    api("PATCH", f"mail/folders/{made['id']}", {"name": "Receipts/2026"})
+    named = {f["display_name"]: f for f in api("GET", "mail/folders")["folders"]}
+    assert "Receipts/2026" in named and "Receipts" in named and "Reçus/2026" not in named, named
+    trash, archive = named["Trash"]["id"], named["Archive"]["id"]
+    api("PATCH", f"mail/folders/{trash}", {"name": "Bin"}, 409)
+    api("DELETE", f"mail/folders/{named['Receipts']['id']}", None, 409)
+    print("PASS the API creates, renames and protects folders, with names mail apps read")
+
+    deliver(PLAIN.replace(b"Subject: ", b"Subject: Doomed ", 1))
+    a.noop()
+    doomed = api("GET", "mail")["emails"][0]
+    assert doomed["subject"] == "Doomed Lunch plans", doomed
+    held = used(admin)
+    moved = api("POST", f"mail/{doomed['id']}/move", {"folder": trash})
+    assert moved["folder_id"] == trash and int(moved["id"]) > int(doomed["id"]), moved
+    a.noop()
+    assert a.untagged_responses.get("EXPUNGE") == [b"3"], a.untagged_responses
+    assert used(admin) == held
+    api("GET", f"mail/{doomed['id']}", status=404)
+    assert [m["id"] for m in api("GET", f"mail?folder={trash}")["emails"]] == [moved["id"]]
+    api("POST", f"mail/{moved['id']}/move", {"folder": "00000000-0000-4000-8000-000000000000"}, 404)
+    api("PUT", f"mail/{moved['id']}/seen", {"seen": True})
+    a.select("Trash")
+    assert b"\\Seen" in a.uid("FETCH", moved["id"], "(FLAGS)")[1][0]
+    api("PUT", f"mail/{moved['id']}/seen", {"seen": False})
+    a.noop()
+    assert b"\\Seen" not in a.uid("FETCH", moved["id"], "(FLAGS)")[1][0]
+    first = api("GET", "mail")["emails"][0]
+    api("DELETE", f"mail/{first['id']}", None, 409)
+    api("DELETE", f"mail/{moved['id']}")
+    a.noop()
+    assert a.untagged_responses.get("EXPUNGE") == [b"1"], a.untagged_responses
+    assert used(admin) == held - doomed["size_bytes"]
+    print("PASS the API moves mail with a new ID and EXPUNGE in mail apps, marks it read or unread, and deletes only from Trash")
+
+    sql(f"UPDATE tenants SET quota_bytes=used_bytes WHERE tenant_id='{tenant}'")
+    there = api("POST", f"mail/{first['id']}/move", {"folder": archive})
+    a.select("Archive")
+    typ, data = a._simple_command("UID", "MOVE", there["id"], "INBOX")
+    assert typ == "OK", data
+    sql(f"UPDATE tenants SET quota_bytes={quota} WHERE tenant_id='{tenant}'")
+    a.select("INBOX")
+    assert [m["subject"] for m in api("GET", "mail")["emails"]][0] == first["subject"]
+    assert len(api("GET", "mail")["emails"]) == 2
+    api("DELETE", f"mail/folders/{named['Receipts/2026']['id']}")
+    api("DELETE", f"mail/folders/{named['Receipts']['id']}")
+    print("PASS moves work in a full mailbox, from the API and from mail apps")
+
+    deliver(PLAIN.replace(b"Subject: ", b"Subject: Old ", 1))
+    old = api("GET", "mail")["emails"][0]
+    binned = api("POST", f"mail/{old['id']}/move", {"folder": trash})
+    deliver(PLAIN.replace(b"Subject: ", b"Subject: Recent ", 1))
+    recent = api("GET", "mail")["emails"][0]
+    kept = api("POST", f"mail/{recent['id']}/move", {"folder": trash})
+    sql(f"UPDATE mail SET received_at=now()-interval '31 days' WHERE email_id={binned['id']} AND mailbox_id=(SELECT mailbox_id FROM mailboxes WHERE address='{ALICE}')")
+    before = used(admin)
+    cli("cleanup")
+    assert [m["id"] for m in api("GET", f"mail?folder={trash}")["emails"]] == [kept["id"]]
+    assert used(admin) == before - old["size_bytes"]
+    api("DELETE", f"mail/{kept['id']}")
+    a.select("INBOX")
+    print("PASS Trash is emptied of mail moved there over 30 days ago")
+
 
 def checks():
     shutil.copytree(ROOT / "config", "config")

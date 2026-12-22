@@ -207,6 +207,10 @@ pub async fn keep(
 /// Stores a message in a folder (None: the INBOX) with the flags and date
 /// given, for a mail app's upload, a copy or a sent copy. Returns its UID, or
 /// None when the account or mailbox is full or the folder has gone.
+///
+/// With `replaces`, a move: the message with that stored object is removed
+/// in the same transaction and its storage counts for the copy, so a move
+/// needs no free space. None also when that message is already gone.
 #[allow(clippy::too_many_arguments)]
 pub async fn file(
     pool: &PgPool,
@@ -217,6 +221,7 @@ pub async fn file(
     raw: &[u8],
     flags: u8,
     date: Option<i64>,
+    replaces: Option<Uuid>,
 ) -> Result<Option<i64>> {
     let obj = Object {
         tenant,
@@ -233,7 +238,30 @@ pub async fn file(
     // A failed upload leaves an 'uploading' row, which cleanup discards later.
     store.put(&obj, raw.to_vec()).await?;
     let mut tx = begin(pool, tenant).await?;
-    if promote(&mut tx, tenant, mailbox, obj.id).await? {
+    let mut source = None;
+    if let Some(old) = replaces {
+        sqlx::query("SELECT 1 FROM tenants WHERE tenant_id=$1 FOR UPDATE")
+            .bind(tenant)
+            .execute(&mut *tx)
+            .await?;
+        let modseq = crate::mailbox::bump(&mut tx, tenant, mailbox).await?;
+        let row: Option<(i64, String)> = sqlx::query_as(
+            "UPDATE mail SET state='removing',modseq=$4 WHERE tenant_id=$1 AND mailbox_id=$2
+            AND object_id=$3 AND state='ready' RETURNING size_bytes,backend",
+        )
+        .bind(tenant)
+        .bind(mailbox)
+        .bind(old)
+        .bind(modseq)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if let Some((size, backend)) = row {
+            crate::mailbox::give_back(&mut tx, tenant, mailbox, size).await?;
+            source = Some((old, backend));
+        }
+    }
+    if (replaces.is_none() || source.is_some()) && promote(&mut tx, tenant, mailbox, obj.id).await?
+    {
         let uid: i64 = sqlx::query_scalar(
             "SELECT email_id FROM mail WHERE tenant_id=$1 AND mailbox_id=$2 AND object_id=$3",
         )
@@ -243,8 +271,14 @@ pub async fn file(
         .fetch_one(&mut *tx)
         .await?;
         tx.commit().await?;
+        if let Some(old) = source {
+            crate::mailbox::forget(pool, store, tenant, mailbox, &[old]).await?;
+        }
         return Ok(Some(uid));
     }
+    // The original, if any, stays where it was.
+    tx.rollback().await?;
+    let mut tx = begin(pool, tenant).await?;
     sqlx::query("UPDATE mail SET state='discard' WHERE tenant_id=$1 AND mailbox_id=$2 AND object_id=$3 AND state='uploading'")
         .bind(tenant).bind(mailbox).bind(obj.id).execute(&mut *tx).await?;
     tx.commit().await?;

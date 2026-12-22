@@ -4,7 +4,7 @@ use super::{
     Shared, folders, mime,
     proto::{self, Command, Item, Key, Parser, Read, STAR, Set, StoreMode, flag_list},
 };
-use crate::{db, storage::Object};
+use crate::{db, mailbox::Refusal, storage::Object};
 use anyhow::Result;
 use base64::Engine;
 use sha2::{Digest, Sha256};
@@ -74,6 +74,24 @@ struct Folder {
 const IN_FOLDER: &str = "tenant_id=$1 AND mailbox_id=$2 AND folder_id IS NOT DISTINCT FROM $3";
 
 /// A set of UIDs as IMAP writes it, for COPYUID and APPENDUID.
+/// The IMAP reply to a folder change.
+fn answer(done: Result<(), Refusal>, text: &str) -> Result<Reply> {
+    match done {
+        Ok(()) => ok(text),
+        Err(Refusal::Exists) => no("[ALREADYEXISTS] A folder with this name exists"),
+        Err(Refusal::Invalid) => {
+            no("[CANNOT] Use a name without * or %, with nothing inside the INBOX")
+        }
+        Err(Refusal::Limit) => no("[LIMIT] Too many folders"),
+        Err(Refusal::Special) => {
+            no("[CANNOT] Sent, Drafts, Archive, Junk and Trash cannot be renamed or deleted")
+        }
+        Err(Refusal::Children) => no("[CANNOT] Delete the folders inside it first"),
+        Err(Refusal::Itself) => no("[CANNOT] A folder cannot go inside itself"),
+        Err(Refusal::TooLong) => no("[CANNOT] The new name is too long"),
+    }
+}
+
 fn uid_list(uids: &[i64]) -> String {
     uids.iter()
         .map(i64::to_string)
@@ -923,71 +941,16 @@ where
         any: bool,
     ) -> Result<Vec<i64>> {
         let (tenant, mailbox) = self.ids();
-        let mut tx = self.tx().await?;
-        sqlx::query("SELECT 1 FROM tenants WHERE tenant_id=$1 FOR UPDATE")
-            .bind(tenant)
-            .execute(&mut *tx)
-            .await?;
-        let modseq: i64 = sqlx::query_scalar(
-            "UPDATE mailboxes SET modseq=modseq+1 WHERE tenant_id=$1 AND mailbox_id=$2 RETURNING modseq",
+        crate::mailbox::remove(
+            &self.shared.pool,
+            &self.shared.store,
+            tenant,
+            mailbox,
+            folder,
+            only,
+            any,
         )
-        .bind(tenant)
-        .bind(mailbox)
-        .fetch_one(&mut *tx)
-        .await?;
-        let removed: Vec<(i64, i64, Uuid, String)> = sqlx::query_as(&format!(
-            "UPDATE mail SET state='removing',modseq=$4 WHERE {IN_FOLDER} AND state='ready'
-            AND ($6 OR flags&8<>0) AND ($5::bigint[] IS NULL OR email_id=ANY($5))
-            RETURNING email_id,size_bytes,object_id,backend"
-        ))
-        .bind(tenant)
-        .bind(mailbox)
-        .bind(folder)
-        .bind(modseq)
-        .bind(only)
-        .bind(any)
-        .fetch_all(&mut *tx)
-        .await?;
-        let bytes: i64 = removed.iter().map(|r| r.1).sum();
-        if bytes > 0 {
-            sqlx::query("UPDATE mailboxes SET used_bytes=used_bytes-$3 WHERE tenant_id=$1 AND mailbox_id=$2")
-                .bind(tenant)
-                .bind(mailbox)
-                .bind(bytes)
-                .execute(&mut *tx)
-                .await?;
-            sqlx::query("UPDATE tenants SET used_bytes=used_bytes-$2 WHERE tenant_id=$1")
-                .bind(tenant)
-                .bind(bytes)
-                .execute(&mut *tx)
-                .await?;
-        }
-        tx.commit().await?;
-        let mut deleted = Vec::new();
-        for (_, _, object, backend) in &removed {
-            let obj = Object {
-                tenant,
-                mailbox,
-                id: *object,
-            };
-            if *backend == self.shared.store.name() && self.shared.store.delete(&obj).await.is_ok()
-            {
-                deleted.push(*object);
-            }
-        }
-        if !deleted.is_empty() {
-            let mut tx = self.tx().await?;
-            sqlx::query(
-                "UPDATE mail SET state='removed' WHERE tenant_id=$1 AND mailbox_id=$2 AND object_id=ANY($3) AND state='removing'",
-            )
-            .bind(tenant)
-            .bind(mailbox)
-            .bind(&deleted)
-            .execute(&mut *tx)
-            .await?;
-            tx.commit().await?;
-        }
-        Ok(removed.iter().map(|r| r.0).collect())
+        .await
     }
 
     /// Removes messages marked deleted in the selected folder, within `set`
@@ -1017,58 +980,14 @@ where
         Ok(())
     }
 
-    /// Creates the levels above a name that do not exist yet.
-    async fn ensure_parents(&self, tx: &mut db::Tx, name: &str) -> Result<()> {
-        let (tenant, mailbox) = self.ids();
-        for parent in folders::parents(name) {
-            sqlx::query(
-                "INSERT INTO folders(tenant_id,mailbox_id,name) SELECT $1,$2,$3
-                WHERE NOT EXISTS (SELECT 1 FROM folders WHERE tenant_id=$1 AND mailbox_id=$2 AND lower(name)=lower($3))",
-            )
-            .bind(tenant)
-            .bind(mailbox)
-            .bind(parent)
-            .execute(&mut **tx)
-            .await?;
-        }
-        Ok(())
-    }
-
     async fn create(&mut self, name: &[u8]) -> Result<Reply> {
-        // A trailing "/" only says that folders may go inside.
-        let name = name.strip_suffix(b"/").unwrap_or(name);
-        if folders::is_inbox(name) {
-            return no("[ALREADYEXISTS] The INBOX exists");
-        }
-        if !folders::valid(name) {
-            return no("[CANNOT] Use a name without * or %, with nothing inside the INBOX");
-        }
-        let name = String::from_utf8_lossy(name).into_owned();
         let (tenant, mailbox) = self.ids();
         let mut tx = self.tx().await?;
-        let (count, exists): (i64, bool) = sqlx::query_as(
-            "SELECT count(*),bool_or(lower(name)=lower($3)) IS TRUE FROM folders WHERE tenant_id=$1 AND mailbox_id=$2",
-        )
-        .bind(tenant)
-        .bind(mailbox)
-        .bind(&name)
-        .fetch_one(&mut *tx)
-        .await?;
-        if exists {
-            return no("[ALREADYEXISTS] A folder with this name exists");
+        let done = crate::mailbox::create(&mut tx, tenant, mailbox, name).await?;
+        if done.is_ok() {
+            tx.commit().await?;
         }
-        if count + folders::parents(&name).len() as i64 >= folders::MAX_FOLDERS {
-            return no("[LIMIT] Too many folders");
-        }
-        self.ensure_parents(&mut tx, &name).await?;
-        sqlx::query("INSERT INTO folders(tenant_id,mailbox_id,name) VALUES($1,$2,$3)")
-            .bind(tenant)
-            .bind(mailbox)
-            .bind(&name)
-            .execute(&mut *tx)
-            .await?;
-        tx.commit().await?;
-        ok("Created")
+        answer(done, "Created")
     }
 
     async fn delete(&mut self, name: &[u8]) -> Result<Reply> {
@@ -1078,97 +997,39 @@ where
         let Some(folder) = self.find(name).await? else {
             return no("[NONEXISTENT] No such folder");
         };
-        if folder.special.is_some() {
-            return no("[CANNOT] Sent, Drafts, Archive, Junk and Trash cannot be deleted");
-        }
         let (tenant, mailbox) = self.ids();
-        let mut tx = self.tx().await?;
-        sqlx::query("SELECT 1 FROM tenants WHERE tenant_id=$1 FOR UPDATE")
-            .bind(tenant)
-            .execute(&mut *tx)
-            .await?;
-        let names: Vec<String> =
-            sqlx::query_scalar("SELECT name FROM folders WHERE tenant_id=$1 AND mailbox_id=$2")
-                .bind(tenant)
-                .bind(mailbox)
-                .fetch_all(&mut *tx)
-                .await?;
-        if names.iter().any(|n| folders::inside(n, &folder.name)) {
-            return no("[CANNOT] Delete the folders inside it first");
-        }
-        // Gone first, so nothing new can be filed into it; then its mail.
-        sqlx::query("DELETE FROM folders WHERE tenant_id=$1 AND mailbox_id=$2 AND folder_id=$3")
-            .bind(tenant)
-            .bind(mailbox)
-            .bind(folder.id)
-            .execute(&mut *tx)
-            .await?;
-        tx.commit().await?;
-        self.discard(folder.id, None, true).await?;
-        ok("Deleted")
+        let Some(id) = folder.id else {
+            return no("[CANNOT] The INBOX cannot be deleted");
+        };
+        let shared = self.shared.clone();
+        answer(
+            crate::mailbox::delete(&shared.pool, &shared.store, tenant, mailbox, id).await?,
+            "Deleted",
+        )
     }
 
     async fn rename(&mut self, from: &[u8], to: &[u8]) -> Result<Reply> {
         if folders::is_inbox(from) {
             return no("[CANNOT] The INBOX cannot be renamed");
         }
-        let to = to.strip_suffix(b"/").unwrap_or(to);
-        if folders::is_inbox(to) {
-            return no("[ALREADYEXISTS] The INBOX exists");
-        }
-        if !folders::valid(to) {
-            return no("[CANNOT] Use a name without * or %, with nothing inside the INBOX");
-        }
         let Some(folder) = self.find(from).await? else {
             return no("[NONEXISTENT] No such folder");
         };
-        if folder.special.is_some() {
-            return no("[CANNOT] Sent, Drafts, Archive, Junk and Trash cannot be renamed");
-        }
-        let to = String::from_utf8_lossy(to).into_owned();
-        if folders::inside(&to, &folder.name) {
-            return no("[CANNOT] A folder cannot go inside itself");
-        }
         let (tenant, mailbox) = self.ids();
         let mut tx = self.tx().await?;
-        let names: Vec<String> = sqlx::query_scalar(
-            "SELECT name FROM folders WHERE tenant_id=$1 AND mailbox_id=$2 FOR UPDATE",
+        let done = crate::mailbox::rename(
+            &mut tx,
+            tenant,
+            mailbox,
+            &folder.name,
+            folder.special.is_some(),
+            to,
         )
-        .bind(tenant)
-        .bind(mailbox)
-        .fetch_all(&mut *tx)
         .await?;
-        let moving: Vec<&String> = names
-            .iter()
-            .filter(|n| n.eq_ignore_ascii_case(&folder.name) || folders::inside(n, &folder.name))
-            .collect();
-        let renamed: Vec<String> = moving
-            .iter()
-            .map(|n| format!("{to}{}", &n[folder.name.len()..]))
-            .collect();
-        let clash = names
-            .iter()
-            .any(|n| !moving.contains(&n) && renamed.iter().any(|r| r.eq_ignore_ascii_case(n)));
-        if clash {
-            return no("[ALREADYEXISTS] A folder with this name exists");
+        if done.is_ok() {
+            tx.commit().await?;
         }
-        if renamed.iter().any(|r| r.len() > 200) {
-            return no("[CANNOT] The new name is too long");
-        }
-        for (old, new) in moving.iter().zip(&renamed) {
-            sqlx::query(
-                "UPDATE folders SET name=$4 WHERE tenant_id=$1 AND mailbox_id=$2 AND name=$3",
-            )
-            .bind(tenant)
-            .bind(mailbox)
-            .bind(old.as_str())
-            .bind(new)
-            .execute(&mut *tx)
-            .await?;
-        }
-        self.ensure_parents(&mut tx, &to).await?;
-        tx.commit().await?;
-        ok("Renamed")
+        answer(done, "Renamed")
     }
 
     async fn subscribe(&mut self, name: &[u8], on: bool) -> Result<Reply> {
@@ -1258,6 +1119,7 @@ where
             &raw,
             flags,
             date,
+            None,
         )
         .await?;
         match filed {
@@ -1308,6 +1170,8 @@ where
                 &raw,
                 *flags,
                 Some(row.epoch),
+                // A move takes the original's place, so it needs no room.
+                mov.then_some(row.object),
             )
             .await?
             {
@@ -1315,6 +1179,8 @@ where
                     from.push(*u);
                     made.push(new);
                 }
+                // Removed meanwhile, or the folder went.
+                None if mov => continue,
                 None => {
                     problem = Some("[OVERQUOTA] Not enough storage to copy these messages");
                     break;
@@ -1322,7 +1188,12 @@ where
             }
         }
         if let Some(problem) = problem {
-            self.discard(target.id, Some(&made), true).await?;
+            if mov {
+                // Each move is whole. Those done stay done.
+                self.refresh(true).await?;
+            } else {
+                self.discard(target.id, Some(&made), true).await?;
+            }
             return no(problem);
         }
         if from.is_empty() {
@@ -1337,11 +1208,9 @@ where
         if !mov {
             return ok(&format!("{code} Copied"));
         }
-        let removed = self.discard(source, Some(&from), true).await?;
         self.write(format!("* OK {code} Moved\r\n").as_bytes())
             .await?;
-        let view = self.view.as_mut().expect("selected");
-        view.gone.extend(removed.iter().map(|u| *u as u32));
+        // The originals are already removed: report their EXPUNGE.
         self.refresh(true).await?;
         ok("Done")
     }

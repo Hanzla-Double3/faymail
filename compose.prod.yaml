@@ -162,6 +162,7 @@ services:
     environment:
       MIGRATION_DATABASE_URL:
       FAY_RETENTION_DAYS:
+      FAY_TRASH_DAYS:
       FAY_STORAGE: *storage
       S3_BUCKET:
       S3_REGION:
@@ -228,6 +229,7 @@ services:
       MIGRATION_DATABASE_URL:
       FAY_RELAY_HOSTNAME:
       FAY_RETENTION_DAYS:
+      FAY_TRASH_DAYS:
 
   pgtools:
     image: postgres:${FAY_PG_MAJOR:-17}-alpine

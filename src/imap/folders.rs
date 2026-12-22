@@ -48,6 +48,46 @@ pub fn attribute(special: &str) -> &'static str {
     }
 }
 
+/// Text as a modified UTF-7 name (RFC 3501 section 5.1.3).
+pub fn encode(text: &str) -> String {
+    const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+,";
+    let mut out = String::new();
+    let mut units: Vec<u16> = Vec::new();
+    let flush = |units: &mut Vec<u16>, out: &mut String| {
+        if units.is_empty() {
+            return;
+        }
+        out.push('&');
+        let (mut bits, mut count) = (0u32, 0);
+        for unit in units.drain(..) {
+            bits = (bits << 16) | unit as u32;
+            count += 16;
+            while count >= 6 {
+                count -= 6;
+                out.push(ALPHABET[((bits >> count) & 63) as usize] as char);
+            }
+            bits &= (1 << count) - 1;
+        }
+        if count > 0 {
+            out.push(ALPHABET[((bits << (6 - count)) & 63) as usize] as char);
+        }
+        out.push('-');
+    };
+    for c in text.chars() {
+        if (' '..='~').contains(&c) {
+            flush(&mut units, &mut out);
+            match c {
+                '&' => out.push_str("&-"),
+                _ => out.push(c),
+            }
+        } else {
+            units.extend(c.encode_utf16(&mut [0; 2]).iter());
+        }
+    }
+    flush(&mut units, &mut out);
+    out
+}
+
 /// A modified UTF-7 name as text, or None when it is not valid.
 pub fn decode(name: &[u8]) -> Option<String> {
     let mut out = String::new();
@@ -128,5 +168,10 @@ mod tests {
         assert_eq!(decode(b"Tom &- Jerry").as_deref(), Some("Tom & Jerry"));
         assert_eq!(decode(b"&ZeVnLIqe-").as_deref(), Some("日本語"));
         assert_eq!(decode(b"&Jjo"), None);
+        for text in ["Résumé", "Tom & Jerry", "日本語", "Work/2026 – Q1", "😀 x"] {
+            assert_eq!(decode(encode(text).as_bytes()).as_deref(), Some(text));
+        }
+        assert_eq!(encode("Résumé"), "R&AOk-sum&AOk-");
+        assert_eq!(encode("日本語"), "&ZeVnLIqe-");
     }
 }
