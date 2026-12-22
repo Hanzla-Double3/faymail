@@ -250,6 +250,7 @@ def browse(page, view, a, box, reader, sender, base):
     page.get_by_role("button", name="Keep copies in Sent").click()
     expect(page.get_by_role("button", name="Stop keeping copies")).to_be_visible()
     assert sql(f"SELECT keep_sent FROM mailboxes WHERE mailbox_id='{box}'") == "t"
+    page.get_by_role("heading", name="Sent folder").scroll_into_view_if_needed()
     view.show("mailbox-sent")
     page.get_by_role("button", name="Stop keeping copies").click()
     expect(page.get_by_role("button", name="Keep copies in Sent")).to_be_visible()
