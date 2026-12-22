@@ -264,7 +264,7 @@ FayMail never takes over a domain that is already in your Resend account: the da
 
 Stopping can take a few minutes while the send worker waits for a provider's answer. `compose down -v` deletes the local database.
 
-The `maintain` service updates the recipient list every minute and cleans up once a day. It also ends expired trials. It deletes finished sends, their idempotency keys and finished notification jobs after 90 days. Change this with `FAY_RETENTION_DAYS`, or keep everything with 0. Sends with an unknown outcome are never deleted. Received mail is deleted only when an IMAP client expunges it.
+The `maintain` service updates the recipient list every minute and cleans up once a day. It also ends expired trials. It deletes finished sends, their idempotency keys and finished notification jobs after 90 days. Change this with `FAY_RETENTION_DAYS`, or keep everything with 0. Sends with an unknown outcome are never deleted. Received mail is deleted only when a mail app expunges it or it is deleted from Trash. Mail left in Trash is deleted after 30 days; change this with `FAY_TRASH_DAYS`, or keep it with 0.
 
 Watch these things with your own monitoring:
 
