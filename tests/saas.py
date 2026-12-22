@@ -718,6 +718,8 @@ def packs(bearer, admin, sender, inbox, tenant):
     set_to = api("PUT", "admin/budget", {"cap": 2, "consent": True}, headers=owner)[0]
     assert set_to["cap"] == 2 and set_to["by"] == "new@user.test" and set_to["used"] == 0, set_to
     assert "up to 2 packs a month" in set_to["consent"] and set_to["consent"].endswith("See the terms."), set_to
+    # Only one price is set, so no worst case is promised.
+    assert "{worst}" not in set_to["consent"] and "at most" not in set_to["consent"], set_to
     assert "turned on budget packs" in last_mail("new@user.test")[0]
     print("PASS only the owner, signed in, turns packs on, with consent recorded and the owner emailed")
 
@@ -736,7 +738,10 @@ def packs(bearer, admin, sender, inbox, tenant):
     print("PASS recipient packs cover sends past the monthly limit up to the cap, billing lists them, and the owner is told")
 
     # Storage: a full account takes a pack for new mail, within the cap.
-    api("PUT", "admin/budget", {"cap": 4, "consent": True}, headers=owner)
+    api("PUT", "platform/settings", {"pack_storage_price": "$2.50 a month"}, headers=bearer)
+    assert call(admin, "GET", "admin/budget")["price_each"] == {"prefix": "$", "cents": 500}
+    four = api("PUT", "admin/budget", {"cap": 4, "consent": True}, headers=owner)[0]
+    assert "That is at most $20 a month." in four["consent"], four
     assert "changed the budget cap of your" in last_mail("new@user.test")[0] and "to 4 packs" in last_mail("new@user.test")[0]
     sql(f"UPDATE tenants SET used_bytes=quota_bytes WHERE tenant_id='{tenant}'")
     held = "7b1c2c1e-0000-4000-8000-00000000000a"

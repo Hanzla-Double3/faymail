@@ -641,7 +641,7 @@ paths:
     get:
       tags: [admin]
       summary: See the account's budget packs
-      description: "`available` is true when the operator turned packs on and the account is on a paid plan. `cap` is packs a month (null: off), `used` this month's packs, `role` who may change the cap (owner or admin), and `consent_template` the sentence a person agrees to, with `{cap}` for the cap. `by`, `at` and `consent` record the last change."
+      description: "`available` is true when the operator turned packs on and the account is on a paid plan. `cap` is packs a month (null: off), `used` this month's packs, `role` who may change the cap (owner or admin), and `consent_template` the sentence a person agrees to, with `{cap}` for the cap and `{worst}` for the most a month can cost. `price_each` (`prefix`, `cents`) is the highest pack price, present only when both prices are set in the same currency; the worst case is `cents` times the cap. `by`, `at` and `consent` record the last change."
       responses: *read
     put:
       tags: [admin]

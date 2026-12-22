@@ -435,11 +435,18 @@ function budgetSection(b, me, change) {
     && h("p", { class: "notice notice-warn", role: "status" }, "No packs are added right now: they need a paid plan and the service to offer them.");
   if (!may) return section("Budget", sizes, h("div", { class: "space-y-4" }, state, paused,
     h("p", { class: "text-muted" }, b.role === "owner" && b.owner_email ? `Only the account owner, ${b.owner_email}, can change this.` : "Sign in with your email and password to change this.")));
-  const consent = (cap) => b.consent_template.replace("{cap}", cap || "…");
+  // Written as the server writes it into the stored sentence.
+  const worst = (n) => {
+    if (!b.price_each || !(n >= 1)) return "…";
+    const cents = b.price_each.cents * Math.floor(n);
+    return b.price_each.prefix + Math.floor(cents / 100) + (cents % 100 ? "." + String(cents % 100).padStart(2, "0") : "");
+  };
+  const consent = (n) => b.consent_template.replace("{cap}", n || "…").replace("{worst}", worst(n));
+  const hint = (n) => `${b.price_each ? `At most ${worst(n)} a month. ` : ""}Counts both kinds. The count starts again on the 1st, UTC.`;
   const text = h("span", { class: "text-muted" }, consent(b.cap ?? 5));
   const cap = field({ label: "Packs a month, at most", name: "cap", type: "number", min: "1", max: "100", step: "1", required: true,
-    value: String(b.cap ?? 5), hint: "Counts both kinds. The count starts again on the 1st, UTC.",
-    oninput: (e) => { text.textContent = consent(e.target.value); } });
+    value: String(b.cap ?? 5), hint: hint(b.cap ?? 5),
+    oninput: (e) => { text.textContent = consent(e.target.value); cap.querySelector(".hint").textContent = hint(e.target.value); } });
   const agree = h("label", { class: "flex max-w-xl items-start gap-3" },
     h("input", { type: "checkbox", name: "consent", value: "on", required: true, class: "mt-1 shrink-0" }), text);
   const off = b.cap != null && button("Turn off", async () => {

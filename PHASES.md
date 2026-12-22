@@ -365,7 +365,7 @@ Accounts on a paid plan can let FayMail raise a limit instead of stopping at it,
 
 - At the monthly recipient limit, FayMail adds a pack of recipients and the send goes through. When storage is full, it adds a pack of storage and new mail is delivered instead of held.
 - The cap counts packs of both kinds each calendar month (UTC). Past it, the account stops at its limits as before.
-- Only a person signed in to the dashboard can turn packs on or change the cap: the account's owner, or any admin if the operator allows. They tick a box agreeing to a sentence that names the pack sizes and prices; FayMail stores that sentence with who and when, and emails the owner about every change.
+- Only a person signed in to the dashboard can turn packs on or change the cap: the account's owner, or any admin if the operator allows. They tick a box agreeing to a sentence that names the pack sizes and prices and, when both prices are set, the most a month can cost (also shown under the cap); FayMail stores that sentence with who and when, and emails the owner about every change.
 - Storage packs renew each month while the space is used. When the cap does not cover them, the account goes back to read-only over its storage: new mail is held, nothing is deleted, and the owner's email says so.
 - Owners get a daily summary of new packs and an email when the cap is reached.
 - FayMail never charges. Each pack is recorded with the operator's price label, and `GET /v1/platform/packs` lists a month's packs for the operator's billing system. Reading it from the billing service is a follow-up on the billing side.

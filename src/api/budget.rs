@@ -24,11 +24,51 @@ fn consent_template(site: &str, b: &Value) -> String {
         bytes(b["storage_bytes"].as_i64().unwrap_or_default()),
         price("storage_price"),
     );
+    if price_each(b).is_some() {
+        text.push_str(" That is at most {worst} a month.");
+    }
     if let Some(note) = b["note"].as_str() {
         text.push(' ');
         text.push_str(note);
     }
     text
+}
+
+/// The amount at the start of a price label, such as "$5" or "€2.50 a month":
+/// what comes before the number, and the number in cents.
+fn price(label: &str) -> Option<(String, i64)> {
+    let label = label.trim();
+    let start = label.find(|c: char| c.is_ascii_digit())?;
+    let rest = &label[start..];
+    let end = rest
+        .find(|c: char| !c.is_ascii_digit() && c != '.')
+        .unwrap_or(rest.len());
+    let (whole, cents) = match rest[..end].split_once('.') {
+        None => (&rest[..end], 0),
+        Some((w, c)) if (1..=2).contains(&c.len()) && c.bytes().all(|b| b.is_ascii_digit()) => (
+            w,
+            c.parse::<i64>().ok()? * if c.len() == 1 { 10 } else { 1 },
+        ),
+        Some(_) => return None,
+    };
+    let whole: i64 = whole.parse().ok().filter(|w| *w < 1_000_000_000)?;
+    Some((label[..start].to_owned(), whole * 100 + cents))
+}
+
+/// The highest pack price, when both kinds are priced in the same currency.
+fn price_each(b: &Value) -> Option<(String, i64)> {
+    let (p1, c1) = price(b["recipients_price"].as_str()?)?;
+    let (p2, c2) = price(b["storage_price"].as_str()?)?;
+    (p1 == p2).then(|| (p1, c1.max(c2)))
+}
+
+/// The most a month of packs can cost, written as the dashboard writes it.
+fn money(prefix: &str, cents: i64) -> String {
+    if cents % 100 == 0 {
+        format!("{prefix}{}", cents / 100)
+    } else {
+        format!("{prefix}{}.{:02}", cents / 100, cents % 100)
+    }
 }
 
 /// As the dashboard shows sizes, so the consent sentence matches the card.
@@ -65,6 +105,9 @@ async fn describe(g: &mut Grant, site: &str) -> Result<Value, Error> {
         .fetch_one(&mut *g.tx)
         .await?;
     b["consent_template"] = consent_template(site, &b).into();
+    if let Some((prefix, cents)) = price_each(&b) {
+        b["price_each"] = json!({"prefix": prefix, "cents": cents});
+    }
     Ok(b)
 }
 
@@ -134,7 +177,13 @@ pub(super) async fn set(
                 b["consent_template"]
                     .as_str()
                     .unwrap_or_default()
-                    .replace("{cap}", &cap.to_string()),
+                    .replace("{cap}", &cap.to_string())
+                    .replace(
+                        "{worst}",
+                        &price_each(&b)
+                            .map(|(p, c)| money(&p, c * cap as i64))
+                            .unwrap_or_default(),
+                    ),
             )
         }
         None => None,
@@ -335,6 +384,25 @@ fn notice(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn worst_case_reads_the_prices() {
+        assert_eq!(price("$5"), Some(("$".into(), 500)));
+        assert_eq!(price("€2.5 a month"), Some(("€".into(), 250)));
+        assert_eq!(price("US$ 4.99"), Some(("US$ ".into(), 499)));
+        assert_eq!(price("free"), None);
+        assert_eq!(price("$1.999"), None);
+        let b = json!({"recipients_price":"$5","storage_price":"$2 a month"});
+        assert_eq!(price_each(&b), Some(("$".into(), 500)));
+        assert_eq!(
+            price_each(&json!({"recipients_price":"$5","storage_price":"€2"})),
+            None
+        );
+        assert_eq!(price_each(&json!({"recipients_price":"$5"})), None);
+        assert_eq!(money("$", 4000), "$40");
+        assert_eq!(money("$", 2495), "$24.95");
+        assert!(consent_template("FayMail", &b).contains("That is at most {worst} a month."));
+    }
 
     #[test]
     fn consent_names_the_packs() {
