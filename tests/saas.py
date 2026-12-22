@@ -1047,6 +1047,7 @@ def public_pages():
         proc.wait()
 
     # Hosted but not opted in: pages work, with their own address, and stay out of search.
+    sql("UPDATE platform_settings SET signups_open=false")
     hosted = {"FAY_MODE": "saas", "FAY_PUBLIC_URL": PUBLIC + "/", "FAY_PRODUCT_NAME": 'Post & "Co" <b>', "FAY_HOME_NOTE": "Made in <b>Here</b> & there"}
     proc = start(**hosted)
     try:
