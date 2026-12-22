@@ -456,9 +456,13 @@ def checks(database):
             site.call(other, "GET", path, status=403)
         print("PASS tenants stay separate after a restore")
 
-        # The client cannot choose its own address to escape the limit.
-        for n in range(700):
+        # The client cannot choose its own address to escape the limit. The
+        # limit counts per fixed minute, so a run that crosses into a new
+        # minute keeps going until that minute's count runs out too.
+        end, n, status = time.time() + 180, 0, None
+        while time.time() < end:
             status, headers, _ = site.request("GET", "/v1/me", headers={"X-Forwarded-For": f"198.51.100.{n % 250}"})
+            n += 1
             if status == 429:
                 break
         assert status == 429 and int(headers["Retry-After"]) <= 61

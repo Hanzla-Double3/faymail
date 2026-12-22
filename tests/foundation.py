@@ -15,10 +15,19 @@ ROOT = Path(__file__).resolve().parents[1]
 BIN = ROOT / "target/debug/faymail"
 
 
+_issued = set()
+
+
 def port():
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
+    """A free loopback port, never one handed out before in this run: the
+    kernel may offer a just-closed port again before its server binds it."""
+    while True:
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            found = s.getsockname()[1]
+        if found not in _issued:
+            _issued.add(found)
+            return found
 
 
 def cli(*args):
