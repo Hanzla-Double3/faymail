@@ -133,7 +133,8 @@ pub async fn migrate() -> Result<()> {
             fay_two_factor_on(uuid,bytea[]),fay_two_factor_off(uuid),fay_two_factor_reset(uuid,uuid),
             fay_signup_link(bytea),fay_owner_identity(text,text),fay_claim_import(),fay_import_secret(uuid),
             fay_promote_import(uuid,uuid,uuid,boolean),fay_import_notices(),fay_import_noticed(uuid,uuid,text),
-            fay_imports_enabled(),fay_upload_room(bigint,bigint),fay_claim_upload(),fay_uploads_to_delete() TO {role};
+            fay_imports_enabled(),fay_upload_room(bigint,bigint),fay_claim_upload(),fay_uploads_to_delete(),
+            fay_send_opened(uuid) TO {role};
         GRANT SELECT,INSERT,UPDATE ON sends,callback_settings TO {role};
         GRANT SELECT,INSERT ON send_events TO {role};
         GRANT SELECT ON budget_packs TO {role};

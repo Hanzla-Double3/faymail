@@ -45,6 +45,7 @@ Pick FayMail when you want an API-first mail service on your own domain and serv
 - **Send-only addresses** — Addresses such as codes@ or reports@ for sign-in codes, reports and notifications. They send like any mailbox but have no inbox, use no storage, and mail sent to them is refused.
 - **Send** — Queue a message with CC, Reply-To and up to 10 MB of attachments, using an idempotency key. FayMail retries safe failures, and never resends a message whose outcome is unknown.
 - **Delivery status** — Signed Resend and SES events update each recipient. Bounces and complaints block further mail to that address.
+- **Open tracking** — Optional per mailbox and off by default. Shows when a sent HTML message was opened, without storing IP addresses or devices. See [open tracking](docs/open-tracking.md).
 - **Notifications** — Signed webhooks or browser push announce new mail without revealing its content.
 - **Sign-in** — People sign in to the dashboard with an email and password, with optional two-step sign-in by emailed code and backup codes. Admins add other admins and mailbox users, whose password also opens mail apps. API keys are for programs.
 - **Tenant isolation** — PostgreSQL row-level security, separate read and send keys, storage limits and daily sending limits.

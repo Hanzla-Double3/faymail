@@ -35,6 +35,22 @@ paths:
       responses:
         "200": {$ref: "#/components/responses/Done"}
         "500": {$ref: "#/components/responses/Error"}
+  /o/{token}:
+    get:
+      tags: [send]
+      summary: The open-tracking image
+      description: |
+        The address FayMail puts in a tracked message. It always answers with the same 1×1 GIF,
+        also for an unknown token, and records an open for a known one. Loads within 10 seconds
+        of the last one count once.
+      security: []
+      parameters:
+        - {name: token, in: path, required: true, schema: {type: string, maxLength: 60}}
+      responses:
+        "200":
+          description: A transparent 1×1 GIF
+          content:
+            image/gif: {}
   /mcp:
     post:
       tags: [mcp]
@@ -407,6 +423,11 @@ paths:
                         default: application/octet-stream
                         description: A type without parameters. multipart and message types are not allowed.
                       content: {type: string, contentEncoding: base64, minLength: 4}
+                track_opens:
+                  type: [boolean, "null"]
+                  description: |
+                    false leaves this message untracked when the mailbox tracks opens. true or omitted
+                    follows the mailbox. Only HTML messages to someone outside the account are tracked.
             example:
               to: [mira@example.net]
               subject: Receipt
@@ -655,6 +676,7 @@ paths:
                 active: {type: boolean}
                 quota_bytes: {type: [integer, "null"], minimum: 1, description: Null removes the mailbox limit.}
                 imap: {type: boolean, description: "Allow IMAP for this mailbox. Omitted keeps the current value. 409 imap_not_enabled when the server offers no IMAP; 409 send_only_mailbox, also for a storage limit, on a send-only address."}
+                track_opens: {type: boolean, description: "Add a 1×1 image to HTML API sends to count when they are opened. Off for new mailboxes. Omitted keeps the current value. 409 open_tracking_unavailable when the server has no public URL."}
                 keep_sent: {type: boolean, description: "Store a copy of each accepted API send in the Sent folder. Copies count toward storage and are skipped when it is full. Omitted keeps the current value, except that turning IMAP on turns copies on. 409 send_only_mailbox on a send-only address."}
       responses: *read
   /v1/admin/mailboxes/{id}/recover:
@@ -1035,6 +1057,26 @@ paths:
       tags: [admin]
       summary: Allow a recipient again
       responses: *read
+  /v1/admin/sends:
+    get:
+      tags: [admin]
+      summary: List the account's sends, newest first
+      description: 25 at a time. has_more is true when older sends exist.
+      parameters:
+        - {name: before, in: query, schema: {type: string, format: uuid}}
+      responses: *read
+  /v1/admin/sends/{id}:
+    parameters: *uuid
+    get:
+      tags: [admin]
+      summary: Follow any send of the account
+      responses:
+        "200":
+          description: The current state
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Send"}
+        default: {$ref: "#/components/responses/Error"}
   /v1/admin/sends/{id}/resolve:
     parameters: *uuid
     post:
@@ -1604,6 +1646,16 @@ components:
         next_attempt_at: {type: [string, "null"], format: date-time}
         subject: {type: [string, "null"], description: "Null once the outcome is final, like reply_to and attachments."}
         reply_to: {type: [string, "null"]}
+        from: {type: string, format: email}
+        track_opens: {type: boolean, description: Whether the message carries the open-tracking image.}
+        opened_at: {type: [string, "null"], format: date-time, description: When the image first loaded.}
+        last_opened_at: {type: [string, "null"], format: date-time}
+        opens: {type: integer, maximum: 1000, description: "Image loads. One send is one message, so with several recipients any of them counts."}
+        open_possibly_automatic:
+          type: boolean
+          description: |
+            The first open came within 30 seconds of delivery. Mail scanners and Apple Mail Privacy
+            Protection load images without a person reading, so treat such opens with care.
         attachments:
           type: [array, "null"]
           items:

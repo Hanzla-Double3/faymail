@@ -7,6 +7,7 @@ mod imports;
 mod mail;
 mod mcp;
 mod notifications;
+mod opens;
 mod people;
 mod platform;
 mod resend_sync;
@@ -477,6 +478,7 @@ pub async fn run() -> anyhow::Result<()> {
     }
     let router = Router::new()
         .route("/healthz", get(healthz))
+        .route("/o/{token}", get(opens::load))
         .route(
             "/mcp",
             post(mcp::handle)
@@ -569,6 +571,8 @@ pub async fn run() -> anyhow::Result<()> {
             post(imports::upload_complete),
         )
         .route("/v1/admin/imports/{id}/start", post(imports::upload_start))
+        .route("/v1/admin/sends", get(opens::sends))
+        .route("/v1/admin/sends/{id}", get(opens::send))
         .route("/v1/admin/server", get(admin::server))
         .route("/v1/admin/callbacks", put(admin::callbacks))
         .route("/v1/admin/suppressions", post(admin::suppress))
