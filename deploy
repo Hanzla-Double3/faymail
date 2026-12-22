@@ -29,10 +29,14 @@ own_edge() { has 'FAY_EDGE=own$'; }
 # IMAP runs only when .env offers it.
 offers_imap() { has 'FAY_ACCESS=.*imap'; }
 
+# Imports from other providers run only when .env turns them on.
+offers_imports() { has 'FAY_IMPORTS=on$'; }
+
 dc() {
     profiles=
     if ! own_edge; then profiles=edge; fi
     if offers_imap; then profiles=${profiles:+$profiles,}imap; fi
+    if offers_imports; then profiles=${profiles:+$profiles,}imports; fi
     export COMPOSE_PROFILES="$profiles"
     # The operator's own Compose file comes last, for example for memory limits.
     override=$(sed -n 's/^FAY_COMPOSE_OVERRIDE=//p' .env | tail -n 1)
@@ -106,6 +110,7 @@ up)
     # Compose leaves the containers of a disabled profile running.
     if own_edge; then dc rm -fs caddy maddy; fi
     if ! offers_imap; then dc rm -fs imap; fi
+    if ! offers_imports; then dc rm -fs import-worker; fi
     dc up -d --remove-orphans
     dc up -d --wait --no-deps --no-recreate api
     if own_edge; then

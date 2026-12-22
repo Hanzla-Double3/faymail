@@ -76,6 +76,13 @@ const ERRORS = {
   folder_has_folders: "Delete the folders inside it first.",
   folder_inside_itself: "A folder cannot go inside itself.",
   folder_name_too_long: "That name is too long for the folders inside it.",
+  imports_off: "This server does not import mail from other providers.",
+  import_running: "This mailbox already has an import running. Finish or cancel it first.",
+  too_many_imports: "This account is running as many imports as it may at once. Finish one first.",
+  import_ended: "This import has ended and its app password was deleted. Start a new import to bring more mail over.",
+  import_preset_unavailable: "That provider cannot be used with an app password yet.",
+  import_checks_limited: "Too many sign-in attempts this hour. Wait a while, then try again.",
+  import_message_unavailable: "The old server did not hand this message over. Try again later, or open it in the old provider.",
   folder_not_found: "That folder no longer exists.",
   not_in_trash: "Move the message to Trash first.",
   send_only_mailbox: "This address only sends. It has no inbox, storage or mail apps, and takes send keys only.",
@@ -135,10 +142,10 @@ const ERRORS = {
   webhook_url_not_allowed: "Use a public https:// address with a hostname, on the standard port.",
 };
 export class ApiError extends Error {
-  constructor(status, code) {
-    super(ERRORS[code] ?? (status === 0 ? "FayMail did not respond. Check your connection and try again."
+  constructor(status, code, body) {
+    super(ERRORS[code] ?? body?.message ?? (status === 0 ? "FayMail did not respond. Check your connection and try again."
       : status === 422 ? ERRORS.invalid_request : "Something went wrong on the server. Try again shortly."));
-    Object.assign(this, { status, code });
+    Object.assign(this, { status, code, body });
   }
 }
 
@@ -158,9 +165,9 @@ export async function request(key, method, path, { body, headers, raw } = {}) {
     throw new ApiError(0);
   }
   if (res.ok) return raw ? res.blob() : res.json();
-  const code = await res.json().then((v) => v.error, () => undefined);
+  const reply = await res.json().catch(() => undefined);
   if (res.status === 401 && key) session.onEnd(key);
-  throw new ApiError(res.status, code);
+  throw new ApiError(res.status, reply?.error, reply);
 }
 
 export function toast(text) {

@@ -27,6 +27,7 @@ Client → loopback HTTP → faymail api → scoped mailbox queries and download
 Browser → loopback HTTP → faymail api → dashboard pages and cookie sessions
 Mail client → TLS on 993 → faymail imap → the same mailbox rows and stored messages
 Mail client → TLS on 465 or STARTTLS on 587 → faymail imap → the same send jobs as the API
+faymail import-worker → TLS on 993 or STARTTLS on 143 → another provider's IMAP server, read only
 PostgreSQL notification jobs → faymail notify-worker → webhook endpoints and browser push services
 ```
 
@@ -95,6 +96,8 @@ The IMAP server is part of FayMail rather than Maddy, so it reads the same rows 
 4. A committed `uploading` row records the object UUID, backend, metadata, size and SHA-256 checksum. The receiver writes the raw message outside the transaction under `mail/{tenant}/{mailbox}/{object}.eml`. The backend is installation-wide. Changing directories or buckets does not migrate existing mail.
 5. The receiver locks the tenant, rechecks duplicates and calls `fay_promote`. A successful promotion locks the mailbox, charges both counters, allocates the next mailbox ID, marks the message `ready` and inserts one `mail_events` row in the same transaction. Only ready messages can sync. Held messages follow the recovery procedure in section 7.
 6. The receiver acknowledges committed or previously stored deliveries. Missing mappings and storage failures return temporary errors. The operator command `cleanup` removes discarded objects and uploads abandoned for more than 24 hours. It leaves ready and held mail intact.
+
+**Imports.** The `import-worker` process claims one import at a time with `fay_claim_import`, which takes a lease, skips imports paused for a password or IMAP turned off, and allows two leases per source host. Before connecting it resolves the host once, requires every address to be public unless the operator listed `host:port` in `FAY_IMPORT_PRIVATE_HOSTS`, and connects only to those addresses: port 993 with TLS, 143 only with STARTTLS, with the platform's root certificates and the hostname for SNI. It opens folders with EXAMINE and fetches with `BODY.PEEK`, so the source is never changed. Each folder keeps its UIDVALIDITY and last UID, so a pass resumes where it stopped and a new UIDVALIDITY starts the folder over, with duplicates caught by `mail.message_id` or by checksum and size. Messages are stored like received mail, outside any transaction, then promoted by `fay_promote_import`, which charges storage and adds packs only when the import allows it but writes no `mail_events`. The app password is sealed with XChaCha20 under the context `import:{tenant}:{import}`; the runtime role cannot select the column and reads it only through `fay_import_secret`, which checks the tenant and an active state. It is deleted on finish, cancel, after 14 days of keeping in step, and by `maintain cleanup` after 30 days. The API emails owners from `fay_import_notices`.
 
 **Retry boundary.** The lab preserved identical raw bytes across queued retries. Phase 3 matches the raw SHA-256 digest, envelope sender and mailbox for 48 hours. This can collapse genuinely identical submissions in that window. A sender-controlled Message-ID alone cannot identify a delivery. Alert on old queue entries and exhaustion before mail expires.
 
@@ -293,6 +296,7 @@ The receiver holds over-quota copies and deliveries to disabled addresses separa
 | 24 · Complete locally · Platform sending through Resend | `FAY_PLATFORM_PROVIDER=resend` sends platform mail through the operator's Resend account, a Resend domain per verified domain | Records shown, readiness, the sending key, signed events kept to platform tenants, 429 waits, refusals alert once and retry, foreign domains untouched, key files private. A live Resend account is still to be tested |
 | 25 · Complete locally · Budget packs | Paid accounts may let FayMail add recipient or storage packs at a limit, up to a monthly cap their owner agrees to; billing reads the packs | Off by default and on paid plans only, owner-only consent stored, packs at the monthly limit and for new mail, the cap refuses, monthly renewal and lapse with notices, billing listing |
 | 26 · Complete locally · Folders and a Sent folder | IMAP folders with special use, APPEND, COPY and MOVE, copies of API sends in Sent, folders in the API and web inbox | Copies count toward storage and stay out of the API and webhooks, nothing partial past the quota, special folders protected, a sent copy once and only with room. Real mail clients are still to be tested |
+| 27 · Complete locally · Import mail over IMAP | Read-only IMAP import with a preview, keeping in step until the move is finished, a list of failed messages, operator switch | Nothing changed at the source, no copies or gaps after a restart, public addresses and TLS only, password sealed and deleted, no webhooks for imported mail. Real providers are still to be tested |
 
 ## 9. Owner decisions
 

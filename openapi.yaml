@@ -805,6 +805,135 @@ paths:
                 cap: {type: [integer, "null"], minimum: 1, maximum: 100}
                 consent: {type: boolean}
       responses: *read
+  /v1/admin/imports/presets:
+    get:
+      tags: [admin]
+      summary: List the providers an import can start from
+      description: "`enabled` is false when this server does not run imports (FAY_IMPORTS, and on hosted servers the operator's switch). Each preset has `host`, `port`, a `note`, a `help` link for app passwords and an `imap_help` link. `available` is false for providers that no longer accept app passwords. `per_account` is how many imports may run at once."
+      responses: *read
+  /v1/admin/mailboxes/{id}/imports/check:
+    post:
+      tags: [admin]
+      summary: Sign in to the old server and preview an import
+      description: "Nothing is stored. Returns `folders` (each with `source`, `name`, `target`, `target_name`, `special`, `selected`, `skipped`, `messages`, `bytes`) in the order they are copied, and `storage` (`free_bytes`, and `packs` when budget packs could add room). 422 with `error` import_login_failed, import_imap_off, import_provider_limit, import_server_refused, import_certificate or import_unreachable, a `message` to show, the provider's `help` link and the server's `detail`. 409 imports_off, send_only_mailbox or import_preset_unavailable. 429 import_checks_limited after 20 sign-ins an hour."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: &import_source
+              type: object
+              additionalProperties: false
+              required: [preset, username, password]
+              properties:
+                preset: {enum: [gmail, yahoo, aol, icloud, fastmail, zoho, outlook, other]}
+                host: {type: string, description: "Only for `other`: the IMAP server's name. Private and loopback addresses are refused."}
+                port: {enum: [993, 143], description: "Only for `other`. 143 requires STARTTLS."}
+                username: {type: string, maxLength: 320}
+                password: {type: string, writeOnly: true, maxLength: 1024, description: An app password. Stored encrypted while the import runs, never returned.}
+      responses: *read
+  /v1/admin/mailboxes/{id}/imports:
+    get:
+      tags: [admin]
+      summary: The mailbox's imports, newest first
+      responses: *read
+    post:
+      tags: [admin]
+      summary: Start an import
+      description: "Signs in again and copies the chosen folders in the background, then checks the old mailbox every 10 minutes until it is finished. Imported mail creates no webhook or push events. Folders missing from `folders` keep their default choice (Junk and Trash off). `use_packs` lets this import add storage packs within the account's cap; otherwise it pauses when storage is full. 201 with the import. 409 import_running when the mailbox has one, too_many_imports at the account's limit. Sign-in failures as for check."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [preset, username, password]
+              properties:
+                preset: {enum: [gmail, yahoo, aol, icloud, fastmail, zoho, outlook, other]}
+                host: {type: string, description: "Only for `other`: the IMAP server's name. Private and loopback addresses are refused."}
+                port: {enum: [993, 143], description: "Only for `other`. 143 requires STARTTLS."}
+                username: {type: string, maxLength: 320}
+                password: {type: string, writeOnly: true, maxLength: 1024, description: An app password. Stored encrypted while the import runs, never returned.}
+                folders:
+                  type: array
+                  items:
+                    type: object
+                    additionalProperties: false
+                    required: [source, selected]
+                    properties:
+                      source: {type: string}
+                      selected: {type: boolean}
+                use_packs: {type: boolean}
+      responses: *read
+  /v1/admin/imports/{id}:
+    get:
+      tags: [admin]
+      summary: An import's progress
+      description: "`state` is copying, syncing, finishing, paused, done, failed or cancelled. `reason` explains a pause or the end: quota, provider_limit, login, imap_off, mailbox, expired. `folders` has counts of messages `imported`, `present` (already here) and `failed`. `failures` counts messages that could not be copied. `password_kept` is true while the app password is stored; `password_deleted_by` is when it will be deleted if the move is not finished."
+      responses: *read
+    delete:
+      tags: [admin]
+      summary: Cancel an import
+      description: The app password is deleted at once. Mail already copied stays. 409 import_ended when it has already ended.
+      responses: *read
+  /v1/admin/imports/{id}/failures:
+    get:
+      tags: [admin]
+      summary: Messages that could not be copied
+      description: "Each with `failure_id`, `folder`, `date`, `subject`, `size_bytes`, `kind` (unreadable or too_large), `error` and `retry` (true while waiting to be tried again)."
+      responses: *read
+  /v1/admin/imports/{id}/failures/{failure}/message:
+    get:
+      tags: [admin]
+      summary: Download a failed message from the old server
+      description: "Fetches the message again while the import still holds the password: the whole message, or its headers when the old server will not hand over more (header X-FayMail-Partial: headers). 409 import_message_unavailable when the old server sends nothing, import_ended after the password is deleted."
+      responses:
+        "200":
+          description: The message.
+          content:
+            message/rfc822: {}
+  /v1/admin/imports/{id}/retry:
+    post:
+      tags: [admin]
+      summary: Try failed messages again on the next pass
+      description: Without a body, every unreadable message. Too-large messages are not retried.
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                failure_ids: {type: array, items: {type: string, format: uuid}}
+      responses: *read
+  /v1/admin/imports/{id}/resume:
+    post:
+      tags: [admin]
+      summary: Run the next pass now
+      description: Ends a wait for the provider's limits or for storage. An import paused for a refused password needs a new one instead.
+      responses: *read
+  /v1/admin/imports/{id}/finish:
+    post:
+      tags: [admin]
+      summary: Finish the move
+      description: One last pass for mail that still reached the old mailbox, then the app password is deleted. Unless finished, the password is deleted 14 days after the first copy, and every password after 30 days.
+      responses: *read
+  /v1/admin/imports/{id}/password:
+    put:
+      tags: [admin]
+      summary: Enter a new app password
+      description: Tried before it is kept, then a pause for a refused password or IMAP being off ends. Sign-in failures as for check.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [password]
+              properties:
+                password: {type: string, writeOnly: true, maxLength: 1024}
+      responses: *read
   /v1/admin/callbacks:
     put:
       tags: [admin]
@@ -1157,6 +1286,7 @@ paths:
                 hold_min_complaints: {type: integer, minimum: 1, maximum: 1000, default: 2, description: "Complaints needed before the complaint check applies."}
                 alert_email: {type: [string, "null"], maxLength: 320, description: "Told by email about every automatic hold, through the system send key."}
                 packs_enabled: {type: boolean, description: "Budget packs. Off by default; applies only to accounts on a paid (custom) plan whose owner chose a cap."}
+                imports_enabled: {type: boolean, description: "Importing mail from other providers over IMAP. Off by default. Also needs FAY_IMPORTS=on and the import worker."}
                 pack_recipients: {type: integer, minimum: 1, maximum: 10000000, description: Recipients in one pack.}
                 pack_recipients_price: {type: [string, "null"], maxLength: 40, description: A price label shown to owners. FayMail does not charge.}
                 pack_storage_bytes: {type: integer, minimum: 1048576, maximum: 1099511627776}
