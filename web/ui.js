@@ -189,12 +189,12 @@ export function toast(text) {
   setTimeout(() => node.remove(), 5000);
 }
 
-/** Ask before something that is hard to undo. Resolves to true or false. */
-export function confirm({ title, text, action, danger }) {
+/** Ask before something that is hard to undo. Resolves to true or false. `extra` adds a choice. */
+export function confirm({ title, text, action, danger, extra }) {
   return new Promise((resolve) => {
     const box = h("dialog", { class: "box", "aria-labelledby": "confirm-title" },
       h("h2", { id: "confirm-title" }, title),
-      h("p", { class: "mt-2 text-muted" }, text),
+      h("p", { class: "mt-2 text-muted" }, text), extra,
       h("div", { class: "mt-5 flex justify-end gap-2" },
         h("button", { class: "btn", onclick: () => box.close() }, "Cancel"),
         h("button", { class: "btn " + (danger ? "btn-danger" : "btn-primary"), onclick: () => box.close("yes") }, action)));
@@ -361,6 +361,9 @@ export const badge = (text, kind) => h("span", { class: "badge" + (kind ? " badg
 export const scheduled = (s) => s.status === "queued" && s.send_at != null && new Date(s.send_at) > new Date();
 /** A send's badge. */
 export const sendStatus = (s) => scheduled(s) ? badge("Scheduled", "info") : status(s.status);
+/** Delivery of one recipient. A message that never left has no report to wait for. */
+export const delivery = (s, r) => r.delivery ? status(r.delivery)
+  : h("span", { class: "text-muted" }, s.status === "cancelled" ? "Not sent" : "No report yet");
 /** Asks, then cancels a waiting send. True once it is cancelled. */
 export async function cancelSend(work) {
   if (!await confirm({ title: "Cancel this message?", text: "It will not be sent, and its content is removed.", action: "Cancel message", danger: true })) return false;

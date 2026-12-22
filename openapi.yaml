@@ -640,7 +640,8 @@ paths:
     delete:
       tags: [admin]
       summary: Take away a person's access to this tenant
-      description: Their sign-in stays for any other tenant. 409 cannot_remove_self.
+      description: "Their sign-in stays for any other tenant. The reply has `removed`, and `scheduled` and `cancelled` as when revoking a key. 409 cannot_remove_self."
+      parameters: [{$ref: "#/components/parameters/CancelScheduled"}]
       responses: *read
   /v1/admin/people/{id}/link:
     parameters: *person
@@ -893,6 +894,8 @@ paths:
     delete:
       tags: [admin]
       summary: Revoke a key and end its sessions
+      description: "Mail the key scheduled is still sent unless cancel_scheduled is true. The reply has `revoked`, `scheduled` (messages that will still be sent) and `cancelled`. Revoking a key again with cancel_scheduled=true cancels them later."
+      parameters: [{$ref: "#/components/parameters/CancelScheduled"}]
       responses: *read
   /v1/admin/relay:
     put:
@@ -1209,7 +1212,7 @@ paths:
     post:
       tags: [admin]
       summary: Cancel any waiting send of the account
-      description: Like /v1/send/{id}/cancel. Revoking a key does not cancel what it scheduled.
+      description: Like /v1/send/{id}/cancel. Revoking a key cancels what it scheduled only when asked to.
       responses: *read
   /v1/admin/sends/{id}/resolve:
     parameters: *uuid
@@ -1696,6 +1699,7 @@ components:
       name: X-FayMail-Key
       description: Key ID that selects one of the browser's session cookies.
   parameters:
+    CancelScheduled: {name: cancel_scheduled, in: query, schema: {type: boolean, default: false}, description: Also cancel their scheduled messages that are still waiting.}
     Uuid: {name: id, in: path, required: true, schema: {type: string, format: uuid}}
     Email: {name: id, in: path, required: true, schema: {type: string, pattern: "^[0-9]+$"}}
   responses:

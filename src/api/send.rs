@@ -754,21 +754,55 @@ pub(super) async fn withdraw(
         "cancelled" => return Ok(json!({"id":id,"status":"cancelled"})),
         _ => return Err(Error(StatusCode::CONFLICT, "send_not_waiting")),
     }
+    drop_queued(tx, tenant, &[id]).await?;
+    Ok(json!({"id":id,"status":"cancelled"}))
+}
+
+/// Cancels queued sends the caller has locked, after the tenant.
+async fn drop_queued(tx: &mut Tx, tenant: Uuid, sends: &[Uuid]) -> Result<(), Error> {
     sqlx::query(
         "WITH gone AS (UPDATE sends SET status='cancelled',error=NULL,content=NULL,updated_at=clock_timestamp()
-            WHERE tenant_id=$1 AND send_id=$2 RETURNING created_at,cardinality(recipients)+cardinality(bcc) AS n)
+            WHERE tenant_id=$1 AND send_id=ANY($2) AND status='queued'
+            RETURNING created_at AT TIME ZONE 'UTC' AS made,cardinality(recipients)+cardinality(bcc) AS n)
         UPDATE tenants t SET
-            sent_recipients=CASE WHEN t.sent_on=(gone.created_at AT TIME ZONE 'UTC')::date
-                THEN greatest(t.sent_recipients-gone.n,0) ELSE t.sent_recipients END,
-            month_recipients=CASE WHEN t.sent_month=date_trunc('month',gone.created_at AT TIME ZONE 'UTC')::date
-                THEN greatest(t.month_recipients-gone.n,0) ELSE t.month_recipients END
-        FROM gone WHERE t.tenant_id=$1",
+            sent_recipients=greatest(t.sent_recipients-(SELECT coalesce(sum(n),0) FROM gone WHERE made::date=t.sent_on),0),
+            month_recipients=greatest(t.month_recipients
+                -(SELECT coalesce(sum(n),0) FROM gone WHERE date_trunc('month',made)::date=t.sent_month),0)
+        WHERE t.tenant_id=$1",
     )
     .bind(tenant)
-    .bind(id)
+    .bind(sends)
     .execute(&mut **tx)
     .await?;
-    Ok(json!({"id":id,"status":"cancelled"}))
+    Ok(())
+}
+
+/// The scheduled sends that keys just revoked leave behind, cancelled if asked.
+/// Revoke first: a request holds its key's row until it commits, so none can
+/// add a send after this looked. That is also the lock order of queueing.
+pub(super) async fn left_behind(
+    tx: &mut Tx,
+    tenant: Uuid,
+    keys: &[Uuid],
+    cancel: bool,
+) -> Result<Value, Error> {
+    sqlx::query("SELECT 1 FROM tenants WHERE tenant_id=$1 FOR UPDATE")
+        .bind(tenant)
+        .fetch_one(&mut **tx)
+        .await?;
+    let waiting: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT send_id FROM sends WHERE tenant_id=$1 AND key_id=ANY($2) AND status='queued'
+        AND send_at IS NOT NULL ORDER BY send_id FOR UPDATE",
+    )
+    .bind(tenant)
+    .bind(keys)
+    .fetch_all(&mut **tx)
+    .await?;
+    if !cancel {
+        return Ok(json!({"scheduled":waiting.len(),"cancelled":0}));
+    }
+    drop_queued(tx, tenant, &waiting).await?;
+    Ok(json!({"scheduled":0,"cancelled":waiting.len()}))
 }
 
 pub(super) async fn cancel(mut g: Grant, Path(id): Path<Uuid>) -> Reply {

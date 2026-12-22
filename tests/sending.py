@@ -648,6 +648,20 @@ def scheduled_sends(admin, mailbox, alice, orders):
     call(admin, "POST", f"admin/sends/{left}/cancel")
     assert "send.cancelled" in [a["action"] for a in call(admin, "GET", "admin")["audit"]]
 
+    # Revoking a key counts its scheduled mail, and cancels it only when asked.
+    leaked = call(admin, "POST", "admin/keys", {"mailbox_id": mailbox, "scope": "mail:send"})
+    jobs = [submit(leaked["token"], f"leak-{n}", send_at=at(days=5)) for n in range(3)]
+    kept = submit(alice, "kept-scheduled", send_at=at(days=5))
+    assert call(admin, "GET", "admin")["scheduled"][leaked["key_id"]] == 3
+    before = used()
+    path = "admin/keys/" + leaked["key_id"]
+    assert call(admin, "DELETE", path) == {"revoked": True, "scheduled": 3, "cancelled": 0}
+    assert {call(alice, "GET", "send/" + j)["status"] for j in jobs} == {"queued"}
+    assert call(admin, "DELETE", path + "?cancel_scheduled=true") == {"revoked": True, "scheduled": 0, "cancelled": 3}
+    assert {call(alice, "GET", "send/" + j)["status"] for j in jobs} == {"cancelled"}
+    assert used() == tuple(n - 3 for n in before), (before, used())
+    assert call(alice, "POST", f"send/{kept}/cancel")["status"] == "cancelled"
+
     # Suppressions and a pause are checked again when the send is due.
     blocked = submit(alice, "blocked-later", to=["later@c.test"], send_at=at(days=1))
     paused = submit(alice, "paused-later", send_at=at(days=1))

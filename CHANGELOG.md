@@ -4,7 +4,7 @@ Each release's notes are on its [GitHub release](https://github.com/Hanzla-Doubl
 
 ## 0.1.28
 
-Scheduled sends ([Phase 33](PHASES.md)): `send_at` on sends and batches, and cancelling a waiting send. Adds migration 0032 and the send status `cancelled`, which send webhooks can now report. After a rollback to 0.1.27, scheduled sends still go out on time but cannot be cancelled.
+Scheduled sends ([Phase 33](PHASES.md)): `send_at` on sends and batches, and cancelling a waiting send. Revoking a key or removing a person returns how many of their scheduled messages remain and can cancel them. Adds migration 0032 and the send status `cancelled`, which send webhooks can now report. After a rollback to 0.1.27, scheduled sends still go out on time but cannot be cancelled.
 
 ## 0.1.27
 

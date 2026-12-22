@@ -106,10 +106,11 @@ const TOOLS: &[Tool] = &[
     Tool {
         name: "revoke_key",
         scope: "admin",
-        description: "DESTRUCTIVE: revokes a key at once. Apps using it stop working. Confirm with the user first.",
+        description: "DESTRUCTIVE: revokes a key at once. Apps using it stop working. The result counts messages it scheduled that will still be sent; cancel_scheduled cancels them. Confirm with the user first.",
         schema: || {
             json!({"type":"object","required":["key_id"],"additionalProperties":false,
-            "properties":{"key_id":{"type":"string","format":"uuid"}}})
+            "properties":{"key_id":{"type":"string","format":"uuid"},
+            "cancel_scheduled":{"type":"boolean","default":false}}})
         },
         read_only: false,
         destructive: true,
@@ -403,7 +404,10 @@ async fn run(
                 app,
                 auth,
                 Method::DELETE,
-                &format!("/v1/admin/keys/{id}"),
+                &format!(
+                    "/v1/admin/keys/{id}?cancel_scheduled={}",
+                    args["cancel_scheduled"].as_bool().unwrap_or(false)
+                ),
                 None,
                 None,
             )

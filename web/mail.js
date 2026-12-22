@@ -1,6 +1,6 @@
 // Inbox, sent mail and compose.
 import {
-  ask, bones, button, bytes, cancelSend, confirm, disclosure, field, form, h, icon, mailHtml, page, reason, request, scheduled, sendStatus, status, statusName, table, toast, when, workerUrl,
+  ask, bones, button, bytes, cancelSend, confirm, delivery, disclosure, field, form, h, icon, mailHtml, page, reason, request, scheduled, sendStatus, status, statusName, table, toast, when, workerUrl,
 } from "./ui.js";
 
 const draft = {};
@@ -514,7 +514,7 @@ async function sent(box, [open]) {
         h("p", {}, scheduled(job) ? ["This message will be sent ", when(job.send_at, true), "."] : EXPLAIN[job.status]),
         job.error && h("p", { class: "font-medium" }, reason(job.error), job.smtp_code && ` (SMTP ${job.smtp_code})`)),
       table(["Recipient", "Delivery", "Updated"], job.recipients.map((r) => [h("span", {}, h("span", { class: "break-all" }, r.address), r.type === "cc" && h("span", { class: "badge ml-2" }, "Cc")),
-        r.delivery ? status(r.delivery) : h("span", { class: "text-muted" }, "No report yet"), r.updated_at ? when(r.updated_at) : "–"])),
+        delivery(job, r), r.updated_at ? when(r.updated_at) : "–"])),
       job.reply_to && h("p", { class: "text-muted" }, "Replies go to ", h("span", { class: "text-ink break-all" }, job.reply_to)),
       job.attachments?.length > 0 && h("section", { class: "space-y-2" }, h("h3", {}, "Attachments"),
         h("ul", { class: "space-y-1" }, job.attachments.map((f) => h("li", {}, h("span", { class: "break-all" }, f.name), " ", h("span", { class: "hint" }, bytes(f.size_bytes))))),

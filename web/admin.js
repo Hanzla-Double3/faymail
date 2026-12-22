@@ -1,6 +1,6 @@
 // Tenant administration. Every page reads one overview and reloads after changes.
 import {
-  ApiError, badge, button, bytes, cancelSend, confirm, copyButton, field, form, h, on, page, reason, request, scheduled, secret, section, seen, sendStatus, status, table, toast, when,
+  ApiError, badge, button, bytes, cancelSend, confirm, copyButton, delivery, field, form, h, on, page, reason, request, scheduled, secret, section, seen, sendStatus, status, table, toast, when,
 } from "./ui.js";
 import { prompt, records } from "./assist.js";
 import { providerName, providerSection, relayStatus, reportsSection, serverCard } from "./providers.js";
@@ -301,7 +301,7 @@ function mailbox(key, box, d, { base, call, change, signIn }, imported) {
   };
 
   const keys = section("Keys", box.receives ? "Each key opens this mailbox only. Reading and sending use separate keys." : "Send keys for this address. It has no mail to read.",
-    keyTable(d.keys.filter((k) => k.mailbox_id === box.mailbox_id && live(k)), null, { change }), h("h3", { class: "pt-2" }, "Create a key"), issueForm([box], call, signIn));
+    keyTable(d.keys.filter((k) => k.mailbox_id === box.mailbox_id && live(k)), null, { change, data: d }), h("h3", { class: "pt-2" }, "Create a key"), issueForm([box], call, signIn));
   const toggle = box.active
     ? section("Disable this " + (box.receives ? "mailbox" : "address"), box.receives ? "Its keys stop working. New mail is held until you enable it again." : "Its keys stop working until you enable it again.",
       button(box.receives ? "Disable mailbox" : "Disable address", async () => {
@@ -440,7 +440,7 @@ function sendPage(base, s, { call, reload }) {
     h("div", { class: "mb-8 space-y-4" }, facts, stop),
     !scheduled(s) && s.status !== "cancelled" && tracked,
     section("Recipients", null, table(["Recipient", "Type", "Delivery", "Updated"], s.recipients.map((r) => [
-      h("span", { class: "break-all" }, r.address), r.type.toUpperCase(), r.delivery ? status(r.delivery) : h("span", { class: "text-muted" }, "No report"),
+      h("span", { class: "break-all" }, r.address), r.type.toUpperCase(), delivery(s, r),
       r.updated_at ? when(r.updated_at) : "–"])))) };
 }
 
@@ -484,14 +484,28 @@ function imapSection(box, d, { call, change, settings }) {
     shown);
 }
 
-function keyTable(keys, d, { change }) {
+/**
+ * Asks before keys stop working, and whether mail they scheduled goes too.
+ * `remove` gets the query to add to the request.
+ */
+async function endAccess(ask, count, remove) {
+  const messages = (n) => `${n} scheduled message${n === 1 ? "" : "s"}`;
+  const tick = count > 0 && h("input", { type: "checkbox", checked: true, class: "mt-1 shrink-0" });
+  if (!await confirm({ ...ask, danger: true, extra: tick && h("label", { class: "mt-4 flex items-start gap-3" }, tick,
+    h("span", {}, h("span", { class: "block font-medium" }, `Also cancel ${messages(count)}`),
+      h("span", { class: "text-muted" }, "Otherwise they are still sent at their time."))) })) return;
+  const r = await remove(tick && tick.checked ? "?cancel_scheduled=true" : "");
+  if (r.cancelled) toast(`${messages(r.cancelled)} cancelled`);
+  if (r.scheduled) toast(`${messages(r.scheduled)} will still be sent`);
+}
+const scheduledBy = (d, ids) => ids.reduce((n, id) => n + (d.scheduled[id] ?? 0), 0);
+
+function keyTable(keys, d, { change, data = d }) {
   return table(["Key", "Access", ...(d ? ["Mailbox"] : []), "Last used", "Expires", ""], keys.map((k) => [
     h("span", { class: "code" }, k.prefix + "…"), access(k), ...(d ? [k.mailbox_id ? addressOf(d, k.mailbox_id) : "All settings"] : []), when(k.last_used_at),
     k.expires_at ? when(k.expires_at) : "Never",
-    live(k) ? button("Revoke", async () => {
-      if (await confirm({ title: "Revoke this key?", text: "Anything using it stops working at once, including dashboard sessions and push devices. This cannot be undone.", action: "Revoke key", danger: true }))
-        await change("Key revoked", "DELETE", "/keys/" + k.key_id);
-    }, "btn-danger") : badge(k.revoked_at ? "Revoked" : "Expired")]), "No keys yet.");
+    live(k) ? button("Revoke", () => endAccess({ title: "Revoke this key?", text: "Anything using it stops working at once, including dashboard sessions and push devices. This cannot be undone.", action: "Revoke key" },
+      scheduledBy(data, [k.key_id]), (query) => change("Key revoked", "DELETE", `/keys/${k.key_id}${query}`)), "btn-danger") : badge(k.revoked_at ? "Revoked" : "Expired")]), "No keys yet.");
 }
 
 function issueForm(boxes, call, signIn) {
@@ -594,11 +608,9 @@ async function people(key, _, { reload }) {
           text: "Do this only if you are sure it is them and they can't get codes. They will sign in with their password alone until they turn it on again, and they are emailed about it." }))
           await change("Two-step sign-in turned off", "DELETE", `/people/${p.identity_id}/two-factor`);
       }),
-      !p.key_ids.includes(key.key_id) && button("Remove", async () => {
-        if (await confirm({ title: `Remove ${p.email}?`, danger: true, action: "Remove",
-          text: p.admin ? "They can no longer manage this tenant. Their sign-in still opens any other account." : "They can no longer sign in to this mailbox, in the dashboard or in mail apps." }))
-          await change("Removed", "DELETE", `/people/${p.identity_id}`);
-      }))];
+      !p.key_ids.includes(key.key_id) && button("Remove", () => endAccess({ title: `Remove ${p.email}?`, action: "Remove",
+          text: p.admin ? "They can no longer manage this tenant. Their sign-in still opens any other account." : "They can no longer sign in to this mailbox, in the dashboard or in mail apps." },
+        scheduledBy(d, p.key_ids), (query) => change("Removed", "DELETE", `/people/${p.identity_id}${query}`))))];
   const add = async (body, who, form) => {
     const value = await call("POST", "/people", body);
     form.reset();

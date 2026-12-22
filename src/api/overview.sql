@@ -11,6 +11,8 @@ SELECT jsonb_build_object(
   'callbacks', (SELECT coalesce(jsonb_agg(c),'[]') FROM
     (SELECT provider,topic_arn,updated_at FROM callback_settings) c),
   'sends', (SELECT coalesce(jsonb_object_agg(status,n),'{}') FROM (SELECT status,count(*) AS n FROM sends GROUP BY status) s),
+  'scheduled', (SELECT coalesce(jsonb_object_agg(key_id,n),'{}') FROM
+    (SELECT key_id,count(*) AS n FROM sends WHERE status='queued' AND send_at IS NOT NULL GROUP BY key_id) s),
   'unresolved_sends', (SELECT coalesce(jsonb_agg(u),'[]') FROM
     (SELECT send_id,mailbox_id,recipients,attempts,smtp_code,updated_at FROM sends WHERE status='unknown' ORDER BY updated_at LIMIT 50) u),
   'webhooks', (SELECT coalesce(jsonb_agg(w),'[]') FROM
