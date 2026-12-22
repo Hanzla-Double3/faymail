@@ -421,9 +421,51 @@ function filePicker(mail) {
   return h("div", { class: "space-y-2" }, list, problem, h("div", { class: "flex flex-wrap items-center gap-3" }, add, pick, total));
 }
 
+/** A date in this browser's time zone, as a datetime-local field wants it. */
+const localInput = (date) => new Date(date - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+const zoned = new Intl.DateTimeFormat(undefined, { weekday: "long", day: "numeric", month: "long", year: "numeric", hour: "numeric", minute: "2-digit", timeZoneName: "shortOffset" });
+const zoneName = Intl.DateTimeFormat().resolvedOptions().timeZone;
+
+/**
+ * "Send later" beside Send. The chosen time stays in the draft as local time,
+ * and is always shown with its time zone. `label` renames the Send button.
+ */
+function schedule(mail, label) {
+  const slot = h("div", { hidden: true });
+  const open = h("button", { type: "button", class: "btn", onclick: () => {
+    const start = new Date();
+    start.setDate(start.getDate() + 1);
+    start.setHours(9, 0, 0, 0);
+    mail.send_at = localInput(start);
+    draw();
+    slot.querySelector("input").focus();
+  } }, icon("log"), "Send later");
+  const draw = () => {
+    open.hidden = !!mail.send_at;
+    slot.hidden = !mail.send_at;
+    label(mail.send_at ? "Schedule" : "Send");
+    if (!mail.send_at) return slot.replaceChildren();
+    const now = Date.now();
+    const when = h("p", { class: "font-medium", "aria-live": "polite" });
+    const tell = () => {
+      const at = new Date(mail.send_at);
+      when.textContent = isNaN(at) ? "Choose a date and time." : zoned.format(at);
+    };
+    slot.replaceChildren(h("div", { class: "notice space-y-3" },
+      field({ label: "Send at", type: "datetime-local", value: mail.send_at, required: true, class: "input w-auto max-w-full",
+        min: localInput(new Date(now)), max: localInput(new Date(now + 30 * 86400000)),
+        hint: `In your time zone${zoneName ? `, ${zoneName.replaceAll("_", " ")}` : ""}. Up to 30 days ahead. You can cancel it in the send log until then.`,
+        oninput: (e) => { mail.send_at = e.target.value || " "; tell(); } }),
+      when,
+      h("button", { type: "button", class: "btn", onclick: () => { mail.send_at = ""; draw(); open.focus(); } }, "Send now instead")));
+    tell();
+  };
+  return { slot, open, draw };
+}
+
 async function compose(box) {
   const key = box.send;
-  const mail = draft[box.id] ??= { to: "", cc: "", reply_to: "", subject: "", text: "", files: [], id: crypto.randomUUID() };
+  const mail = draft[box.id] ??= { to: "", cc: "", reply_to: "", subject: "", text: "", files: [], send_at: "", id: crypto.randomUUID() };
   const keep = (name) => ({ name, value: mail[name], oninput: (e) => { mail[name] = e.target.value; } });
   /** A field that starts as a button, unless the draft already uses it. */
   const optional = (label, name, hint) => {
@@ -441,8 +483,9 @@ async function compose(box) {
   const [cc, openCc] = optional("Cc", "cc", "Separate addresses with commas. Everyone sees these too.");
   const [replyTo, openReplyTo] = optional("Reply-To", "reply_to", `One address. Replies go there instead of ${box.address}.`);
   const split = (text) => text.split(/[,;\s]+/).filter(Boolean);
+  const later = schedule(mail, (text) => { node.querySelector("[data-send]").textContent = text; });
   const node = form({
-    wide: true, action: "Send",
+    wide: true, action: h("span", { "data-send": true }, "Send"), extra: later.open,
     fields: [
       h("p", {}, h("span", { class: "text-muted" }, "From "), box.address),
       field({ label: "To", ...keep("to"), required: true, autocomplete: "off", inputmode: "email",
@@ -452,6 +495,7 @@ async function compose(box) {
       field({ label: "Subject", ...keep("subject"), required: true, maxlength: "900" }),
       field({ label: "Message", ...keep("text"), required: true, rows: "14" }),
       filePicker(mail),
+      later.slot,
     ],
     save: async () => {
       const copies = split(mail.cc), reply = mail.reply_to.trim();
@@ -461,7 +505,8 @@ async function compose(box) {
         // The same ID after a lost response returns the first job, so nothing is sent twice.
         const job = await request(key, "POST", "send", { headers: { "Idempotency-Key": mail.id }, body: {
           to: split(mail.to), ...(copies.length && { cc: copies }), ...(reply && { reply_to: reply }),
-          subject: mail.subject, text: mail.text, ...(attachments.length && { attachments }) } });
+          subject: mail.subject, text: mail.text, ...(attachments.length && { attachments }),
+          ...(mail.send_at && { send_at: new Date(mail.send_at).toISOString() }) } });
         delete draft[box.id];
         location.hash = `#/mail/${box.id}/sent/${job.id}`;
       } catch (e) {
@@ -470,6 +515,7 @@ async function compose(box) {
       }
     },
   });
+  later.draw();
   return { node: h("div", { class: "max-w-3xl" }, page("New message", node)) };
 }
 
