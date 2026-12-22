@@ -1,6 +1,6 @@
 // Inbox, sent mail and compose.
 import {
-  ask, bones, button, bytes, confirm, field, form, h, icon, mailHtml, page, reason, request, status, statusName, table, toast, when, workerUrl,
+  ask, bones, button, bytes, confirm, disclosure, field, form, h, icon, mailHtml, page, reason, request, status, statusName, table, toast, when, workerUrl,
 } from "./ui.js";
 
 const draft = {};
@@ -94,6 +94,7 @@ const folderName = (f) => f?.id ? f.display_name : "Inbox";
 const INDENT = ["", "ml-4", "ml-8", "ml-12"];
 // Sent, Drafts and Trash hold read mail by nature. Their counts would only distract.
 const counted = (f) => f.unseen > 0 && !["sent", "drafts", "trash"].includes(f.special);
+const unread = (f) => counted(f) && h("span", { class: "text-[12px] text-muted tabular-nums" }, h("span", { class: "sr-only" }, ", unread: "), String(f.unseen));
 
 async function newFolder(box) {
   await ask({ title: "New folder", label: "Name", action: "Create folder", hint: "Use / to put it inside another folder, as in Receipts/2026.",
@@ -115,15 +116,23 @@ export function mailNav(box, path) {
   if (box.read) {
     const folders = known[box.id];
     if (!folders) loadFolders(box);
-    for (const f of folders?.length ? ordered(folders) : [{ id: null, display_name: "INBOX", unseen: 0 }]) {
+    const entry = (f) => {
       const nested = f.id && !f.special ? Math.min(f.display_name.split("/").length - 1, 3) : 0;
       const node = link(folderHref(box, f.id), f.id ? f.display_name.split("/").at(-1) : "Inbox", f.id ? SPECIAL[f.special]?.[0] ?? "folder" : "box",
-        here && shown === (f.id ?? null),
-        counted(f) && h("span", { class: "text-[12px] text-muted tabular-nums" }, h("span", { class: "sr-only" }, ", unread: "), String(f.unseen)));
+        here && shown === (f.id ?? null), unread(f));
       if (nested) node.classList.add(INDENT[nested]);
-      items.push(node);
-    }
-    if (folders?.length) items.push(h("button", { type: "button", class: "nav w-full text-muted", onclick: () => newFolder(box) }, icon("plus"), "New folder"));
+      return node;
+    };
+    const all = folders?.length ? ordered(folders) : [{ id: null, display_name: "INBOX", unseen: 0 }];
+    items.push(...all.filter((f) => !f.id || f.special).map(entry));
+    // Folders people made fold away, so many mailboxes stay easy to scan.
+    const own = all.filter((f) => f.id && !f.special);
+    const add = h("button", { type: "button", class: "nav w-full text-muted", onclick: () => newFolder(box) }, icon("plus"), "New folder");
+    if (own.length) {
+      const waiting = own.reduce((n, f) => n + (counted(f) ? f.unseen : 0), 0);
+      items.push(...disclosure("folders:" + box.id, "Folders", [...own.map(entry), add],
+        { kind: "list", open: here && own.some((f) => f.id === shown), extra: waiting > 0 && unread({ unseen: waiting }) }));
+    } else if (folders?.length) items.push(add);
   }
   items.push(box.send && link(`#/mail/${box.id}/sent`, "Send log", "log", path.startsWith(`#/mail/${box.id}/sent`)));
   return items.filter(Boolean);
@@ -305,12 +314,13 @@ function actions(box, mail, { folder, folders, special, done }) {
     }
   } }, h("option", { value: "-", disabled: true, selected: true }, "Move to…"), targets.map((f) => h("option", { value: f.id ?? "" }, folderName(f))));
   return [
-    archive && here !== archive.id && button("Archive", () => move(archive.id, "Archived"), "", "archive"),
     pick,
     button("Mark unread", async () => {
       await request(key, "PUT", `mail/${mail.id}/seen`, { body: { seen: false } });
       await done("Marked unread");
     }, "", "unread"),
+    // Already in Archive, the button would do nothing.
+    archive && here !== archive.id && button("Archive", () => move(archive.id, "Archived"), "", "archive"),
     trash && here === trash.id
       ? button("Delete forever", async () => {
         if (!await confirm({ title: "Delete this message for good?", text: "It is removed for every mail app too. This cannot be undone.", action: "Delete", danger: true })) return;

@@ -51,6 +51,7 @@ const PATHS = {
   move: "M3 6h6l2 2h10v11H3zM10 13.5h6M13 10.5l3 3-3 3",
   unread: "M3 6h18v12H3zM3 7l9 6 9-6",
   log: "M12 3a9 9 0 100 18 9 9 0 000-18zM12 7v5l3 3",
+  chevron: "M6 9l6 6 6-6",
 };
 export function icon(name) {
   const ns = "http://www.w3.org/2000/svg";
@@ -181,6 +182,38 @@ export function confirm({ title, text, action, danger }) {
     document.body.append(box);
     box.showModal();
   });
+}
+
+/** Whether a sidebar section is folded. Kept in this browser only. */
+export function folded(id, value) {
+  try {
+    if (value === undefined) return localStorage.getItem("fold:" + id) === "1";
+    if (value) localStorage.setItem("fold:" + id, "1"); else localStorage.removeItem("fold:" + id);
+  } catch {
+    // Private windows may refuse storage. Sections then start open.
+  }
+  return false;
+}
+
+/** A heading that folds what follows it. `open` wins over a remembered fold. */
+export function disclosure(id, label, children, { open = false, kind = "heading", extra } = {}) {
+  const shut = !open && folded(id) !== (kind !== "heading");
+  const body = h("div", { id: "fold-" + id, hidden: shut }, children);
+  const chevron = icon("chevron");
+  chevron.classList.toggle("-rotate-90", shut);
+  const toggle = h("button", { type: "button", "aria-expanded": String(!shut), "aria-controls": "fold-" + id,
+    class: kind === "heading"
+      ? "flex w-full items-center gap-1 rounded px-2.5 text-left text-[13px] font-medium text-muted hover:text-ink"
+      : "nav w-full text-left text-muted",
+    onclick: () => {
+      const opening = body.hidden;
+      body.hidden = !opening;
+      toggle.setAttribute("aria-expanded", String(opening));
+      chevron.classList.toggle("-rotate-90", !opening);
+      // Headings remember folding; folder lists remember opening.
+      folded(id, kind === "heading" ? !opening : opening);
+    } }, ...(kind === "heading" ? [h("span", { class: "min-w-0 flex-1 truncate", title: label }, label), chevron] : [chevron, h("span", { class: "min-w-0 flex-1 truncate" }, label), extra]));
+  return [kind === "heading" ? h("h2", { class: "mb-1" }, toggle) : toggle, body];
 }
 
 /** Asks for one line of text. `save` gets it; its errors show in the dialog. */

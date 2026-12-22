@@ -2,7 +2,7 @@
 import { adminViews } from "./admin.js";
 import { mailNav, mailViews, onFolders, onPush } from "./mail.js";
 import { platformViews } from "./platform.js";
-import { ApiError, badge, bones, busy, button, confirm, field, form, h, icon, page, request, secret, section, session, toast } from "./ui.js";
+import { ApiError, badge, bones, busy, button, confirm, disclosure, field, form, h, icon, page, request, secret, section, session, toast } from "./ui.js";
 
 const root = document.getElementById("app");
 const SECTIONS = [
@@ -366,7 +366,9 @@ function sidebar(path) {
     h("a", { class: "nav", href, "aria-current": path.startsWith(href) && "page" }, icon(name), h("span", { class: "truncate" }, label));
   const group = (title, links) => h("div", { class: "mt-5" },
     h("h2", { class: "mb-1 truncate px-2.5 text-[13px] font-medium text-muted", title }, title), links);
-  const boxes = mailboxes().map((box) => group(box.address, mailNav(box, path)));
+  // Each mailbox folds away, remembered in this browser. The open one always shows.
+  const boxes = mailboxes().map((box) => h("div", { class: "mt-5" },
+    disclosure("box:" + box.id, box.address, mailNav(box, path), { open: path.split("/")[2] === box.id })));
   const admin = tenants().map((key) =>
     group(key.tenant, SECTIONS.filter(([id]) => id !== "server" || info.mode !== "saas").map(([id, label, name]) => link(`#/admin/${key.tenant_id}/${id}`, label, name))));
   const consoles = platforms().slice(0, 1).map((key) =>
