@@ -1,8 +1,8 @@
 // Sign-in, navigation and the page frame.
 import { adminViews } from "./admin.js";
-import { mailViews, onPush } from "./mail.js";
+import { mailNav, mailViews, onFolders, onPush } from "./mail.js";
 import { platformViews } from "./platform.js";
-import { ApiError, badge, bones, busy, button, confirm, field, form, h, icon, page, request, secret, section, session, toast } from "./ui.js";
+import { ApiError, badge, bones, busy, button, confirm, disclosure, field, form, h, icon, page, request, secret, section, session, toast } from "./ui.js";
 
 const root = document.getElementById("app");
 const SECTIONS = [
@@ -366,11 +366,9 @@ function sidebar(path) {
     h("a", { class: "nav", href, "aria-current": path.startsWith(href) && "page" }, icon(name), h("span", { class: "truncate" }, label));
   const group = (title, links) => h("div", { class: "mt-5" },
     h("h2", { class: "mb-1 truncate px-2.5 text-[13px] font-medium text-muted", title }, title), links);
-  const boxes = mailboxes().map((box) => group(box.address, [
-    box.send && link(`#/mail/${box.id}/compose`, "Compose", "edit"),
-    box.read && link(`#/mail/${box.id}/inbox`, "Inbox", "box"),
-    box.send && link(`#/mail/${box.id}/sent`, "Sent", "send"),
-  ].filter(Boolean)));
+  // Each mailbox folds away, remembered in this browser. The open one always shows.
+  const boxes = mailboxes().map((box) => h("div", { class: "mt-5" },
+    disclosure("box:" + box.id, box.address, mailNav(box, path), { open: path.split("/")[2] === box.id })));
   const admin = tenants().map((key) =>
     group(key.tenant, SECTIONS.filter(([id]) => id !== "server" || info.mode !== "saas").map(([id, label, name]) => link(`#/admin/${key.tenant_id}/${id}`, label, name))));
   const consoles = platforms().slice(0, 1).map((key) =>
@@ -423,9 +421,23 @@ function holdBanner(key) {
       h("span", { class: "text-muted" }, `${why} Remove addresses that bounce, then contact the service to release sending.`)));
 }
 
+/** Draws the sidebar again, for the open page and new folder counts. */
+function redrawNav() {
+  const path = location.hash || "";
+  for (const nav of document.querySelectorAll("aside, dialog.drawer")) {
+    const old = nav.firstElementChild;
+    if (!old) continue;
+    const fresh = sidebar(path), top = old.scrollTop;
+    old.replaceWith(fresh);
+    fresh.scrollTop = top;
+  }
+}
+onFolders(redrawNav);
+
 function frame(path, content, banner) {
   const menu = h("button", { class: "btn btn-quiet", "aria-label": "Open menu", onclick: () => {
-    const drawer = h("dialog", { class: "drawer", "aria-label": "Menu" }, sidebar(path));
+    // In-page moves change the address without drawing the frame again.
+    const drawer = h("dialog", { class: "drawer", "aria-label": "Menu" }, sidebar(location.hash || path));
     drawer.addEventListener("click", (e) => { if (e.target === drawer || e.target.closest("a")) drawer.close(); });
     drawer.addEventListener("close", () => drawer.remove());
     document.body.append(drawer);
@@ -482,7 +494,10 @@ async function render() {
 
   // Moving within a view keeps its scroll position and loaded data.
   const id = `${area}/${owner}/${name}`;
-  if (view && current?.id === id && current.update) return current.update(rest);
+  if (view && current?.id === id && current.update) {
+    redrawNav();
+    return current.update(rest);
+  }
   current?.stop?.();
   current = { id };
 

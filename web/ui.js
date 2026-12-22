@@ -43,6 +43,15 @@ const PATHS = {
   server: "M4 4h16v6H4zM4 14h16v6H4zM8 7h.01M8 17h.01",
   users: "M9 11a4 4 0 100-8 4 4 0 000 8zM2 21v-1a6 6 0 0112 0v1M16 3.5a4 4 0 010 7M22 21v-1a6 6 0 00-4-5.6",
   user: "M12 12a4 4 0 100-8 4 4 0 000 8zM5 21v-1a7 7 0 0114 0v1",
+  folder: "M3 6h6l2 2h10v11H3z",
+  archive: "M3 4h18v4H3zM5 8v12h14V8M10 12h4",
+  trash: "M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3",
+  draft: "M6 3h9l4 4v14H6zM14 3v5h5",
+  junk: "M12 3a9 9 0 100 18 9 9 0 000-18zM5.6 5.6l12.8 12.8",
+  move: "M3 6h6l2 2h10v11H3zM10 13.5h6M13 10.5l3 3-3 3",
+  unread: "M3 6h18v12H3zM3 7l9 6 9-6",
+  log: "M12 3a9 9 0 100 18 9 9 0 000-18zM12 7v5l3 3",
+  chevron: "M6 9l6 6 6-6",
 };
 export function icon(name) {
   const ns = "http://www.w3.org/2000/svg";
@@ -60,6 +69,15 @@ const ERRORS = {
   account_suspended: "This account is suspended. Mail still arrives, but nothing else works until the service lifts the suspension.",
   account_paused: "This account is paused, so this is not available. Upgrade to get it back. Nothing is deleted.",
   already_exists: "That already exists.",
+  folder_exists: "A folder with this name exists.",
+  invalid_folder_name: "Use a name without * or %. The INBOX cannot hold folders.",
+  too_many_folders: "This mailbox has as many folders as it can hold.",
+  special_folder: "Sent, Drafts, Archive, Junk and Trash cannot be renamed or deleted.",
+  folder_has_folders: "Delete the folders inside it first.",
+  folder_inside_itself: "A folder cannot go inside itself.",
+  folder_name_too_long: "That name is too long for the folders inside it.",
+  folder_not_found: "That folder no longer exists.",
+  not_in_trash: "Move the message to Trash first.",
   send_only_mailbox: "This address only sends. It has no inbox, storage or mail apps, and takes send keys only.",
   imap_not_enabled: "IMAP is not offered on this server. An operator can turn it on with FAY_ACCESS=api,imap.",
   link_expired: "This link has expired or was already used. Ask for a new one.",
@@ -160,6 +178,55 @@ export function confirm({ title, text, action, danger }) {
       h("div", { class: "mt-5 flex justify-end gap-2" },
         h("button", { class: "btn", onclick: () => box.close() }, "Cancel"),
         h("button", { class: "btn " + (danger ? "btn-danger" : "btn-primary"), onclick: () => box.close("yes") }, action)));
+    box.addEventListener("close", () => { box.remove(); resolve(box.returnValue === "yes"); });
+    document.body.append(box);
+    box.showModal();
+  });
+}
+
+/** Whether a sidebar section is folded. Kept in this browser only. */
+export function folded(id, value) {
+  try {
+    if (value === undefined) return localStorage.getItem("fold:" + id) === "1";
+    if (value) localStorage.setItem("fold:" + id, "1"); else localStorage.removeItem("fold:" + id);
+  } catch {
+    // Private windows may refuse storage. Sections then start open.
+  }
+  return false;
+}
+
+/** A heading that folds what follows it. `open` wins over a remembered fold. */
+export function disclosure(id, label, children, { open = false, kind = "heading", extra } = {}) {
+  const shut = !open && folded(id) !== (kind !== "heading");
+  const body = h("div", { id: "fold-" + id, hidden: shut }, children);
+  const chevron = icon("chevron");
+  chevron.classList.toggle("-rotate-90", shut);
+  const toggle = h("button", { type: "button", "aria-expanded": String(!shut), "aria-controls": "fold-" + id,
+    class: kind === "heading"
+      ? "flex w-full items-center gap-1 rounded px-2.5 text-left text-[13px] font-medium text-muted hover:text-ink"
+      : "nav w-full text-left text-muted",
+    onclick: () => {
+      const opening = body.hidden;
+      body.hidden = !opening;
+      toggle.setAttribute("aria-expanded", String(opening));
+      chevron.classList.toggle("-rotate-90", !opening);
+      // Headings remember folding; folder lists remember opening.
+      folded(id, kind === "heading" ? !opening : opening);
+    } }, ...(kind === "heading" ? [h("span", { class: "min-w-0 flex-1 truncate", title: label }, label), chevron] : [chevron, h("span", { class: "min-w-0 flex-1 truncate" }, label), extra]));
+  return [kind === "heading" ? h("h2", { class: "mb-1" }, toggle) : toggle, body];
+}
+
+/** Asks for one line of text. `save` gets it; its errors show in the dialog. */
+export function ask({ title, label, hint, value = "", action, save }) {
+  return new Promise((resolve) => {
+    const box = h("dialog", { class: "box", "aria-labelledby": "ask-title" }, h("h2", { id: "ask-title", class: "mb-4" }, title));
+    box.append(form({ wide: true, action,
+      fields: [field({ label, hint, name: "value", value, required: true, maxlength: "200", autocomplete: "off" })],
+      extra: h("button", { type: "button", class: "btn", onclick: () => box.close() }, "Cancel"),
+      save: async ({ value }) => {
+        await save(value.trim());
+        box.close("yes");
+      } }));
     box.addEventListener("close", () => { box.remove(); resolve(box.returnValue === "yes"); });
     document.body.append(box);
     box.showModal();

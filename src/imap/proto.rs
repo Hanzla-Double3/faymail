@@ -2,8 +2,10 @@
 //! commands FayMail answers are parsed. Anything else is a syntax error.
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
-/// Largest command, literals included. FayMail stores no uploads over IMAP.
+/// Largest command, literals included, except a message sent with APPEND.
 pub const MAX_COMMAND: usize = 64 * 1024;
+/// Largest message a mail app may upload with APPEND.
+pub const MAX_APPEND: usize = 25 * 1024 * 1024;
 /// RFC 7888 LITERAL-: a client may send this much without waiting.
 const MAX_NONSYNC: usize = 4096;
 
@@ -25,7 +27,13 @@ where
     let mut buf = Vec::new();
     loop {
         let start = buf.len();
-        let limit = (MAX_COMMAND + 2).saturating_sub(start) as u64;
+        // An upload may carry one large message; anything else stays small.
+        let cap = if is_append(&buf) {
+            MAX_APPEND + MAX_COMMAND
+        } else {
+            MAX_COMMAND
+        };
+        let limit = (cap + 2).saturating_sub(start) as u64;
         let n = reader.take(limit).read_until(b'\n', &mut buf).await?;
         if n == 0 {
             return Ok(Read::Closed);
@@ -34,13 +42,20 @@ where
             return Err(std::io::Error::other("command too long"));
         }
         let line = &buf[start..];
+        let cap = if is_append(&buf) {
+            MAX_APPEND + MAX_COMMAND
+        } else {
+            MAX_COMMAND
+        };
         let Some((size, sync)) = literal_marker(line) else {
-            while buf.last().is_some_and(|b| *b == b'\n' || *b == b'\r') {
+            // Only this line's ending: a literal may itself end in CRLF.
+            buf.pop();
+            if buf.last() == Some(&b'\r') {
                 buf.pop();
             }
             return Ok(Read::Command(buf));
         };
-        if (!sync && size > MAX_NONSYNC) || buf.len() + size > MAX_COMMAND {
+        if (!sync && size > MAX_NONSYNC) || buf.len() + size > cap {
             if sync {
                 return Ok(Read::TooBig(buf));
             }
@@ -54,6 +69,15 @@ where
         buf.resize(at + size, 0);
         reader.read_exact(&mut buf[at..]).await?;
     }
+}
+
+/// Whether a command's first line is an APPEND: `tag APPEND ...`.
+fn is_append(buf: &[u8]) -> bool {
+    let mut words = buf.splitn(3, |b| *b == b' ');
+    words.next();
+    words
+        .next()
+        .is_some_and(|w| w.eq_ignore_ascii_case(b"APPEND"))
 }
 
 /// `{n}` or `{n+}` at the end of a line.
@@ -174,13 +198,14 @@ pub enum Command {
     Login(Vec<u8>, Vec<u8>),
     Authenticate(String, Option<Vec<u8>>),
     Select(Vec<u8>, bool),
-    Create,
-    Delete,
-    Rename,
+    Create(Vec<u8>),
+    Delete(Vec<u8>),
+    Rename(Vec<u8>, Vec<u8>),
     Subscribe(Vec<u8>, bool),
     List(Vec<u8>, Vec<u8>, bool),
     Status(Vec<u8>, Vec<String>),
-    Append,
+    /// Folder, flags, date as seconds since 1970, and the message.
+    Append(Vec<u8>, u8, Option<i64>, Vec<u8>),
     Namespace,
     Idle,
     Check,
@@ -190,7 +215,8 @@ pub enum Command {
     Search(bool, Key),
     Fetch(bool, Set, Vec<Item>),
     Store(bool, Set, StoreMode, bool, u8),
-    Copy(bool, Vec<u8>),
+    /// UID, the messages, the target folder, and whether to move them.
+    Copy(bool, Set, Vec<u8>, bool),
 }
 
 pub struct Error(pub &'static str);
@@ -419,6 +445,40 @@ impl<'a> Parser<'a> {
             return Err(SYNTAX);
         }
         Ok(days(year, month, day))
+    }
+    /// `"dd-Mon-yyyy hh:mm:ss +zzzz"`, as seconds since 1970.
+    fn date_time(&mut self) -> R<i64> {
+        let raw = self.quoted()?;
+        let text = std::str::from_utf8(&raw).map_err(|_| SYNTAX)?.trim_start();
+        let (date, rest) = text.split_once(' ').ok_or(SYNTAX)?;
+        let (time, zone) = rest.split_once(' ').ok_or(SYNTAX)?;
+        let mut d = date.split('-');
+        let day: u32 = d.next().and_then(|v| v.parse().ok()).ok_or(SYNTAX)?;
+        let month = d.next().ok_or(SYNTAX)?.to_ascii_uppercase();
+        let month = MONTHS.iter().position(|m| *m == month).ok_or(SYNTAX)? as u32 + 1;
+        let year: i64 = d.next().and_then(|v| v.parse().ok()).ok_or(SYNTAX)?;
+        let t: Vec<i64> = time
+            .split(':')
+            .map(|v| v.parse().map_err(|_| SYNTAX))
+            .collect::<R<_>>()?;
+        let zone = zone.as_bytes();
+        if d.next().is_some()
+            || t.len() != 3
+            || !(1..=31).contains(&day)
+            || !(1..=9999).contains(&year)
+            || t[0] > 23
+            || t[1] > 59
+            || t[2] > 60
+            || zone.len() != 5
+            || !matches!(zone[0], b'+' | b'-')
+            || !zone[1..].iter().all(u8::is_ascii_digit)
+        {
+            return Err(SYNTAX);
+        }
+        let hours = ((zone[1] - b'0') * 10 + zone[2] - b'0') as i64;
+        let minutes = ((zone[3] - b'0') * 10 + zone[4] - b'0') as i64;
+        let offset = (hours * 60 + minutes) * 60 * if zone[0] == b'-' { -1 } else { 1 };
+        Ok(days(year, month, day) * 86400 + t[0] * 3600 + t[1] * 60 + t[2] - offset)
     }
     fn flags(&mut self) -> R<u8> {
         let mut bits = 0;
@@ -698,13 +758,19 @@ impl<'a> Parser<'a> {
                 self.sp()?;
                 Command::Select(self.astring()?, word == "EXAMINE")
             }
-            "CREATE" | "DELETE" | "RENAME" => {
-                self.i = self.b.len();
-                match word.as_str() {
-                    "CREATE" => Command::Create,
-                    "DELETE" => Command::Delete,
-                    _ => Command::Rename,
-                }
+            "CREATE" => {
+                self.sp()?;
+                Command::Create(self.astring()?)
+            }
+            "DELETE" => {
+                self.sp()?;
+                Command::Delete(self.astring()?)
+            }
+            "RENAME" => {
+                self.sp()?;
+                let from = self.astring()?;
+                self.sp()?;
+                Command::Rename(from, self.astring()?)
             }
             "SUBSCRIBE" | "UNSUBSCRIBE" => {
                 self.sp()?;
@@ -732,8 +798,24 @@ impl<'a> Parser<'a> {
                 Command::Status(name, items)
             }
             "APPEND" => {
-                self.i = self.b.len();
-                Command::Append
+                self.sp()?;
+                let name = self.astring()?;
+                self.sp()?;
+                let flags = if self.peek() == Some(b'(') {
+                    let bits = self.flags()?;
+                    self.sp()?;
+                    bits
+                } else {
+                    0
+                };
+                let date = if self.peek() == Some(b'"') {
+                    let date = self.date_time()?;
+                    self.sp()?;
+                    Some(date)
+                } else {
+                    None
+                };
+                Command::Append(name, flags, date, self.literal()?)
             }
             "EXPUNGE" => Command::Expunge(None),
             "SEARCH" => self.search(false)?,
@@ -741,9 +823,9 @@ impl<'a> Parser<'a> {
             "STORE" => self.store(false)?,
             "COPY" | "MOVE" => {
                 self.sp()?;
-                self.set()?;
+                let set = self.set()?;
                 self.sp()?;
-                Command::Copy(false, self.astring()?)
+                Command::Copy(false, set, self.astring()?, word == "MOVE")
             }
             "UID" => {
                 self.sp()?;
@@ -754,9 +836,9 @@ impl<'a> Parser<'a> {
                     "STORE" => self.store(true)?,
                     "COPY" | "MOVE" => {
                         self.sp()?;
-                        self.set()?;
+                        let set = self.set()?;
                         self.sp()?;
-                        Command::Copy(true, self.astring()?)
+                        Command::Copy(true, set, self.astring()?, sub == "MOVE")
                     }
                     "EXPUNGE" => {
                         self.sp()?;
@@ -967,8 +1049,15 @@ mod tests {
 
     #[tokio::test]
     async fn reads_literals() {
-        let input = b"a LOGIN {5}\r\nalice {3+}\r\npw!\r\nb NOOP\r\nc APPEND INBOX {999999}\r\n";
-        let mut reader = tokio::io::BufReader::new(&input[..]);
+        let input = b"a LOGIN {5}\r\nalice {3+}\r\npw!\r\nb NOOP\r\nf APPEND Sent {3}\r\nx\r\n\r\nd APPEND Sent {70000}\r\n";
+        let big = [
+            input.as_slice(),
+            &[b'x'; 70000],
+            b"\r\nc APPEND INBOX {99999999}\r\ne NOOP {70000}\r\n",
+        ]
+        .concat();
+        let input = big.as_slice();
+        let mut reader = tokio::io::BufReader::new(input);
         let mut written = Vec::new();
         let Read::Command(cmd) = read_command(&mut reader, &mut written).await.unwrap() else {
             panic!()
@@ -978,9 +1067,61 @@ mod tests {
         assert!(
             matches!(read_command(&mut reader, &mut written).await.unwrap(), Read::Command(c) if c == b"b NOOP")
         );
+        // A message ending in CRLF keeps it.
+        assert!(
+            matches!(read_command(&mut reader, &mut written).await.unwrap(), Read::Command(c) if c == b"f APPEND Sent {3}\r\nx\r\n")
+        );
+        // An upload may pass the command limit, up to the message limit.
+        let Read::Command(cmd) = read_command(&mut reader, &mut written).await.unwrap() else {
+            panic!()
+        };
+        assert_eq!(cmd.len(), "d APPEND Sent {70000}\r\n".len() + 70000);
         assert!(matches!(
             read_command(&mut reader, &mut written).await.unwrap(),
             Read::TooBig(_)
         ));
+        // Other commands cannot.
+        assert!(matches!(
+            read_command(&mut reader, &mut written).await.unwrap(),
+            Read::TooBig(_)
+        ));
+    }
+
+    #[test]
+    fn parses_folder_commands() {
+        assert!(
+            matches!(parse("a LIST \"\" \"Work/%\"").map(|c| c.1), Ok(Command::List(r, p, false)) if r.is_empty() && p == b"Work/%")
+        );
+        assert!(
+            matches!(parse("a CREATE \"Work/2026\"").unwrap().1, Command::Create(n) if n == b"Work/2026")
+        );
+        assert!(
+            matches!(parse("a RENAME Work Jobs").unwrap().1, Command::Rename(a, b) if a == b"Work" && b == b"Jobs")
+        );
+        assert!(matches!(parse("a DELETE Jobs").unwrap().1, Command::Delete(n) if n == b"Jobs"));
+        assert!(
+            matches!(parse("a UID MOVE 1:3 Archive").unwrap().1, Command::Copy(true, s, n, true) if s == vec![(1, 3)] && n == b"Archive")
+        );
+        assert!(matches!(
+            parse("a COPY 2 Sent").unwrap().1,
+            Command::Copy(false, _, _, false)
+        ));
+        let Command::Append(name, flags, date, raw) =
+            parse("a APPEND Sent (\\Seen \\Draft) \" 3-Feb-2026 10:00:00 +0100\" {2}\r\nhi")
+                .unwrap()
+                .1
+        else {
+            panic!()
+        };
+        assert_eq!(
+            (name.as_slice(), flags, raw.as_slice()),
+            (b"Sent".as_slice(), 17, b"hi".as_slice())
+        );
+        assert_eq!(date, Some(days(2026, 2, 3) * 86400 + 9 * 3600));
+        assert!(matches!(
+            parse("a APPEND INBOX {1}\r\nx").unwrap().1,
+            Command::Append(_, 0, None, _)
+        ));
+        assert!(parse("a APPEND INBOX \"3-Feb-2026 25:00:00 +0000\" {1}\r\nx").is_err());
     }
 }

@@ -5,6 +5,7 @@ mod guard;
 mod imap;
 mod inbox;
 mod limit;
+mod mailbox;
 mod maintain;
 mod notify;
 mod outbound;

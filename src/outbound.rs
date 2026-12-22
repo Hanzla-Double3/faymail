@@ -3,6 +3,7 @@
 use crate::{
     db::{self, begin},
     relay,
+    storage::Store,
 };
 use anyhow::{Result, bail, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -227,6 +228,9 @@ struct Job {
     /// Resend has verified the sending domain for the platform relay.
     #[sqlx(default)]
     resend_ready: bool,
+    /// The mailbox keeps copies of what the API sends in its Sent folder.
+    #[sqlx(default)]
+    keep_sent: bool,
     /// Set when the platform relay sends it, for the SES tenant headers.
     #[sqlx(skip)]
     platform_tenant: Option<Uuid>,
@@ -252,7 +256,8 @@ fn message_id(id: Uuid, job: &Job) -> String {
     format!("{id}@{domain}")
 }
 
-fn mime(id: Uuid, job: &Job) -> Result<Vec<u8>> {
+/// `relay` adds the provider headers. The Sent folder's copy has none.
+fn mime(id: Uuid, job: &Job, relay: bool) -> Result<Vec<u8>> {
     let content = &job.content.0;
     let files = job.attachments.as_deref().unwrap_or_default();
     ensure!(
@@ -286,6 +291,7 @@ fn mime(id: Uuid, job: &Job) -> Result<Vec<u8>> {
     // Provider-specific correlation. Both values are our own UUID.
     let raw = |v: String| mail_builder::headers::raw::Raw::new(v);
     msg = match (job.provider.as_deref(), job.platform_tenant) {
+        _ if !relay => msg,
         (Some("resend"), _) => msg.header("Resend-Idempotency-Key", raw(id.to_string())),
         // Platform events arrive on one topic, so they name the tenant too.
         (_, Some(tenant)) => msg.header(
@@ -295,11 +301,11 @@ fn mime(id: Uuid, job: &Job) -> Result<Vec<u8>> {
         _ => msg.header("X-SES-MESSAGE-TAGS", raw(format!("faymail={id}"))),
     };
     // SES checks that the tenant may use this identity and configuration set.
-    if let (Some(_), Some(name)) = (job.platform_tenant, &job.ses_tenant) {
+    if let (true, Some(_), Some(name)) = (relay, job.platform_tenant, &job.ses_tenant) {
         msg = msg.header("X-SES-TENANT", raw(name.clone()));
     }
     // Restricted to letters, digits, hyphens and underscores when it was saved.
-    if let Some(set) = &job.configuration_set {
+    if let (true, Some(set)) = (relay, &job.configuration_set) {
         msg = msg.header("X-SES-CONFIGURATION-SET", raw(set.clone()));
     }
     if let Some(text) = &content.text {
@@ -349,11 +355,18 @@ fn mime(id: Uuid, job: &Job) -> Result<Vec<u8>> {
 
 struct Worker {
     pool: PgPool,
+    store: std::sync::Arc<Store>,
     retry_seconds: f64,
 }
 
 impl Worker {
-    async fn submit(&self, tenant: Uuid, id: Uuid, lease: Uuid) -> Result<(Outcome, i32)> {
+    /// Also returns the copy for the Sent folder, when the mailbox keeps one.
+    async fn submit(
+        &self,
+        tenant: Uuid,
+        id: Uuid,
+        lease: Uuid,
+    ) -> Result<(Outcome, i32, Option<Vec<u8>>)> {
         let mut tx = begin(&self.pool, tenant).await?;
         let mut job: Job = sqlx::query_as(
             "SELECT m.address,s.recipients,s.cc,s.bcc,s.content,s.attachments,extract(epoch FROM s.created_at)::bigint AS created,s.attempts,
@@ -362,7 +375,8 @@ impl Worker {
                 AND x.address IN (SELECT lower(r) FROM unnest(s.recipients||s.bcc) r)) AS suppressed,
             r.provider,r.version,r.configuration_set,p.version AS platform,p.configuration_set AS platform_set,
             t.ses_tenant,coalesce(d.ses_state='verified',false) AS ses_ready,
-            p.provider AS platform_provider,coalesce(d.resend_state='verified',false) AS resend_ready
+            p.provider AS platform_provider,coalesce(d.resend_state='verified',false) AS resend_ready,
+            m.keep_sent AND m.receives AND s.filed_at IS NULL AS keep_sent
             FROM sends s JOIN mailboxes m USING(tenant_id,mailbox_id) JOIN domains d USING(tenant_id,domain)
             JOIN tenants t USING(tenant_id) LEFT JOIN relay_settings r USING(tenant_id)
             LEFT JOIN fay_platform_relay() p ON true
@@ -375,13 +389,18 @@ impl Worker {
         .await?;
         tx.commit().await?;
         let attempts = job.attempts;
-        let done = |outcome| Ok((outcome, attempts));
+        let done = |outcome| Ok((outcome, attempts, None));
         if !job.allowed {
             return done(Failed("mailbox_disabled", None));
         }
         if job.suppressed {
             return done(Failed("recipient_suppressed", None));
         }
+        // Mail apps keep their own copy. This one carries no relay headers.
+        let copy = match job.keep_sent && job.content.0.message_id.is_none() {
+            true => Some(mime(id, &job, false)?),
+            false => None,
+        };
         // The tenant's own relay wins. Without one, the operator's SES sends it
         // once SES has verified the domain.
         let resend = job.platform_provider.as_deref() == Some("resend");
@@ -403,7 +422,7 @@ impl Worker {
             (None, Some(_)) => return done(Retry("domain_not_ready", None)),
             (None, None) => return done(Retry("relay_not_configured", None)),
         };
-        let raw = stuff(&mime(id, &job)?);
+        let raw = stuff(&mime(id, &job, true)?);
         // Free the files before waiting on the network.
         job.attachments = None;
         let path = if platform {
@@ -455,10 +474,43 @@ impl Worker {
         if current != 1 {
             return done(Retry("relay_changed", None));
         }
-        done(match timeout(RESPONSE, smtp.transmit(&raw)).await {
+        let outcome = match timeout(RESPONSE, smtp.transmit(&raw)).await {
             Ok(Ok(reply)) => reply.outcome(true),
             _ => Unknown(None),
-        })
+        };
+        Ok((outcome, attempts, copy))
+    }
+
+    /// Stores the copy of an accepted send in the mailbox's Sent folder, at
+    /// most once. Without room it is skipped: the message itself has left.
+    async fn keep(&self, tenant: Uuid, id: Uuid, raw: &[u8]) -> Result<()> {
+        let mut tx = begin(&self.pool, tenant).await?;
+        let target: Option<(Uuid, Uuid)> = sqlx::query_as(
+            "UPDATE sends s SET filed_at=clock_timestamp() FROM folders f
+            WHERE s.tenant_id=$1 AND s.send_id=$2 AND s.status='accepted' AND s.filed_at IS NULL
+            AND f.tenant_id=s.tenant_id AND f.mailbox_id=s.mailbox_id AND f.special='sent'
+            RETURNING s.mailbox_id,f.folder_id",
+        )
+        .bind(tenant)
+        .bind(id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        if let Some((mailbox, folder)) = target {
+            crate::inbox::file(
+                &self.pool,
+                &self.store,
+                tenant,
+                mailbox,
+                Some(folder),
+                raw,
+                1,
+                None,
+                None,
+            )
+            .await?;
+        }
+        Ok(())
     }
 
     async fn finish(
@@ -515,7 +567,7 @@ impl Worker {
         else {
             return Ok(false);
         };
-        let (outcome, attempts) = self.submit(tenant, id, lease).await?;
+        let (outcome, attempts, copy) = self.submit(tenant, id, lease).await?;
         if !matches!(outcome, Accepted(_)) {
             eprintln!("Send {id}: {outcome:?}");
         }
@@ -526,6 +578,19 @@ impl Worker {
                 .await
                 .is_ok()
             {
+                if let (Accepted(_), Some(raw)) = (&outcome, copy)
+                    && let Err(e) = self.keep(tenant, id, &raw).await
+                {
+                    let database = e.is::<sqlx::Error>();
+                    eprintln!(
+                        "Send {id}: no Sent copy: {}",
+                        if database {
+                            "database error".into()
+                        } else {
+                            e.to_string()
+                        }
+                    );
+                }
                 return Ok(true);
             }
             sleep(Duration::from_secs(pause)).await;
@@ -543,10 +608,12 @@ pub async fn run() -> Result<()> {
         "invalid FAY_SEND_RETRY_SECONDS"
     );
     let pool = db::runtime().await?;
+    let store = std::sync::Arc::new(Store::configured()?);
     let mut tasks = tokio::task::JoinSet::new();
     for _ in 0..WORKERS {
         let worker = Worker {
             pool: pool.clone(),
+            store: store.clone(),
             retry_seconds,
         };
         tasks.spawn(async move {
@@ -659,10 +726,11 @@ mod tests {
             ses_ready: false,
             platform_provider: None,
             resend_ready: false,
+            keep_sent: false,
             platform_tenant: None,
         };
         let id = Uuid::new_v4();
-        let raw = mime(id, &job).unwrap();
+        let raw = mime(id, &job, true).unwrap();
         for line in raw.split_inclusive(|b| *b == b'\n') {
             assert!(line.ends_with(b"\r\n") && line.len() <= 1000 && line.is_ascii());
         }
@@ -740,9 +808,10 @@ mod tests {
             ses_ready: false,
             platform_provider: None,
             resend_ready: false,
+            keep_sent: false,
             platform_tenant: None,
         };
-        let raw = mime(Uuid::new_v4(), &job).unwrap();
+        let raw = mime(Uuid::new_v4(), &job, true).unwrap();
         assert!(!String::from_utf8_lossy(&raw).contains("hidden@c.test"));
         let text = String::from_utf8_lossy(&raw);
         assert!(text.contains("multipart/related") && text.contains("multipart/alternative"));
@@ -794,11 +863,12 @@ mod tests {
             ses_ready: true,
             platform_provider: Some("ses".into()),
             resend_ready: false,
+            keep_sent: false,
             platform_tenant: Some(tenant),
         };
         let id = Uuid::new_v4();
         // Long headers are folded; receivers unfold them.
-        let text = String::from_utf8(mime(id, &job).unwrap())
+        let text = String::from_utf8(mime(id, &job, true).unwrap())
             .unwrap()
             .replace("\r\n\t", " ")
             .replace("\r\n ", " ");
@@ -811,7 +881,7 @@ mod tests {
             "{text}"
         );
         job.platform_tenant = None;
-        let own = String::from_utf8(mime(id, &job).unwrap()).unwrap();
+        let own = String::from_utf8(mime(id, &job, true).unwrap()).unwrap();
         assert!(
             !own.contains("X-SES-TENANT")
                 && own.contains(&format!("X-SES-MESSAGE-TAGS: faymail={id}\r\n"))

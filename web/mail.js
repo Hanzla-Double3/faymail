@@ -1,6 +1,6 @@
 // Inbox, sent mail and compose.
 import {
-  bones, button, bytes, field, form, h, icon, mailHtml, page, reason, request, status, statusName, table, toast, when, workerUrl,
+  ask, bones, button, bytes, confirm, disclosure, field, form, h, icon, mailHtml, page, reason, request, status, statusName, table, toast, when, workerUrl,
 } from "./ui.js";
 
 const draft = {};
@@ -64,29 +64,150 @@ function deviceButton(key) {
   return node;
 }
 
-async function inbox(box, [open]) {
-  const key = box.read;
-  const first = await request(key, "GET", "mail");
-  let mail = first.emails, more = first.has_more, selected, shown = 0;
+/** `#/mail/{box}/inbox/in/{folder}/{message}` opens a folder other than the INBOX. */
+const place = (rest) => rest[0] === "in" ? [rest[1] || null, rest[2]] : [null, rest[0]];
+const folderHref = (box, folder) => `#/mail/${box.id}/inbox` + (folder ? "/in/" + encodeURIComponent(folder) : "");
 
+// Each mailbox's folders with their counts, for the sidebar.
+const known = {}, loading = {};
+let redraw = () => {};
+/** The sidebar draws again when a mailbox's folders change. */
+export const onFolders = (fn) => { redraw = fn; };
+function loadFolders(box) {
+  loading[box.id] ??= request(box.read, "GET", "mail/folders")
+    .then((r) => r.folders)
+    // An older server has no folders. The INBOX still works.
+    .catch(() => known[box.id] ?? [])
+    .then((folders) => {
+      known[box.id] = folders;
+      redraw();
+      return folders;
+    })
+    .finally(() => { delete loading[box.id]; });
+  return loading[box.id];
+}
+
+const SPECIAL = { sent: ["send", 1], drafts: ["draft", 2], archive: ["archive", 3], junk: ["junk", 4], trash: ["trash", 5] };
+const rank = (f) => f.id ? SPECIAL[f.special]?.[1] ?? 9 : 0;
+const ordered = (folders) => [...folders].sort((a, b) => rank(a) - rank(b) || a.display_name.localeCompare(b.display_name));
+const folderName = (f) => f?.id ? f.display_name : "Inbox";
+const INDENT = ["", "ml-4", "ml-8", "ml-12"];
+// Sent, Drafts and Trash hold read mail by nature. Their counts would only distract.
+const counted = (f) => f.unseen > 0 && !["sent", "drafts", "trash"].includes(f.special);
+const unread = (f) => counted(f) && h("span", { class: "text-[12px] text-muted tabular-nums" }, h("span", { class: "sr-only" }, ", unread: "), String(f.unseen));
+
+async function newFolder(box) {
+  await ask({ title: "New folder", label: "Name", action: "Create folder", hint: "Use / to put it inside another folder, as in Receipts/2026.",
+    save: async (name) => {
+      const made = await request(box.read, "POST", "mail/folders", { body: { name } });
+      await loadFolders(box);
+      location.hash = folderHref(box, made.id);
+    } });
+}
+
+/** The sidebar's entries for one mailbox: compose, its folders and the send log. */
+export function mailNav(box, path) {
+  const link = (href, text, name, current, ...extra) => h("a", { class: "nav", href, "aria-current": current && "page" }, icon(name),
+    h("span", { class: "min-w-0 flex-1 truncate" }, text), ...extra);
+  const parts = path.split("/");
+  const here = parts[2] === box.id && parts[3] === "inbox";
+  const shown = here ? place(parts.slice(4))[0] : undefined;
+  const items = [box.send && link(`#/mail/${box.id}/compose`, "Compose", "edit", path.startsWith(`#/mail/${box.id}/compose`))];
+  if (box.read) {
+    const folders = known[box.id];
+    if (!folders) loadFolders(box);
+    const entry = (f) => {
+      const nested = f.id && !f.special ? Math.min(f.display_name.split("/").length - 1, 3) : 0;
+      const node = link(folderHref(box, f.id), f.id ? f.display_name.split("/").at(-1) : "Inbox", f.id ? SPECIAL[f.special]?.[0] ?? "folder" : "box",
+        here && shown === (f.id ?? null), unread(f));
+      if (nested) node.classList.add(INDENT[nested]);
+      return node;
+    };
+    const all = folders?.length ? ordered(folders) : [{ id: null, display_name: "INBOX", unseen: 0 }];
+    items.push(...all.filter((f) => !f.id || f.special).map(entry));
+    // Folders people made fold away, so many mailboxes stay easy to scan.
+    const own = all.filter((f) => f.id && !f.special);
+    const add = h("button", { type: "button", class: "nav w-full text-muted", onclick: () => newFolder(box) }, icon("plus"), "New folder");
+    if (own.length) {
+      const waiting = own.reduce((n, f) => n + (counted(f) ? f.unseen : 0), 0);
+      items.push(...disclosure("folders:" + box.id, "Folders", [...own.map(entry), add],
+        { kind: "list", open: here && own.some((f) => f.id === shown), extra: waiting > 0 && unread({ unseen: waiting }) }));
+    } else if (folders?.length) items.push(add);
+  }
+  items.push(box.send && link(`#/mail/${box.id}/sent`, "Send log", "log", path.startsWith(`#/mail/${box.id}/sent`)));
+  return items.filter(Boolean);
+}
+
+async function inbox(box, rest) {
+  const key = box.read;
+  let [folder, open] = place(rest);
+  const path = (extra = {}) => {
+    const query = new URLSearchParams({ ...extra, ...(folder && { folder }) }).toString();
+    return "mail" + (query ? "?" + query : "");
+  };
+  const link = (id) => folderHref(box, folder) + (id ? "/" + id : "");
+  const [first, listed] = await Promise.all([request(key, "GET", path()), loadFolders(box)]);
+  let mail = first.emails, more = first.has_more, folders = listed, selected, shown = 0, loaded = 0;
+  const current = () => folders.find((f) => (f.id ?? null) === folder);
+  const special = (kind) => folders.find((f) => f.special === kind);
+  const outgoing = () => ["sent", "drafts"].includes(current()?.special);
+
+  const title = h("h1", { tabindex: "-1", class: "mr-auto min-w-0 truncate" });
+  const tools = h("div", { class: "flex flex-wrap items-center gap-1" });
   const rows = h("div", {});
   const list = h("section", { "aria-label": "Messages", class: "flex min-h-0 w-full flex-col border-line lg:w-96 lg:shrink-0 lg:border-r" },
-    h("div", { class: "flex shrink-0 flex-wrap items-center gap-2 border-b border-line px-4 py-3" },
-      h("h1", { tabindex: "-1", class: "mr-auto" }, "Inbox"), deviceButton(key), button("Refresh", () => check(), "", "sync")),
+    h("div", { class: "flex shrink-0 flex-wrap items-center gap-2 border-b border-line px-4 py-3" }, title, tools),
     h("div", { class: "min-h-0 flex-1 overflow-y-auto" }, rows));
   const reader = h("section", { "aria-label": "Message", class: "min-h-0 min-w-0 flex-1 overflow-y-auto" });
   const node = h("div", { class: "flex h-full" }, list, reader);
 
+  function header() {
+    const f = current();
+    title.textContent = folderName(f);
+    // Folders people made can be renamed and deleted here. Mail apps see the change.
+    const own = f?.id && !f.special;
+    tools.replaceChildren(...[
+      // Push tells about new mail, which arrives in the INBOX.
+      !folder && deviceButton(key),
+      own && button("Rename", () => ask({ title: "Rename folder", label: "Name", value: f.display_name, action: "Rename",
+        save: async (name) => {
+          await request(key, "PATCH", "mail/folders/" + f.id, { body: { name } });
+          folders = await loadFolders(box);
+          header();
+        } }), "btn-quiet"),
+      own && button("Delete", async () => {
+        if (!await confirm({ title: `Delete ${f.display_name}?`, text: mail.length ? "The messages in it are deleted too, for every mail app. This cannot be undone." : "Mail apps stop showing it.", action: "Delete folder", danger: true })) return;
+        await request(key, "DELETE", "mail/folders/" + f.id);
+        await loadFolders(box);
+        location.hash = folderHref(box, null);
+      }, "btn-quiet"),
+      button("Refresh", () => check(), "btn-quiet", "sync")].filter(Boolean));
+  }
+
+  function empty() {
+    if (!folder) return [h("h2", {}, "No mail yet"), h("p", { class: "text-muted" }, `Messages sent to ${box.address} appear here within seconds of arriving.`)];
+    const f = current();
+    const text = {
+      sent: "Mail apps save what they send here. So does the API, when this mailbox keeps copies.",
+      trash: "Deleted messages wait here, then go for good after 30 days.",
+      archive: "Archive messages to keep them out of the Inbox.",
+    }[f?.special] ?? "Move messages here from the Inbox or a mail app.";
+    return [h("h2", {}, `Nothing in ${folderName(f)}`), h("p", { class: "text-muted" }, text)];
+  }
+
   function draw() {
-    rows.replaceChildren(...mail.map((m) => h("a", { class: "row", href: `#/mail/${box.id}/inbox/${m.id}`, "aria-current": m.id === selected && "true" },
-      h("span", { class: "flex items-baseline gap-3" }, h("span", { class: "min-w-0 flex-1 truncate font-medium" }, m.from || "Unknown sender"),
+    const out = outgoing();
+    rows.replaceChildren(...mail.map((m) => h("a", { class: "row", href: link(m.id), "aria-current": m.id === selected && "true" },
+      h("span", { class: "flex items-baseline gap-3" },
+        !m.seen && !out && h("span", { class: "size-2 shrink-0 self-center rounded-full bg-accent" }, h("span", { class: "sr-only" }, "Unread")),
+        h("span", { class: "min-w-0 flex-1 truncate " + (m.seen || out ? "font-normal" : "font-semibold") },
+          out ? (m.to ? "To " + m.to : "No recipient") : m.from || "Unknown sender"),
         h("span", { class: "text-[13px] text-muted" }, when(m.received_at))),
       h("span", { class: "mt-0.5 flex items-center gap-2 text-muted" }, h("span", { class: "min-w-0 flex-1 truncate" }, m.subject || "No subject"),
         m.has_attachments && h("span", {}, icon("clip"), h("span", { class: "sr-only" }, "Has attachments"))))));
-    if (!mail.length) rows.append(h("div", { class: "space-y-1 p-6" }, h("h2", {}, "No mail yet"),
-      h("p", { class: "text-muted" }, `Messages sent to ${box.address} appear here within seconds of arriving.`)));
+    if (!mail.length) rows.append(h("div", { class: "space-y-1 p-6" }, ...empty()));
     if (more) rows.append(h("div", { class: "p-4" }, button("Load older", async () => {
-      const next = await request(key, "GET", "mail?before=" + mail.at(-1).id);
+      const next = await request(key, "GET", path({ before: mail.at(-1).id }));
       mail = [...mail, ...next.emails];
       more = next.has_more;
       draw();
@@ -94,7 +215,8 @@ async function inbox(box, [open]) {
   }
 
   async function check() {
-    const latest = await request(key, "GET", "mail");
+    const latest = await request(key, "GET", path());
+    loadFolders(box).then((f) => { folders = f; });
     const fresh = latest.emails.filter((m) => !mail.length || BigInt(m.id) > BigInt(mail[0].id));
     if (!fresh.length) return;
     // More than a page arrived, so start over instead of leaving a gap.
@@ -103,7 +225,32 @@ async function inbox(box, [open]) {
     draw();
   }
 
-  async function update([id]) {
+  /** The first page of the open folder again, after a change. */
+  async function reload() {
+    const mine = ++loaded;
+    const [page, latest] = await Promise.all([request(key, "GET", path()), loadFolders(box)]);
+    if (mine !== loaded) return false;
+    [mail, more, folders] = [page.emails, page.has_more, latest];
+    header();
+    return true;
+  }
+
+  /** After a message moved away or changed: back to the list. */
+  async function done(text) {
+    toast(text);
+    selected = undefined;
+    location.hash = link();
+    await reload();
+    draw();
+  }
+
+  async function update(rest) {
+    const [next, id] = place(rest);
+    if (next !== folder) {
+      folder = next;
+      rows.replaceChildren(bones());
+      if (!await reload()) return;
+    }
     const mine = ++shown;
     selected = id;
     draw();
@@ -114,11 +261,19 @@ async function inbox(box, [open]) {
     reader.replaceChildren(bones());
     let content;
     try {
-      content = message(box, await request(key, "GET", "mail/" + encodeURIComponent(id)));
+      const opened = await request(key, "GET", "mail/" + encodeURIComponent(id));
+      content = message(box, opened, { back: link(), place: folderName(current()), outgoing: outgoing(), folder: current(), folders, special, done });
+      // Opening a message reads it, for mail apps too.
+      const row = mail.find((m) => m.id === id);
+      if (row && !row.seen) {
+        row.seen = true;
+        request(key, "PUT", `mail/${id}/seen`, { body: { seen: true } }).then(() => loadFolders(box)).catch(() => {});
+      }
     } catch (e) {
-      content = h("div", { class: "space-y-4 p-8" }, h("p", {}, e.message), button("Try again", () => update([id])));
+      content = h("div", { class: "space-y-4 p-8" }, h("p", {}, e.message), button("Try again", () => update(rest)));
     }
     if (mine !== shown) return;
+    draw();
     reader.replaceChildren(content);
     reader.scrollTop = 0;
     content.querySelector("h2")?.focus({ preventScroll: true });
@@ -128,7 +283,8 @@ async function inbox(box, [open]) {
   const timer = setInterval(quiet, 30000);
   document.addEventListener("visibilitychange", quiet);
   refresh = (id) => { if (id === box.id) check().catch(() => {}); };
-  update([open]);
+  header();
+  update(rest);
   return { node, update, stop() {
     clearInterval(timer);
     document.removeEventListener("visibilitychange", quiet);
@@ -136,7 +292,47 @@ async function inbox(box, [open]) {
   } };
 }
 
-function message(box, mail) {
+/** Archive, move, mark unread and delete, for the open message. */
+function actions(box, mail, { folder, folders, special, done }) {
+  const key = box.read;
+  const here = folder?.id ?? null;
+  const move = async (to, text) => {
+    await request(key, "POST", `mail/${mail.id}/move`, { body: { folder: to } });
+    await done(text);
+  };
+  const archive = special("archive"), trash = special("trash");
+  const targets = ordered(folders).filter((f) => (f.id ?? null) !== here);
+  const pick = targets.length > 0 && h("select", { class: "input w-auto", "aria-label": "Move to", onchange: async (e) => {
+    const to = targets.find((f) => (f.id ?? "") === e.target.value);
+    e.target.disabled = true;
+    try {
+      await move(to.id ?? null, `Moved to ${folderName(to)}`);
+    } catch (err) {
+      toast(err.message);
+      e.target.disabled = false;
+      e.target.value = "-";
+    }
+  } }, h("option", { value: "-", disabled: true, selected: true }, "Move to…"), targets.map((f) => h("option", { value: f.id ?? "" }, folderName(f))));
+  return [
+    pick,
+    button("Mark unread", async () => {
+      await request(key, "PUT", `mail/${mail.id}/seen`, { body: { seen: false } });
+      await done("Marked unread");
+    }, "", "unread"),
+    // Already in Archive, the button would do nothing.
+    archive && here !== archive.id && button("Archive", () => move(archive.id, "Archived"), "", "archive"),
+    trash && here === trash.id
+      ? button("Delete forever", async () => {
+        if (!await confirm({ title: "Delete this message for good?", text: "It is removed for every mail app too. This cannot be undone.", action: "Delete", danger: true })) return;
+        await request(key, "DELETE", "mail/" + mail.id);
+        await done("Deleted");
+      }, "btn-danger", "trash")
+      : trash && button("Delete", () => move(trash.id, "Moved to Trash"), "", "trash"),
+  ].filter(Boolean);
+}
+
+function message(box, mail, context) {
+  const { back, place, outgoing } = context;
   const key = box.read, text = mail.text?.trim();
   const body = h("div", {});
   const plain = () => body.replaceChildren(h("div", { class: "mail whitespace-pre-wrap" }, text || "This message has no text."));
@@ -152,7 +348,7 @@ function message(box, mail) {
   } }, "Show formatting");
   if (mail.html && !text) rich(); else plain();
 
-  const reply = box.send && mail.from && h("a", { class: "btn btn-primary", href: `#/mail/${box.id}/compose`, onclick: () => {
+  const reply = box.send && !outgoing && mail.from && h("a", { class: "btn btn-primary", href: `#/mail/${box.id}/compose`, onclick: () => {
     const subject = mail.subject ?? "";
     draft[box.id] = {
       to: mail.reply_to || mail.from, cc: "", reply_to: "", files: [], subject: /^re:/i.test(subject) ? subject : "Re: " + subject,
@@ -161,12 +357,14 @@ function message(box, mail) {
     };
   } }, "Reply");
   return h("article", { class: "space-y-6 px-5 py-6 md:px-8" },
-    h("div", { class: "flex flex-wrap items-center gap-2" },
-      h("a", { class: "btn btn-quiet lg:hidden", href: `#/mail/${box.id}/inbox` }, icon("back"), "Inbox"), reply, toggle,
-      button("Download original", () => save(key, `mail/${mail.id}/raw`, `mail-${mail.id}.eml`), "", "down")),
+    h("div", { class: "flex flex-wrap items-center gap-2", role: "toolbar", "aria-label": "Message actions" },
+      h("a", { class: "btn btn-quiet lg:hidden", href: back }, icon("back"), place), reply, ...actions(box, mail, context), toggle,
+      button("Download original", () => save(key, `mail/${mail.id}/raw`, `mail-${mail.id}.eml`), "btn-quiet", "down")),
     h("header", { class: "space-y-1.5" },
       h("h2", { tabindex: "-1", class: "text-lg! break-words outline-none" }, mail.subject || "No subject"),
-      h("p", { class: "text-muted" }, h("span", { class: "text-ink break-all" }, mail.from || "Unknown sender"), " to ", box.address),
+      outgoing
+        ? h("p", { class: "text-muted" }, "To ", h("span", { class: "text-ink break-all" }, mail.to || "no one"))
+        : h("p", { class: "text-muted" }, h("span", { class: "text-ink break-all" }, mail.from || "Unknown sender"), " to ", box.address),
       h("p", { class: "hint" }, when(mail.received_at, true), " · ", bytes(mail.size_bytes),
         mail.from && mail.envelope_from && mail.from.toLowerCase() !== mail.envelope_from.toLowerCase() && [" · Sent through ", mail.envelope_from],
         mail.reply_to && mail.reply_to.toLowerCase() !== mail.from?.toLowerCase() && [" · Replies go to ", mail.reply_to])),
@@ -303,7 +501,7 @@ async function sent(box, [open]) {
       draw();
     }) : "");
     draw();
-    return { node: page("Sent", body), stop };
+    return { node: page("Send log", h("p", { class: "-mt-4 mb-6 max-w-2xl text-muted" }, "Every message sent through the API from this address, with what the provider reported for each recipient."), body), stop };
   }
   const body = h("div", { class: "space-y-6" });
   async function show() {
@@ -325,7 +523,7 @@ async function sent(box, [open]) {
     if (active && !stopped) timer = setTimeout(() => show().catch(() => {}), 3000);
   }
   await show();
-  return { stop, node: page("Sent message", h("p", { class: "-mt-4 mb-6" }, h("a", { href: `#/mail/${box.id}/sent` }, "All sent mail")), body) };
+  return { stop, node: page("Sent message", h("p", { class: "-mt-4 mb-6" }, h("a", { href: `#/mail/${box.id}/sent` }, "Send log")), body) };
 }
 
 /** Opening another sent message loads a new page. */

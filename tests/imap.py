@@ -264,7 +264,11 @@ def exercise():
         deliver(raw)
     key = call(admin, "POST", "admin/keys", {"mailbox_id": mailbox, "scope": "mail:imap"})["token"]
     assert "AUTHORIZATIONFAILED" in refused(ALICE, key)
+    keep = f"SELECT keep_sent FROM mailboxes WHERE mailbox_id='{mailbox}'"
+    assert sql(keep) == "f"
     call(admin, "PUT", f"admin/mailboxes/{mailbox}", {"active": True, "imap": True})
+    # Mail apps expect a Sent folder with everything sent.
+    assert sql(keep) == "t"
     assert call(admin, "GET", "admin")["access"]["imap"]["port"] == int(os.environ["FAY_IMAP_ADDR"].rsplit(":", 1)[1])
     altered = key[:-1] + ("1" if key[-1] == "0" else "0")
     for user, password in [(ALICE, read), ("bob@one.test", key), (ALICE, altered), (ALICE, "x")]:
@@ -282,7 +286,9 @@ def exercise():
     typ, data = a.select("INBOX")
     assert typ == "OK" and data == [b"3"], data
     assert a.response("UIDVALIDITY")[1][0].isdigit()
-    assert a.list()[1] == [b'(\\HasNoChildren) "/" INBOX']
+    assert a.list()[1] == [b'(\\HasNoChildren) "/" "INBOX"', b'(\\HasNoChildren \\Archive) "/" "Archive"',
+                           b'(\\HasNoChildren \\Drafts) "/" "Drafts"', b'(\\HasNoChildren \\Junk) "/" "Junk"',
+                           b'(\\HasNoChildren \\Sent) "/" "Sent"', b'(\\HasNoChildren \\Trash) "/" "Trash"'], a.list()
     typ, data = a.uid("FETCH", "1:*", "(UID FLAGS RFC822.SIZE INTERNALDATE)")
     assert len(data) == 3 and b"UID 1 " in data[0] and b"FLAGS ()" in data[0], data
     assert f"RFC822.SIZE {len(PLAIN)}".encode() in data[0]
@@ -337,16 +343,16 @@ def exercise():
     assert a.uid("SEARCH", "ALL")[1] == [b"2 3 4"]
     print("PASS IMAP expunge deletes mail, returns quota and survives redelivery")
 
-    assert a.copy("2", "Archive")[0] == "NO"
-    assert a.create("Archive")[0] == "NO"
-    assert a.append("INBOX", None, None, PLAIN)[0] == "NO"
+    folders(a, b, admin, read)
+    deliver(PLAIN.replace(b"Subject: ", b"Subject: Fresh ", 1))
     a.select("INBOX", readonly=True)
+    fresh = a.uid("SEARCH", "ALL")[1][0].split()[-1]
     assert a.store("2", "+FLAGS", "(\\Deleted)")[0] == "NO"
-    a.uid("FETCH", "4", "(BODY[])")
-    assert b"\\Seen" not in a.uid("FETCH", "4", "(FLAGS)")[1][0]
+    a.uid("FETCH", fresh, "(BODY[])")
+    assert b"\\Seen" not in a.uid("FETCH", fresh, "(FLAGS)")[1][0]
     a.logout()
     b.logout()
-    print("PASS IMAP refuses folders, uploads and changes in read-only mode")
+    print("PASS IMAP refuses changes in read-only mode")
 
     c = client(ALICE, key, tls=True)
     assert c.select("INBOX")[1] == [b"3"]
@@ -380,6 +386,171 @@ def exercise():
         refused(ALICE, "wrong")
     assert "Too many" in refused(ALICE, key)
     print("PASS IMAP switch off ends access and repeated failures are blocked")
+
+
+def folders(a, b, admin, read):
+    """Folders: standard ones exist, others are made, renamed and deleted,
+    and messages are copied, moved and uploaded with their flags and dates."""
+    assert b"MOVE SPECIAL-USE" in a.capability()[1][0]
+    events = int(sql("SELECT count(*) FROM mail_events"))
+    assert a.create("Work/2026")[0] == "OK"
+    for name in ("work", "INBOX", "INBOX/x", '"a*b"', "Sent"):
+        assert a.create(name)[0] == "NO", name
+    assert a.list('""', "Work/%")[1] == [b'(\\HasNoChildren) "/" "Work/2026"']
+    assert b'(\\HasChildren) "/" "Work"' in a.list('""', "%")[1]
+    assert a.create("R&AOk-sum&AOk-")[0] == "OK"
+    typ, data = a.status("Sent", "(MESSAGES UIDNEXT UIDVALIDITY UNSEEN)")
+    assert typ == "OK" and re.match(rb'"Sent" \(MESSAGES 0 UIDNEXT 1 UIDVALIDITY \d+ UNSEEN 0\)', data[0]), data
+    print("PASS IMAP lists special-use folders, creates nested ones and refuses clashes")
+
+    a.select("INBOX")
+    b.select("INBOX")
+    before = used(admin)
+    sizes = {int(m["id"]): m["size_bytes"] for m in sync(read)["emails"]}
+    # imaplib drops response codes from uid(), so these send the command directly.
+    typ, data = a._simple_command("UID", "COPY", "2:3", "work/2026")
+    found = re.match(rb"\[COPYUID (\d+) 2,3 (\d+),(\d+)\] Copied", data[0])
+    assert typ == "OK" and found, data
+    copies = [int(found.group(2)), int(found.group(3))]
+    assert copies[0] > 4 and copies[1] > copies[0]
+    assert used(admin) == before + sizes[2] + sizes[3]
+    # The API and its notifications keep to the INBOX.
+    assert [m["id"] for m in sync(read)["emails"]] == ["2", "3", "4"]
+    assert int(sql("SELECT count(*) FROM mail_events")) == events
+    typ, data = a._simple_command("UID", "COPY", "2", "Nowhere")
+    assert typ == "NO" and b"TRYCREATE" in data[0]
+    print("PASS IMAP COPY stores each message again with COPYUID, counts its storage and stays out of the API")
+
+    date = a.uid("FETCH", "4", "(INTERNALDATE)")[1][0]
+    a.store("3", "+FLAGS", "(\\Flagged)")
+    typ, data = a.uid("MOVE", "4", "Archive")
+    assert typ == "OK", data
+    assert re.match(rb"\d+ 4 \d+", a.untagged_responses.get("COPYUID", [b""])[-1]), a.untagged_responses
+    assert a.untagged_responses.get("EXPUNGE") == [b"3"], a.untagged_responses
+    b.noop()
+    assert b.untagged_responses.get("EXPUNGE") == [b"3"], b.untagged_responses
+    assert a.select("Archive")[1] == [b"1"]
+    moved = a.fetch("1", "(INTERNALDATE FLAGS)")[1][0]
+    assert date.split(b"INTERNALDATE ")[1][:28] in moved and b"\\Flagged" in moved, (date, moved)
+    assert a.uid("MOVE", "1:*", "Archive")[0] == "NO"
+    assert [m["id"] for m in sync(read)["emails"]] == ["2", "3"]
+    print("PASS IMAP MOVE keeps the date and flags, reports EXPUNGE to every session, and leaves the INBOX")
+
+    when = '"03-Feb-2026 10:00:00 +0100"'
+    typ, data = a.append("Sent", "(\\Seen \\Draft)", when, MIXED)
+    assert typ == "OK" and re.match(rb"\[APPENDUID \d+ \d+\] Appended", data[0]), data
+    a.select("Sent")
+    fetched = a.fetch("1", "(INTERNALDATE FLAGS BODY.PEEK[])")[1]
+    assert b'INTERNALDATE "03-Feb-2026 09:00:00 +0000"' in fetched[0][0], fetched
+    assert b"\\Seen" in fetched[0][0] and b"\\Draft" in fetched[0][0] and fetched[0][1] == MIXED
+    assert a.search(None, "ON", "3-Feb-2026")[1] == [b"1"]
+    # Expunging here leaves the INBOX alone.
+    a.store("1", "+FLAGS", "(\\Deleted)")
+    assert a.expunge()[1] == [b"1"]
+    assert a.select("INBOX")[1] == [b"2"]
+    typ, data = a.append("Nowhere", None, None, PLAIN)
+    assert typ == "NO" and b"TRYCREATE" in data[0]
+    print("PASS IMAP APPEND keeps flags and date with APPENDUID, and expunge stays inside the folder")
+
+    tenant = call(admin, "GET", "me")["tenant_id"]
+    quota = sql(f"SELECT quota_bytes FROM tenants WHERE tenant_id='{tenant}'")
+    sql(f"UPDATE tenants SET quota_bytes=used_bytes+{len(PLAIN) + 10} WHERE tenant_id='{tenant}'")
+    typ, data = a.append("Drafts", None, None, MIXED)
+    assert typ == "NO" and b"OVERQUOTA" in data[0], data
+    held = used(admin)
+    typ, data = a._simple_command("UID", "COPY", "2:3", "Drafts")
+    assert typ == "NO" and b"OVERQUOTA" in data[0], data
+    assert used(admin) == held and a.select("Drafts")[1] == [b"0"]
+    sql(f"UPDATE tenants SET quota_bytes={quota} WHERE tenant_id='{tenant}'")
+    print("PASS IMAP refuses uploads and copies past the quota and leaves no partial copy")
+
+    assert a.rename("Work", "Jobs")[0] == "OK"
+    assert a.select("Jobs/2026")[1] == [b"2"]
+    assert a.uid("SEARCH", "ALL")[1] == [f"{copies[0]} {copies[1]}".encode()]
+    for name in ("Sent", "Trash"):
+        assert a.rename(name, "Other")[0] == "NO" and a.delete(name)[0] == "NO"
+    assert a.rename("INBOX", "Old")[0] == "NO" and a.rename("Jobs", "Jobs/2026/x")[0] == "NO"
+    assert a.delete("Jobs")[0] == "NO"
+    a.select("INBOX")
+    before = used(admin)
+    assert a.delete("Jobs/2026")[0] == "OK" and a.delete("Jobs")[0] == "OK"
+    assert used(admin) == before - sizes[2] - sizes[3]
+    assert a.select("Jobs/2026")[0] == "NO"
+    assert a.unsubscribe("R&AOk-sum&AOk-")[0] == "OK"
+    assert b"R&AOk-sum&AOk-" not in b"".join(a.lsub()[1]) and b"R&AOk-sum&AOk-" in b"".join(a.list()[1])
+    assert a.delete("R&AOk-sum&AOk-")[0] == "OK"
+    a.select("INBOX")
+    print("PASS IMAP renames folders with what is inside, protects special folders, and deleting returns storage")
+
+    def api(method, path, body=None, status=200):
+        return call(read, method, path, body, status)
+    made = api("POST", "mail/folders", {"name": "Reçus/2026"})
+    assert (made["name"], made["display_name"]) == ("Re&AOc-us/2026", "Reçus/2026"), made
+    assert b'"Re&AOc-us/2026"' in b"".join(a.list()[1]) and b'"Re&AOc-us"' in b"".join(a.list()[1])
+    for bad in ["reçus/2026", "INBOX", "a*b", "/x", " "]:
+        api("POST", "mail/folders", {"name": bad}, 409)
+    api("PATCH", f"mail/folders/{made['id']}", {"name": "Receipts/2026"})
+    named = {f["display_name"]: f for f in api("GET", "mail/folders")["folders"]}
+    assert "Receipts/2026" in named and "Receipts" in named and "Reçus/2026" not in named, named
+    trash, archive = named["Trash"]["id"], named["Archive"]["id"]
+    api("PATCH", f"mail/folders/{trash}", {"name": "Bin"}, 409)
+    api("DELETE", f"mail/folders/{named['Receipts']['id']}", None, 409)
+    print("PASS the API creates, renames and protects folders, with names mail apps read")
+
+    deliver(PLAIN.replace(b"Subject: ", b"Subject: Doomed ", 1))
+    a.noop()
+    doomed = api("GET", "mail")["emails"][0]
+    assert doomed["subject"] == "Doomed Lunch plans", doomed
+    held = used(admin)
+    moved = api("POST", f"mail/{doomed['id']}/move", {"folder": trash})
+    assert moved["folder_id"] == trash and int(moved["id"]) > int(doomed["id"]), moved
+    a.noop()
+    assert a.untagged_responses.get("EXPUNGE") == [b"3"], a.untagged_responses
+    assert used(admin) == held
+    api("GET", f"mail/{doomed['id']}", status=404)
+    assert [m["id"] for m in api("GET", f"mail?folder={trash}")["emails"]] == [moved["id"]]
+    api("POST", f"mail/{moved['id']}/move", {"folder": "00000000-0000-4000-8000-000000000000"}, 404)
+    api("PUT", f"mail/{moved['id']}/seen", {"seen": True})
+    a.select("Trash")
+    assert b"\\Seen" in a.uid("FETCH", moved["id"], "(FLAGS)")[1][0]
+    api("PUT", f"mail/{moved['id']}/seen", {"seen": False})
+    a.noop()
+    assert b"\\Seen" not in a.uid("FETCH", moved["id"], "(FLAGS)")[1][0]
+    first = api("GET", "mail")["emails"][0]
+    api("DELETE", f"mail/{first['id']}", None, 409)
+    api("DELETE", f"mail/{moved['id']}")
+    a.noop()
+    assert a.untagged_responses.get("EXPUNGE") == [b"1"], a.untagged_responses
+    assert used(admin) == held - doomed["size_bytes"]
+    print("PASS the API moves mail with a new ID and EXPUNGE in mail apps, marks it read or unread, and deletes only from Trash")
+
+    sql(f"UPDATE tenants SET quota_bytes=used_bytes WHERE tenant_id='{tenant}'")
+    there = api("POST", f"mail/{first['id']}/move", {"folder": archive})
+    a.select("Archive")
+    typ, data = a._simple_command("UID", "MOVE", there["id"], "INBOX")
+    assert typ == "OK", data
+    sql(f"UPDATE tenants SET quota_bytes={quota} WHERE tenant_id='{tenant}'")
+    a.select("INBOX")
+    assert [m["subject"] for m in api("GET", "mail")["emails"]][0] == first["subject"]
+    assert len(api("GET", "mail")["emails"]) == 2
+    api("DELETE", f"mail/folders/{named['Receipts/2026']['id']}")
+    api("DELETE", f"mail/folders/{named['Receipts']['id']}")
+    print("PASS moves work in a full mailbox, from the API and from mail apps")
+
+    deliver(PLAIN.replace(b"Subject: ", b"Subject: Old ", 1))
+    old = api("GET", "mail")["emails"][0]
+    binned = api("POST", f"mail/{old['id']}/move", {"folder": trash})
+    deliver(PLAIN.replace(b"Subject: ", b"Subject: Recent ", 1))
+    recent = api("GET", "mail")["emails"][0]
+    kept = api("POST", f"mail/{recent['id']}/move", {"folder": trash})
+    sql(f"UPDATE mail SET received_at=now()-interval '31 days' WHERE email_id={binned['id']} AND mailbox_id=(SELECT mailbox_id FROM mailboxes WHERE address='{ALICE}')")
+    before = used(admin)
+    cli("cleanup")
+    assert [m["id"] for m in api("GET", f"mail?folder={trash}")["emails"]] == [kept["id"]]
+    assert used(admin) == before - old["size_bytes"]
+    api("DELETE", f"mail/{kept['id']}")
+    a.select("INBOX")
+    print("PASS Trash is emptied of mail moved there over 30 days ago")
 
 
 def checks():

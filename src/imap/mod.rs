@@ -1,6 +1,7 @@
 //! IMAP access to one mailbox per login, for mail clients. It reads the same
 //! messages as the API: the cursor ID is the UID, and the stored bytes are
 //! served unchanged. A login is the mailbox address and a `mail:imap` key.
+pub mod folders;
 mod mime;
 mod notices;
 mod proto;

@@ -101,6 +101,7 @@ paths:
       summary: List messages, newest first
       parameters:
         - {name: before, in: query, description: Return messages older than this ID., schema: {type: string, pattern: "^[0-9]+$"}}
+        - {name: folder, in: query, description: "A folder ID from GET /v1/mail/folders. Without it, the INBOX.", schema: {type: string, format: uuid}}
       responses:
         "200":
           description: Up to 50 messages
@@ -113,6 +114,88 @@ paths:
                   emails: {type: array, items: {$ref: "#/components/schemas/Summary"}}
                   has_more: {type: boolean}
         default: {$ref: "#/components/responses/Error"}
+  /v1/mail/folders:
+    get:
+      tags: [mail]
+      summary: List the INBOX and the mailbox's folders
+      description: |
+        Mail apps create folders over IMAP. Receiving mailboxes start with Sent,
+        Drafts, Archive, Junk and Trash. The INBOX comes first and has a null ID.
+      responses:
+        "200":
+          description: Every folder with its message counts
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [folders]
+                properties:
+                  folders:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, name, display_name, special, messages, unseen]
+                      properties:
+                        id: {type: [string, "null"], format: uuid, description: Null for the INBOX.}
+                        name: {type: string, description: "The name mail apps see, in modified UTF-7. Levels are separated by /."}
+                        display_name: {type: string, description: The name decoded for people.}
+                        special: {type: [string, "null"], enum: [sent, drafts, archive, junk, trash, null]}
+                        messages: {type: integer}
+                        unseen: {type: integer}
+              example:
+                folders:
+                  - {id: null, name: INBOX, display_name: INBOX, special: null, messages: 12, unseen: 2}
+                  - {id: 7c1e1d52-4c2b-4b52-9a51-0d6f0a3e2b10, name: Sent, display_name: Sent, special: sent, messages: 4, unseen: 0}
+        default: {$ref: "#/components/responses/Error"}
+    post:
+      tags: [mail]
+      summary: Create a folder
+      description: Missing levels above it are created too. Mail apps see it at once.
+      requestBody: &folderName
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [name]
+              properties:
+                name: {type: string, description: "As people write it, with / between levels. 409 folder_exists, invalid_folder_name or too_many_folders.", examples: [Receipts/2026]}
+      responses: &folderReply
+        "200":
+          description: The folder
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  id: {type: string, format: uuid}
+                  name: {type: string}
+                  display_name: {type: string}
+        default: {$ref: "#/components/responses/Error"}
+  /v1/mail/folders/{id}:
+    parameters: [{name: id, in: path, required: true, schema: {type: string, format: uuid}}]
+    patch:
+      tags: [mail]
+      summary: Rename a folder with the folders inside it
+      description: "Sent, Drafts, Archive, Junk and Trash cannot be renamed: 409 special_folder. Also 409 folder_exists, folder_inside_itself or folder_name_too_long."
+      requestBody: *folderName
+      responses: *folderReply
+    delete:
+      tags: [mail]
+      summary: Delete a folder and the mail in it
+      description: "Its storage is returned. 409 special_folder for Sent, Drafts, Archive, Junk and Trash, and folder_has_folders while folders are inside it."
+      responses: &deleted
+        "200":
+          description: Deleted
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  id: {type: string}
+                  deleted: {type: boolean, const: true}
+        default: {$ref: "#/components/responses/Error"}
   /v1/mail/sync:
     post:
       tags: [mail]
@@ -120,6 +203,7 @@ paths:
       description: |
         Start with "0". Store the page, then save next_last_email_id and repeat
         while has_more is true. An empty page returns the cursor you sent.
+        Only the INBOX: messages in folders, or moved to one, are not returned.
       requestBody:
         required: true
         content:
@@ -182,6 +266,67 @@ paths:
                 text: Thanks for your order.
                 html: null
                 attachments: []
+        default: {$ref: "#/components/responses/Error"}
+    delete:
+      tags: [mail]
+      summary: Delete a message in Trash for good
+      description: "Elsewhere, move it to Trash first: 409 not_in_trash. Mail left in Trash is deleted after the operator's FAY_TRASH_DAYS, 30 by default."
+      responses: *deleted
+  /v1/mail/{id}/move:
+    parameters: *emailId
+    post:
+      tags: [mail]
+      summary: Move a message to another folder
+      description: |
+        The message gets a new ID in its new folder, as IMAP requires. A move
+        takes the original's storage, so it works in a full mailbox. Moving
+        into the INBOX makes it new mail there for sync and webhooks.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                folder: {type: [string, "null"], format: uuid, description: "A folder ID, or null for the INBOX. 404 folder_not_found."}
+      responses:
+        "200":
+          description: Where it is now
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  id: {type: string}
+                  folder_id: {type: [string, "null"], format: uuid}
+        default: {$ref: "#/components/responses/Error"}
+  /v1/mail/{id}/seen:
+    parameters: *emailId
+    put:
+      tags: [mail]
+      summary: Mark a message read or unread
+      description: Mail apps see the change at once.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [seen]
+              properties:
+                seen: {type: boolean}
+      responses:
+        "200":
+          description: Changed
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  id: {type: string}
+                  seen: {type: boolean}
         default: {$ref: "#/components/responses/Error"}
   /v1/mail/{id}/raw:
     parameters: *emailId
@@ -510,6 +655,7 @@ paths:
                 active: {type: boolean}
                 quota_bytes: {type: [integer, "null"], minimum: 1, description: Null removes the mailbox limit.}
                 imap: {type: boolean, description: "Allow IMAP for this mailbox. Omitted keeps the current value. 409 imap_not_enabled when the server offers no IMAP; 409 send_only_mailbox, also for a storage limit, on a send-only address."}
+                keep_sent: {type: boolean, description: "Store a copy of each accepted API send in the Sent folder. Copies count toward storage and are skipped when it is full. Omitted keeps the current value, except that turning IMAP on turns copies on. 409 send_only_mailbox on a send-only address."}
       responses: *read
   /v1/admin/mailboxes/{id}/recover:
     parameters: *uuid
@@ -1210,17 +1356,22 @@ components:
       properties:
         id: {type: string}
         from: {type: [string, "null"], description: The From header. Senders can forge it.}
+        to: {type: [string, "null"], description: The first To address. Absent from messages stored before this field existed.}
         subject: {type: [string, "null"]}
-        received_at: {type: string, format: date-time}
+        received_at: {type: string, format: date-time, description: When it arrived, or the date a mail app gave it when saving it.}
         has_attachments: {type: boolean}
         size_bytes: {type: integer}
         parse_warning: {type: boolean, description: The message is damaged.}
+        folder_id: {type: [string, "null"], format: uuid, description: Null in the INBOX.}
+        seen: {type: boolean, description: A mail app marked it as read.}
     Email:
       type: object
       properties:
         id: {type: string}
-        envelope_from: {type: string}
+        envelope_from: {type: string, description: Empty for messages a mail app saved and for copies of sent mail.}
         reply_to: {type: [string, "null"], description: Absent from messages stored before this field existed.}
+        to: {type: [string, "null"], description: The first To address. Absent from messages stored before this field existed.}
+        folder_id: {type: [string, "null"], format: uuid, description: Null in the INBOX.}
         from: {type: [string, "null"]}
         subject: {type: [string, "null"]}
         message_id: {type: [string, "null"]}

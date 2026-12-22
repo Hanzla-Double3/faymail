@@ -28,7 +28,7 @@ import uuid
 import urllib.request
 
 from foundation import BIN, ROOT, call, cli, prepare, run
-from inbox import provision
+from inbox import download, provision, sync
 from transport import ALICE, BOB, wait_for
 
 LAB = Path("provider")
@@ -452,6 +452,40 @@ def attachments(admin, alice, bob):
     print("PASS largest message through the relay and the limit on parallel uploads")
 
 
+def sent_copies(admin, mailbox, reader, alice):
+    folders = lambda: {f["display_name"]: f for f in call(reader, "GET", "mail/folders")["folders"]}
+    shown = folders()
+    assert list(shown) == ["INBOX", "Archive", "Drafts", "Junk", "Sent", "Trash"], shown
+    assert shown["INBOX"]["id"] is None and shown["Sent"]["special"] == "sent" and shown["Sent"]["messages"] == 0, shown
+    sent = shown["Sent"]["id"]
+    inbox = sync(reader)["emails"]
+    settled(alice, submit(alice, "not-kept"), "accepted")
+    path = f"admin/mailboxes/{mailbox}"
+    call(admin, "PUT", path, {"active": True, "keep_sent": True})
+    job = submit(alice, "kept", cc=["copy@c.test"], html="<p>Hi</p>")
+    settled(alice, job, "accepted")
+    wait_for(lambda: folders()["Sent"]["messages"] == 1)
+    [kept] = call(reader, "GET", f"mail?folder={sent}")["emails"]
+    assert (kept["to"], kept["subject"], kept["seen"], kept["folder_id"]) == (USER, "Hello", True, sent), kept
+    raw = download(reader, f"{kept['id']}/raw")
+    assert b"Cc: <copy@c.test>\r\n" in raw and f"<{job}@one.test>".encode() in raw and b"<p>Hi</p>" in raw, raw[:400]
+    assert b"Resend-" not in raw and b"X-SES" not in raw, raw[:400]
+    assert sync(reader)["emails"] == inbox and call(reader, "GET", "mail")["emails"] == []
+    # The message has left, so a full mailbox only skips the copy.
+    tenant = call(admin, "GET", "me")["tenant_id"]
+    sql(f"UPDATE tenants SET quota_bytes=1 WHERE tenant_id='{tenant}'")
+    full = submit(alice, "kept-full")
+    settled(alice, full, "accepted")
+    wait_for(lambda: sql(f"SELECT filed_at IS NOT NULL FROM sends WHERE send_id='{full}'") == "t")
+    assert folders()["Sent"]["messages"] == 1
+    sql(f"UPDATE tenants SET quota_bytes=5000000 WHERE tenant_id='{tenant}'")
+    call(admin, "PUT", path, {"active": True, "keep_sent": False})
+    settled(alice, submit(alice, "kept-off"), "accepted")
+    assert folders()["Sent"]["messages"] == 1
+    assert sql("SELECT count(*) FROM sends WHERE filed_at IS NOT NULL") == "2"
+    print("PASS copies of API sends go to the Sent folder once, without relay headers, outside the INBOX and only when there is room")
+
+
 def threading_headers(admin, mailbox, alice):
     """Returns a send from a named key, for the delivery event checks."""
     for bad in [{"in_reply_to": ""}, {"in_reply_to": "<a@b>\r\nBcc: x@y.test"}, {"in_reply_to": "<a@b> <c@d>"},
@@ -552,6 +586,7 @@ def exercise(worker, sns_paths, ses, lock):
     print("PASS idempotent replay, payload conflict, concurrent duplicates and status isolation")
 
     attachments(a, alice, bob)
+    sent_copies(a, mailbox, reader, alice)
     threading_headers(a, mailbox, alice)
 
     fault("defer")

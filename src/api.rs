@@ -22,7 +22,7 @@ use axum::{
     extract::{DefaultBodyLimit, FromRequestParts, Path, State},
     http::{Method, StatusCode, header, request::Parts},
     response::{IntoResponse, Response},
-    routing::{delete, get, post, put},
+    routing::{delete, get, patch, post, put},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -487,7 +487,17 @@ pub async fn run() -> anyhow::Result<()> {
         )
         .route("/v1/mail", get(mail::list))
         .route("/v1/mail/sync", post(mail::sync))
-        .route("/v1/mail/{id}", get(mail::detail))
+        .route(
+            "/v1/mail/folders",
+            get(mail::folders).post(mail::create_folder),
+        )
+        .route(
+            "/v1/mail/folders/{id}",
+            patch(mail::rename_folder).delete(mail::delete_folder),
+        )
+        .route("/v1/mail/{id}", get(mail::detail).delete(mail::remove))
+        .route("/v1/mail/{id}/move", post(mail::relocate))
+        .route("/v1/mail/{id}/seen", put(mail::seen))
         .route("/v1/mail/{id}/raw", get(mail::raw))
         .route("/v1/mail/{id}/attachments/{part}", get(mail::attachment))
         .route("/v1/admin/mailboxes/{id}/recover", post(admin::recover))
