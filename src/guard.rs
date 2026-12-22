@@ -111,6 +111,14 @@ impl Guard {
         (plain && (self.listed(&url) || (named && url.port().is_none()))).then_some(url)
     }
 
+    pub fn get(&self, url: Url) -> reqwest::RequestBuilder {
+        if self.listed(&url) {
+            self.private.get(url)
+        } else {
+            self.public.get(url)
+        }
+    }
+
     pub fn post(&self, url: Url) -> reqwest::RequestBuilder {
         if self.listed(&url) {
             self.private.post(url)

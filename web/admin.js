@@ -113,9 +113,10 @@ const SENDING = { creating: ["Sending: setting up", "warn"], pending: ["Sending:
   verified: ["Can send", "good"], conflict: ["Cannot send", "bad"], refused: ["Sending: on hold", "warn"] };
 const sendingOf = (x) => x.resend_state ?? x.ses_state;
 
-async function domains(key, _, { reload }) {
+async function domains(key, [kind, back], { reload }) {
   const { call, change } = context(key, reload), d = await call("GET", "");
-  const record = ([type, name, value, why]) => h("div", { class: "grid gap-x-3 gap-y-1 border-t border-line pt-2 first:border-0 first:pt-0 sm:grid-cols-[3rem_1fr]" },
+  const returned = kind === "connected" && back ? decodeURIComponent(back) : null;
+  const record = ([type, name, value, why]) => h("div", { "data-inbound": String(type === "MX" && value === `10 ${d.access?.mx}.`), class: "grid gap-x-3 gap-y-1 border-t border-line pt-2 first:border-0 first:pt-0 sm:grid-cols-[3rem_1fr]" },
     h("span", { class: "font-medium" }, type),
     h("div", { class: "min-w-0 space-y-1" },
       h("div", { class: "flex flex-wrap items-center gap-x-3 gap-y-1" }, h("span", { class: "w-12 text-muted" }, "Name"), h("span", { class: "code min-w-0 flex-1" }, name), copyButton(name)),
@@ -128,7 +129,8 @@ async function domains(key, _, { reload }) {
         h("div", { class: "flex flex-wrap items-center gap-3" }, h("h3", { class: "break-all" }, x.domain), x.verified_at ? badge("Verified", "good") : badge("Waiting for DNS", "warn"),
           SENDING[sendingOf(x)] && badge(...SENDING[sendingOf(x)]),
           !x.verified_at && h("span", { class: "ml-auto" }, button("Verify", () => change("Domain verified", "POST", `/domains/${x.domain}/verify`)))),
-        records(x, d.access).length > 0 && h("div", { class: "space-y-3" },
+        connectSlot(x, d, { call, returned }),
+        records(x, d.access).length > 0 && h("div", { class: "space-y-3", "data-records": x.domain },
           h("p", { class: "text-muted" }, !x.verified_at ? "Add these records at your DNS provider, then verify."
             : ["pending", "failed"].includes(sendingOf(x)) ? `Add the ${x.resend_records ? "sending" : "DKIM"} records below at your DNS provider.`
             : records(x, d.access).length > 1 ? "Keep these records at your DNS provider." : "Keep this record at your DNS provider."),
@@ -142,6 +144,77 @@ async function domains(key, _, { reload }) {
     section("Add a domain", null, form({ action: "Add domain",
       fields: [field({ label: "Domain", name: "domain", required: true, placeholder: "example.com", autocomplete: "off", spellcheck: "false" })],
       save: ({ domain }) => change("Domain added", "POST", "/domains", { domain: domain.trim() }) }))) };
+}
+
+/**
+ * Domain Connect: when the domain's DNS provider has this service's templates,
+ * one signed link adds the records there. The records stay listed below.
+ */
+function connectSlot(x, d, { call, returned }) {
+  const slot = h("div", { class: "space-y-3 empty:hidden" });
+  const sendingPending = ["creating", "pending", "failed"].includes(sendingOf(x));
+  if (!x.verified_at || sendingPending || (x.verified_at && d.access?.mx) || returned === x.domain) {
+    call("GET", `/domains/${encodeURIComponent(x.domain)}/connect`).then((c) => fill(c), () => fill(null));
+  }
+  const go = (href, label) => h("a", { class: "btn btn-primary", href, rel: "noopener noreferrer" }, label);
+  function fill(c) {
+    const at = c?.provider;
+    const records = slot.parentElement?.querySelector(`[data-records="${CSS.escape(x.domain)}"]`);
+    const setup = c?.links.verify ?? c?.links.send;
+    if (returned === x.domain) slot.append(checking(at));
+    else if (setup) {
+      slot.append(h("div", { class: "notice max-w-2xl space-y-3" },
+        h("p", {}, "Your DNS is at ", h("strong", {}, at), ". ", h("strong", {}, `Set up at ${at}`),
+          ` adds the ${c.links.verify ? "" : "sending "}records below for you. You sign in at ${at} and see each record before anything changes.`),
+        go(setup, `Set up at ${at}`)));
+      // The records stay one click away.
+      if (records) {
+        const folded = h("details", { class: "space-y-3" }, h("summary", { class: "text-accent" }, "Or add them yourself"));
+        records.before(folded);
+        folded.append(records);
+      }
+    }
+    if (c?.links.receive && returned !== x.domain) {
+      // The inbound MX is this step's record, not one of the records to add.
+      const inbound = records?.querySelectorAll('[data-inbound="true"]') ?? [];
+      inbound.forEach((row) => row.remove());
+      if (records && inbound.length && !records.querySelector("[data-inbound]")) records.remove();
+      slot.parentElement.append(moveStep(c, at));
+    }
+  }
+  const moveStep = (c, at) => h("div", { class: "max-w-2xl space-y-3 border-t border-line pt-4" },
+    h("h4", { class: "font-medium" }, "Move incoming mail to FayMail"),
+    h("p", { class: "text-muted" }, `This changes where mail for ${x.domain} is delivered (its MX record). From then on mail stops arriving at your old provider. Do this after your old mail is imported.`),
+    h("p", { class: "notice notice-warn" }, `Your old provider keeps the mail it already has, but new mail goes only here. At ${at}, remove any other MX records for the domain.`),
+    go(c.links.receive, `Move mail at ${at}`));
+  /** Back from the provider: check DNS here for up to 10 minutes. */
+  function checking(at) {
+    const note = h("p", {}, at ? `Checking the records ${at} added…` : "Checking the records…");
+    const box = h("div", { class: "notice max-w-2xl", role: "status" }, note);
+    requestAnimationFrame(() => box.scrollIntoView({ block: "center" }));
+    if (x.verified_at) {
+      note.textContent = sendingPending ? "Sending starts once the records are found. This is checked every minute." : "The records are in place.";
+      return box;
+    }
+    const until = Date.now() + 10 * 60 * 1000;
+    const tick = async () => {
+      if (!box.isConnected) return;
+      try {
+        await call("POST", `/domains/${encodeURIComponent(x.domain)}/verify`);
+        toast("Domain verified");
+        location.hash = location.hash.replace(/\/connected\/.*$/, "");
+        return;
+      } catch (e) {
+        if (e.status !== 409 && e.status !== 503) throw e;
+      }
+      if (Date.now() < until) return setTimeout(tick, 10000);
+      box.className = "notice notice-warn max-w-2xl";
+      note.textContent = `The records have not shown up after 10 minutes. Check them${at ? ` at ${at}` : ""}, or add them yourself below.`;
+    };
+    setTimeout(tick, 1500);
+    return box;
+  }
+  return slot;
 }
 
 async function mailboxes(key, [id, sub, importId], { reload, signIn }) {
