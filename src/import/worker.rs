@@ -785,11 +785,16 @@ impl Worker {
             println!("Import {} finished", job.import);
             return Ok(());
         }
+        // Finish may have been pressed during this pass. The lease is released
+        // either way, and a finishing import gets its last pass at once.
         let mut tx = begin(&self.pool, job.tenant).await?;
         sqlx::query(
-            "UPDATE imports SET state='syncing',first_pass_at=coalesce(first_pass_at,now()),last_pass_at=now(),
-                backoff=0,login_failures=0,error=NULL,detail=NULL,next_run_at=now()+make_interval(secs=>$4),lease_id=NULL,lease_expires_at=NULL
-            WHERE tenant_id=$1 AND import_id=$2 AND lease_id=$3 AND state IN ('copying','syncing','paused')",
+            "UPDATE imports SET state=CASE WHEN state='finishing' THEN 'finishing' ELSE 'syncing' END,
+                first_pass_at=coalesce(first_pass_at,now()),last_pass_at=now(),
+                backoff=0,login_failures=0,error=NULL,detail=NULL,
+                next_run_at=CASE WHEN state='finishing' THEN now() ELSE now()+make_interval(secs=>$4) END,
+                lease_id=NULL,lease_expires_at=NULL
+            WHERE tenant_id=$1 AND import_id=$2 AND lease_id=$3 AND state IN ('copying','syncing','paused','finishing')",
         )
         .bind(job.tenant)
         .bind(job.import)
