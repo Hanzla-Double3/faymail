@@ -1,10 +1,13 @@
 """Hosted mode: product page, sign-up, email sign-in, plans, trials and the
 platform console. System mail is queued and read back from the database."""
+import collections
+import html.parser
 import json
 import os
 from pathlib import Path
 import re
 import shutil
+import struct
 import subprocess as sp
 import time
 import urllib.error
@@ -14,6 +17,8 @@ from foundation import BIN, call, cli, prepare, run
 from transport import wait_for
 
 PUBLIC = "https://mail.example.test"
+# A directory to keep screenshots of the public pages in. Read before prepare() clears FAY_ settings.
+SHOTS = os.environ.get("FAY_SHOTS")
 
 
 def request(method, path, body=None, headers=None, status=200):
@@ -975,9 +980,196 @@ def holds(bearer, ops):
     print("PASS complaint holds, release resets the count, operator holds notify only the owner")
 
 
+PAGES = ["/", "/pricing", "/docs", "/self-hosting"]
+PRIVATE = ["/app", "/v1/info", "/u/wrong", "/o/wrong.gif", "/openapi.yaml", "/nothing-here"]
+
+
+class Tags(html.parser.HTMLParser):
+    """What a link preview or a crawler reads from the raw HTML, without scripts."""
+
+    def __init__(self, raw):
+        super().__init__()
+        self.meta, self.link, self.count, self.text, self.data = {}, {}, collections.Counter(), {}, ""
+        self.lang, self.hrefs, self.open = None, [], []
+        self.feed(raw)
+
+    def handle_starttag(self, tag, attrs):
+        attrs = dict(attrs)
+        self.count[tag] += 1
+        self.open = [tag, attrs.get("type")]
+        if tag == "html":
+            self.lang = attrs.get("lang")
+        if tag == "meta" and (name := attrs.get("name") or attrs.get("property")):
+            assert name not in self.meta, f"{name} twice"
+            self.meta[name] = attrs["content"]
+        if tag == "link":
+            self.link[attrs["rel"]] = attrs["href"]
+        if tag == "a":
+            self.hrefs.append(attrs["href"])
+
+    def handle_data(self, data):
+        if self.open == ["script", "application/ld+json"]:
+            self.data += data
+        elif self.open[:1] != ["script"]:
+            self.text.setdefault(self.open[0] if self.open else "", []).append(data)
+            self.text.setdefault("all", []).append(data)
+
+
+def words(text):
+    return " ".join(text.replace("\xa0", " ").split())
+
+
+def fetch(path, status=200):
+    res, raw = request("GET", path, status=status)
+    return res, raw.decode(errors="replace")
+
+
+def public_pages():
+    """The public pages in raw HTML, and what stays out of search results."""
+    for env, problem in [({"FAY_INDEX": "on", "FAY_MODE": "self-hosted"}, "needs FAY_MODE=saas"), ({"FAY_INDEX": "yes"}, "must be on or off"),
+                         ({"FAY_OWNER_NAME": "Parent"}, "go together"),
+                         ({"FAY_SUPPORT_EMAIL": "nobody"}, "must be an email address"), ({"FAY_HOME_NOTE": "x" * 161}, "at most 160")]:
+        bad = sp.run([BIN, "api"], env={**os.environ, "FAY_MODE": "saas", "FAY_PUBLIC_URL": PUBLIC, **env}, capture_output=True, text=True, timeout=30)
+        assert bad.returncode and problem in bad.stderr, bad.stderr
+
+    # A self-hosted server has no public page, and says so everywhere.
+    proc = start()
+    try:
+        for path in ["/", *PRIVATE]:
+            res = request("GET", path, status={"/": 200, "/app": 200, "/v1/info": 200, "/openapi.yaml": 200, "/o/wrong.gif": 200}.get(path, 404))[0]
+            assert res.headers["X-Robots-Tag"] == "noindex", path
+        assert Tags(fetch("/")[1]).meta["robots"] == "noindex"
+        assert "Sitemap" not in fetch("/robots.txt")[1]
+        for path in ["/pricing", "/sitemap.xml", "/llms.txt"]:
+            fetch(path, 404)
+    finally:
+        proc.terminate()
+        proc.wait()
+
+    # Hosted but not opted in: pages work, with their own address, and stay out of search.
+    sql("UPDATE platform_settings SET signups_open=false")
+    hosted = {"FAY_MODE": "saas", "FAY_PUBLIC_URL": PUBLIC + "/", "FAY_PRODUCT_NAME": 'Post & "Co" <b>', "FAY_HOME_NOTE": "Made in <b>Here</b> & there"}
+    proc = start(**hosted)
+    try:
+        for path in PAGES:
+            res, raw = fetch(path)
+            tags = Tags(raw)
+            assert res.headers["X-Robots-Tag"] == tags.meta["robots"] == "noindex", path
+            assert tags.link["canonical"] == PUBLIC + path and "<b>" not in raw
+            json.loads(tags.data)
+        assert Tags(fetch("/")[1]).meta["og:site_name"] == 'Post & "Co" <b>'
+        text = words(" ".join(Tags(fetch("/")[1]).text["all"]))
+        assert "Made in <b>Here</b> & there" in text and "New accounts are not open to everyone right now." in text and "mailto:" not in fetch("/")[1]
+        fetch("/sitemap.xml", 404)
+    finally:
+        proc.terminate()
+        proc.wait()
+    print("PASS nothing is indexed by default, self-hosted or hosted, and pages carry this installation's address and name")
+
+    platform = json.loads(cli("platform-key"))
+    bearer = {"Authorization": "Bearer " + platform["token"]}
+    proc = start(FAY_MODE="saas", FAY_PUBLIC_URL=PUBLIC + "/", FAY_INDEX="on", FAY_OWNER_NAME="Parent Co", FAY_OWNER_URL="https://parent.example/",
+                 FAY_ACCESS="api,imap", FAY_IMAP_HOST="mail.example.test",
+                 FAY_SUPPORT_EMAIL="help@example.test")
+    try:
+        api("PUT", "platform/settings", {"signups_open": False, "plans_note": "Prices in US dollars.", "plans": [
+            {"name": "Free", "price": "$0", "period": "for 1 month", "features": ["3 addresses", "300 MB storage"], "button": "Start free"},
+            {"name": "Business", "price": "$3", "period": "a month", "features": ["5 addresses", "3 domains"], "button": "Choose", "url": "https://pay.example/buy"}],
+            "legal_links": [{"label": "Terms", "url": PUBLIC + "/legal/terms.html"}, {"label": "Privacy", "url": "/legal/privacy.html"},
+                            {"label": "Status", "url": "https://status.example/"}]}, headers=bearer)
+        seen, table = set(), []
+        for path in PAGES:
+            res, raw = fetch(path)
+            tags = Tags(raw)
+            title, description = tags.text["title"][0], tags.meta["description"]
+            assert res.headers["X-Robots-Tag"] is None and tags.meta["robots"].startswith("index"), path
+            assert 30 <= len(title) <= 60 and 100 <= len(description) <= 160, (title, description)
+            assert title not in seen and description not in seen
+            seen |= {title, description}
+            assert (tags.lang, tags.count["h1"], tags.count["title"]) == ("en", 1, 1), path
+            url = PUBLIC + path
+            assert tags.link["canonical"] == tags.meta["og:url"] == url
+            assert (tags.meta["og:title"], tags.meta["og:description"]) == (tags.meta["twitter:title"], tags.meta["twitter:description"]) == (title, description)
+            assert (tags.meta["og:type"], tags.meta["og:site_name"], tags.meta["twitter:card"]) == ("website", "FayMail", "summary_large_image")
+            image = tags.meta["og:image"]
+            assert image == tags.meta["twitter:image"] and image.startswith(PUBLIC + "/og-") and tags.meta["og:image:alt"]
+            res, raw_image = request("GET", image.removeprefix(PUBLIC))
+            size = struct.unpack(">II", raw_image[16:24])
+            assert raw_image[:8] == b"\x89PNG\r\n\x1a\n" and size == (1200, 630) == (int(tags.meta["og:image:width"]), int(tags.meta["og:image:height"]))
+            assert res.headers["Content-Type"] == "image/png" and len(raw_image) < 300_000
+            request("GET", tags.link["icon"])
+            assert request("GET", tags.link["apple-touch-icon"])[1][:4] == b"\x89PNG"
+            # Structured data says only what the page shows, and offers nothing.
+            text = words(" ".join(tags.text["all"]))
+            data = json.loads(tags.data)
+            kinds = {node["@type"]: node for node in data["@graph"]}
+            assert {"Organization", "WebSite", "WebPage"} <= set(kinds)
+            assert kinds["Organization"]["parentOrganization"] == {"@type": "Organization", "name": "Parent Co", "url": "https://parent.example/"}
+            assert not re.search(r'"(offers|aggregateRating|review)"', tags.data)
+            for q in kinds.get("FAQPage", {}).get("mainEntity", []):
+                assert words(q["name"]) in text and words(q["acceptedAnswer"]["text"]) in text, q
+            assert ("FAQPage" in kinds) == (path in ("/", "/pricing")) and ("SoftwareApplication" in kinds) == (path == "/")
+            # Sign-ups are closed: no way in, and no invitation to try.
+            assert tags.count["form"] == 0 and not re.search("sign up|start free|get started|choose business", text, re.I), path
+            assert not [h for h in tags.hrefs if "pay.example" in h or "#signup" in h], tags.hrefs
+            table.append((path, title, description))
+        home = words(" ".join(Tags(fetch("/")[1]).text["all"]))
+        for fact in ["Free is $0 for 1 month, Business is $3 a month. Prices in US dollars.", "300 MB storage", "Access is by invitation", "Parent Co", "Outlook"]:
+            assert fact in home, fact
+        assert "mailto:help@example.test" in Tags(fetch("/")[1]).hrefs and "write to help@example.test" in fetch("/pricing")[1]
+        assert "mail.example.test" in fetch("/docs")[1] and PUBLIC + "/v1/send" in fetch("/docs")[1]
+        for path, status in zip(PRIVATE, (200, 200, 404, 200, 200, 404)):
+            assert request("GET", path, status=status)[0].headers["X-Robots-Tag"] == "noindex", path
+        assert Tags(fetch("/app")[1]).meta["robots"] == "noindex"
+        # The sitemap lists the public pages and the policies on this site, and nothing else.
+        listed = re.findall("<loc>(.*?)</loc>", fetch("/sitemap.xml")[1])
+        assert listed == [PUBLIC + p for p in [*PAGES, "/legal/terms.html", "/legal/privacy.html"]], listed
+        robots = fetch("/robots.txt")[1]
+        assert f"Sitemap: {PUBLIC}/sitemap.xml" in robots and "Disallow: /app" not in robots, robots
+        llms = fetch("/llms.txt")[1]
+        assert llms.startswith("# FayMail\n\n> ") and "by invitation" in llms and PUBLIC + "/docs" in llms
+        if SHOTS:
+            Path(SHOTS, "pages.md").write_text("| Page | Title | Description |\n|---|---|---|\n" + "".join(f"| {' | '.join(row)} |\n" for row in table))
+            Path(SHOTS, "llms.txt").write_text(llms)
+        look()
+        api("PUT", "platform/settings", {"signups_open": True}, headers=bearer)
+        opened = Tags(fetch("/")[1])
+        assert opened.count["form"] == 1 and "https://pay.example/buy" in opened.hrefs
+    finally:
+        proc.terminate()
+        proc.wait()
+    print("PASS every public page has its tags, image, plans and answers in raw HTML; private pages are noindex; nothing offers sign-up while it is closed")
+
+
+def look():
+    """The pages in a browser: no sideways scrolling, script errors or policy violations."""
+    from playwright.sync_api import sync_playwright
+    problems = []
+    with sync_playwright() as p:
+        browser = p.chromium.launch(executable_path=shutil.which("chromium") or shutil.which("google-chrome"))
+        try:
+            page = browser.new_page()
+            page.on("console", lambda m: problems.append(m.text) if m.type == "error" else None)
+            page.on("pageerror", lambda e: problems.append(str(e)))
+            for scheme in ("light", "dark"):
+                page.emulate_media(color_scheme=scheme)
+                for width in (1280, 390):
+                    page.set_viewport_size({"width": width, "height": 820})
+                    for path in PAGES:
+                        page.goto(f"http://127.0.0.1:{os.environ['FAY_API_PORT']}{path}")
+                        if page.evaluate("document.documentElement.scrollWidth > document.documentElement.clientWidth"):
+                            problems.append(f"{path} scrolls sideways at {width}")
+                        if SHOTS:
+                            page.screenshot(path=f"{SHOTS}/{path[1:] or 'home'}-{scheme}-{width}.png", full_page=True)
+        finally:
+            browser.close()
+    assert problems == [], problems
+
+
 def checks():
     cli("migrate")
     exercise()
+    public_pages()
 
 
 if __name__ == "__main__":

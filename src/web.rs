@@ -1,5 +1,10 @@
 //! The dashboard. Static files compiled into the binary, with no data of their own.
-use axum::{Router, http::header, response::IntoResponse, routing::get};
+use axum::{
+    Router,
+    http::header,
+    response::{IntoResponse, Response},
+    routing::get,
+};
 
 // Nothing inline and nothing from other origins. Received mail is inserted as
 // sanitized HTML, and this policy is the second barrier behind the sanitizer.
@@ -7,33 +12,42 @@ const POLICY: &str = "default-src 'none'; script-src 'self'; style-src 'self'; i
     connect-src 'self'; worker-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'; \
     frame-ancestors 'none'; require-trusted-types-for 'script'; trusted-types faymail";
 
+fn file(kind: &'static str, body: impl IntoResponse) -> Response {
+    let headers = [
+        (header::CONTENT_TYPE, kind),
+        (header::CACHE_CONTROL, "no-cache"),
+        (header::CONTENT_SECURITY_POLICY, POLICY),
+        (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        (header::REFERRER_POLICY, "no-referrer"),
+    ];
+    (headers, body).into_response()
+}
+
+/// A page made for this request, with the same headers as the files.
+pub fn html(body: String) -> Response {
+    file("text/html; charset=utf-8", body)
+}
+
 macro_rules! file {
     ($name:literal, $kind:literal) => {
-        get(|| async {
-            (
-                [
-                    (header::CONTENT_TYPE, $kind),
-                    (header::CACHE_CONTROL, "no-cache"),
-                    (header::CONTENT_SECURITY_POLICY, POLICY),
-                    (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
-                    (header::REFERRER_POLICY, "no-referrer"),
-                ],
-                include_str!(concat!("../web/", $name)),
-            )
-                .into_response()
-        })
+        get(|| async { file($kind, include_str!(concat!("../web/", $name))) })
+    };
+}
+
+macro_rules! image {
+    ($name:literal) => {
+        get(|| async { file("image/png", &include_bytes!(concat!("../web/", $name))[..]) })
     };
 }
 
 /// The dashboard lives at /app. In hosted mode the root shows the product
-/// page; otherwise it is the dashboard too.
+/// page, from api/pages.rs; otherwise it is the dashboard too.
 pub fn router(saas: bool) -> Router {
-    let root = match saas {
-        true => file!("landing.html", "text/html; charset=utf-8"),
-        false => file!("index.html", "text/html; charset=utf-8"),
-    };
-    Router::new()
-        .route("/", root)
+    let mut router = Router::new();
+    if !saas {
+        router = router.route("/", file!("index.html", "text/html; charset=utf-8"));
+    }
+    router
         .route("/app", file!("index.html", "text/html; charset=utf-8"))
         .route(
             "/landing.js",
@@ -69,4 +83,13 @@ pub fn router(saas: bool) -> Router {
         // Served from the root so its scope covers the whole dashboard.
         .route("/sw.js", file!("sw.js", "text/javascript; charset=utf-8"))
         .route("/icon.svg", file!("icon.svg", "image/svg+xml"))
+        .route("/apple-touch-icon.png", image!("apple-touch-icon.png"))
+        .route("/og-home.png", image!("og-home.png"))
+        .route("/og-pricing.png", image!("og-pricing.png"))
+        .route("/og-docs.png", image!("og-docs.png"))
+        .route("/og-self-hosting.png", image!("og-self-hosting.png"))
+        .route(
+            "/openapi.yaml",
+            file!("../openapi.yaml", "text/yaml; charset=utf-8"),
+        )
 }

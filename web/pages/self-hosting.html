@@ -1,0 +1,31 @@
+<article class="prose mx-auto max-w-3xl px-5 pt-10 pb-20 md:px-8 lg:pt-16">
+  <h1 class="hero-title">Run FayMail on your own server</h1>
+  <p class="lead">FayMail, the software behind this service, is open source under the MIT licence. You can run it on your own Linux server for free, with the same dashboard, API and mail app access.</p>
+
+  <h2>What do I need?</h2>
+  <p>One Linux server and a sending account. In detail:</p>
+  <ul>
+    <li>Docker with Compose, a public IPv4 address and at least 1 GB of memory.</li>
+    <li>Inbound ports 25, 80 and 443 open. Some hosting companies block port 25 until you ask.</li>
+    <li>A hostname for the server, such as mail.example.org.</li>
+    <li>An Amazon SES or Resend account, which delivers the mail you send.</li>
+  </ul>
+
+  <h2>How do I install it?</h2>
+  <p>Clone the repository and run the deploy script. It creates the secrets, a PostgreSQL database and HTTPS certificates.</p>
+  <pre tabindex="0">git clone https://github.com/Hanzla-Double3/faymail.git
+cd faymail
+./deploy init mail.example.org
+./deploy up
+./deploy tenant-create "Example" 10737418240</pre>
+  <p>The <a href="https://github.com/Hanzla-Double3/faymail/blob/main/docs/deployment.md">deployment guide</a> covers DNS, sending, backups, upgrades and rolling back.</p>
+
+  <h2>What does it cost to run?</h2>
+  <p>The software is free. You pay for the server and for the provider that delivers your outgoing mail.</p>
+
+  <h2>What does it not do?</h2>
+  <p>FayMail has no content spam filter and no virus scanner. It refuses mail that fails the sender's DMARC policy when that policy asks for it. Outgoing mail always goes through SES or Resend, never straight from your server.</p>
+
+  <h2>Should I host it myself?</h2>
+  <p>Host it yourself when you want the mail on a server you control and are ready to keep that server updated and backed up. Use a hosted service when you would rather not run a server.</p>
+</article>

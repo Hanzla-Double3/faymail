@@ -387,6 +387,18 @@ Mail apps can file mail into folders, and copies of what the API sends can be ke
 
 **Evidence** — The [IMAP suite](tests/imap.py), with local and S3 storage, lists the special-use folders, creates nested folders and refuses clashes and bad names, checks STATUS, LIST patterns and LSUB, copies with COPYUID and counts the storage, keeps copies out of the API and its events, moves with the date and flags kept and EXPUNGE in both sessions, appends with flags and a date, expunges inside one folder, refuses APPEND and COPY past the quota with nothing left behind, renames a folder with its children and contents, protects special folders, and returns storage when a folder is deleted. The [sending suite](tests/sending.py) checks that nothing is copied while copies are off, that an accepted send is copied once with Cc and HTML and no provider headers, stays out of the INBOX, and is skipped when storage is full. The IMAP suite also creates, renames and protects folders over the API with names mail apps read, moves a message with a new ID while an IMAP session gets its EXPUNGE, marks it read and unread, deletes only from Trash, moves in a full mailbox from the API and over IMAP, and empties Trash of mail older than 30 days. The [dashboard suite](tests/dashboard.py) opens folders from the sidebar with the open one marked, reads a message and marks it unread, moves it, deletes it to Trash and for good, creates, renames and deletes a folder, uses the menu on a phone-sized screen, and turns sent copies on and off. Unit tests cover the folder name rules, modified UTF-7, the new commands and dates, and uploads that end in a line break. Real mail clients are still to be tested.
 
+## Phase 34 · Public pages · Complete locally
+
+What a visitor, a search engine, a link preview and an assistant see of a hosted service.
+
+- Hosted mode serves `/`, `/pricing`, `/docs` and `/self-hosting`, filled in on the server from the product name, `FAY_PUBLIC_URL`, the plan cards, the mail app settings and the policy links. The text needs no JavaScript.
+- Each page has its own title, description, canonical address, Open Graph and Twitter tags with a 1200×630 image, and JSON-LD for the organization, site, software and the questions shown. Nothing is claimed there that the page does not show, and there is no offer, rating or review.
+- While sign-up is closed the pages say that accounts are by invitation, and show no form and no plan button.
+- Nothing is indexed unless `FAY_INDEX=on`, which needs hosted mode. Then only these pages, their images and policies on the same site are listed in `/sitemap.xml`. Every other response sends `X-Robots-Tag: noindex`. `/llms.txt` repeats the facts and questions in Markdown.
+- The share images come from [one HTML file](docs/social/pages.html), rendered by `scripts/share-images`, and name no product.
+
+**Evidence** — The [hosted suite](tests/saas.py) reads each page's raw HTML and checks its tags, image size, structured data against the visible text, and that no sign-up or checkout link shows while sign-up is closed. It checks the default of no indexing for self-hosted and hosted servers, private pages with indexing on, the sitemap, and every page in a browser at 1280 and 390 pixels in light and dark. Unit tests check title and description lengths.
+
 ## Phase 33 · Scheduled sends · Complete locally
 
 A message can be handed over now and sent later.

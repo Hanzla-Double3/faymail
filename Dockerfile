@@ -8,6 +8,7 @@ RUN mkdir src && echo 'fn main() {}' >src/main.rs \
 COPY src src
 COPY migrations migrations
 COPY web web
+COPY openapi.yaml ./
 # Cargo compares file dates. Touching the entry point always rebuilds FayMail
 # itself, so an older version built after a newer one never reuses its binary.
 RUN touch src/main.rs && cargo build --release --locked && cp target/release/faymail /faymail

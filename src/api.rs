@@ -9,6 +9,7 @@ mod mail;
 mod mcp;
 mod notifications;
 mod opens;
+mod pages;
 mod people;
 mod platform;
 mod resend_sync;
@@ -76,6 +77,7 @@ struct Site {
     mx: Option<String>,
     /// Whether a pasted key may still start a dashboard session.
     key_signin: bool,
+    public: pages::Public,
 }
 
 impl Site {
@@ -110,6 +112,7 @@ impl Site {
         }
         Ok(Self {
             saas,
+            public: pages::Public::configured(saas)?,
             name: env::var("FAY_PRODUCT_NAME").unwrap_or_else(|_| "FayMail".into()),
             public_url,
             system_key,
@@ -682,16 +685,17 @@ pub async fn run() -> anyhow::Result<()> {
                 response
             },
         ))
-        .with_state(state);
+        .with_state(state.clone());
     // Internal calls skip the per-address limit; the /mcp request itself passed it.
     api.set(router.clone()).ok();
-    let router =
-        router
-            .merge(crate::web::router(saas))
-            .layer(axum::middleware::from_fn_with_state(
-                crate::limit::Limit::configured()?,
-                crate::limit::enforce,
-            ));
+    let router = router
+        .merge(crate::web::router(saas))
+        .merge(pages::router(saas).with_state(state.clone()))
+        .layer(axum::middleware::from_fn_with_state(state, pages::noindex))
+        .layer(axum::middleware::from_fn_with_state(
+            crate::limit::Limit::configured()?,
+            crate::limit::enforce,
+        ));
     let listener = tokio::net::TcpListener::bind(address()?).await?;
     println!("FayMail listening on {}", listener.local_addr()?);
     axum::serve(

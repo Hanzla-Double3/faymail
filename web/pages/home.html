@@ -1,0 +1,112 @@
+<section class="mx-auto grid max-w-6xl grid-cols-1 items-center gap-12 px-5 pt-10 pb-20 md:px-8 lg:grid-cols-[1.05fr_1fr] lg:pt-16">
+  <div>
+    <p class="eyebrow">For small teams and agencies</p>
+    <h1 class="hero-title">Business email on your own&nbsp;domain.</h1>
+    <p class="mt-5 max-w-xl text-base leading-relaxed text-muted md:text-[17px]">
+      Give everyone on your team an address like anna@yourbusiness.com, and look after several domains from one account.
+      Each step is explained, with no IT person needed.
+    </p>
+    {{note}}
+    {{access}}
+  </div>
+
+  <figure class="preview" aria-label="An example inbox for anna@yourbusiness.com">
+    <div class="preview-head">
+      <span class="preview-avatar" aria-hidden="true">A</span>
+      <span><span class="block font-medium">Inbox</span><span class="block text-[13px] text-muted">anna@yourbusiness.com</span></span>
+    </div>
+    <ul>
+      <li class="preview-row preview-unread">
+        <span class="preview-from">Corner Bakery</span><span class="preview-when">9:41</span>
+        <span class="preview-subject">Your order for Friday is confirmed</span>
+      </li>
+      <li class="preview-row preview-unread">
+        <span class="preview-from">Sam Lee</span><span class="preview-when">9:12</span>
+        <span class="preview-subject">Invoice 1042, paid with thanks</span>
+      </li>
+      <li class="preview-row">
+        <span class="preview-from">City Print</span><span class="preview-when">Yesterday</span>
+        <span class="preview-subject">Your flyers are ready to collect</span>
+      </li>
+      <li class="preview-row">
+        <span class="preview-from">Maria Costa</span><span class="preview-when">Mon</span>
+        <span class="preview-subject">Can we move Tuesday's meeting?</span>
+      </li>
+    </ul>
+  </figure>
+</section>
+
+<section id="how" class="border-y border-line bg-side">
+  <div class="mx-auto max-w-6xl px-5 py-20 md:px-8">
+    <h2 class="section-title">How do I set up email on my domain?</h2>
+    <p class="mt-3 max-w-2xl text-muted">Open your account, add a few DNS records where you bought the domain, and create an address for each person. Each step tells you exactly what to do.</p>
+    <ol class="mt-12 grid gap-x-10 gap-y-10 md:grid-cols-3">
+      <li class="step"><span class="step-n">1</span>{{first_step}}</li>
+      <li class="step">
+        <span class="step-n">2</span>
+        <h3>Connect your domain</h3>
+        <p>We show you exactly what to add where you bought your domain, then confirm it belongs to you.</p>
+      </li>
+      <li class="step">
+        <span class="step-n">3</span>
+        <h3>Create mailboxes for your team</h3>
+        <p>Give each person their own address. Every mailbox is kept separate from the others.</p>
+      </li>
+    </ol>
+  </div>
+</section>
+
+<section class="mx-auto max-w-6xl px-5 py-20 md:px-8">
+  <h2 class="section-title">What do I get?</h2>
+  <p class="mt-3 max-w-2xl text-muted">Mailboxes on your own domain that people read in a browser{{or_apps}}, and an API for your own software.</p>
+  <div class="mt-12 grid gap-x-12 gap-y-12 md:grid-cols-2">
+    {{apps_feature}}
+    <div class="feature">
+      <h3>Write from any browser</h3>
+      <p>Read, search and reply from the web, with attachments and copies to others. Write now and send later.</p>
+    </div>
+    <div class="feature">
+      <h3>More addresses for one mailbox</h3>
+      <p>Let sales@ and help@ arrive in the same inbox, or collect mail for every address at your domain.</p>
+    </div>
+    <div class="feature">
+      <h3>Several domains in one place</h3>
+      <p>Agencies can keep each client's domain and people apart, up to the number of domains in the plan.</p>
+    </div>
+    <div class="feature">
+      <h3>Fake senders turned away</h3>
+      <p>Mail that pretends to come from a business it doesn't belong to is refused when that business has asked for it.</p>
+    </div>
+    <div class="feature">
+      <h3>Alerts that stay private</h3>
+      <p>Get a notice when new mail arrives. It never shows who wrote or what they said.</p>
+    </div>
+    <div class="feature">
+      <h3>An API for your own software</h3>
+      <p>Send receipts and codes, and read incoming mail, with a key that opens one mailbox. <a href="/docs">Read the API guide</a>.</p>
+    </div>
+  </div>
+</section>
+
+<section id="plans" class="border-t border-line">
+  <div class="mx-auto max-w-6xl px-5 py-20 md:px-8">
+    <h2 class="section-title">How much does it cost?</h2>
+    <p class="mt-3 max-w-2xl text-muted">{{price_answer}}</p>
+    {{plans}}
+    <p class="mt-8"><a href="/pricing">What counts toward each limit</a></p>
+  </div>
+</section>
+
+<section id="facts" class="border-t border-line bg-side">
+  <div class="mx-auto max-w-6xl px-5 py-20 md:px-8">
+    <h2 class="section-title">{{name}} at a glance</h2>
+    {{facts}}
+  </div>
+</section>
+
+<section id="questions" class="border-t border-line">
+  <div class="mx-auto max-w-6xl px-5 py-20 md:px-8">
+    <h2 class="section-title">Common questions</h2>
+    {{faq}}
+  </div>
+</section>
