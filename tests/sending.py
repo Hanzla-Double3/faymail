@@ -519,7 +519,9 @@ def open_tracking(admin, mailbox, reader, alice, orders):
     gif = image(url)
     assert gif.startswith(b"GIF89a") and len(gif) == 43, gif
     state = call(alice, "GET", "send/" + job)
-    assert state["opens"] == 1 and state["opened_at"] and state["opened_at"] == state["last_opened_at"], state
+    # First and last open are taken a moment apart in the same statement.
+    first, last = (datetime.fromisoformat(state[k]) for k in ("opened_at", "last_opened_at"))
+    assert state["opens"] == 1 and 0 <= (last - first).total_seconds() < 1, state
     assert state["open_possibly_automatic"] is True, state
     # A second load within the quiet period counts once; later loads count again.
     assert image(url) == gif and call(alice, "GET", "send/" + job)["opens"] == 1
