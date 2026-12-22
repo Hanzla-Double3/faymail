@@ -783,6 +783,7 @@ dependencies = [
  "rand 0.8.8",
  "reqwest",
  "rust-s3",
+ "rustls-native-certs",
  "rustls-pki-types",
  "rustls-webpki",
  "serde",

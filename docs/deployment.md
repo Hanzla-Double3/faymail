@@ -47,6 +47,10 @@ Pasting an API key into the sign-in page still works while `FAY_KEY_SIGNIN` is u
 
 Add `FAY_ACCESS=api,imap` to `.env`, open ports 993, 465 and 587, and run `./deploy up`. The mail-app service reads mail over IMAP on 993 and takes outgoing mail on 465 (TLS) and 587 (STARTTLS), with Caddy's certificate for `FAY_HOSTNAME`. Admins then turn mail apps on for each mailbox. A mailbox user added on the **People** page signs in to mail apps with their own address and password; admins can also create a separate mail-app password from the mailbox's page. Set `FAY_IMAP_HOST` if apps should use another name that the certificate covers. Set `FAY_SMTP_ADDR=off` or `FAY_SUBMISSION_ADDR=off` to close a sending port. Sending from apps uses the tenant's relay, like the API. Apps can create folders; Sent, Drafts, Archive, Junk and Trash exist from the start. The API's sync and webhooks cover only the INBOX. On a mailbox's page, **Keep copies in Sent** stores what the API sends there as well; it is on from the start for mailboxes that use mail apps. Copies count toward storage.
 
+### Offer mail imports
+
+Add `FAY_IMPORTS=on` to `.env` and run `./deploy up`. This starts the `import-worker` service, which copies mail from other providers over IMAP with TLS. Admins then find **Start an import** on each receiving mailbox's page. `FAY_IMPORTS_PER_ACCOUNT` (3) limits running imports per account and `FAY_IMPORT_WORKERS` (4) how many the worker runs at once; at most two connect to one provider host at a time. App passwords are sealed with the master key and deleted when an import ends, or after 30 days at the latest. In hosted mode imports also need **Importing mail** turned on in the platform settings; it starts off. Imported mail counts toward storage and sends no webhooks.
+
 ### Run it as a hosted service
 
 Add these to `.env` and run `./deploy up`:

@@ -3,6 +3,7 @@ mod admin;
 mod budget;
 mod callbacks;
 mod holds;
+mod imports;
 mod mail;
 mod mcp;
 mod notifications;
@@ -437,6 +438,10 @@ pub async fn run() -> anyhow::Result<()> {
     if saas && state.site.system_key.is_some() {
         tokio::spawn(signup::trial_notices(state.clone()));
     }
+    if crate::import::configured() {
+        crate::import::client::warn_test_bypass("api");
+        tokio::spawn(imports::notices(state.clone()));
+    }
     if saas {
         tokio::spawn(holds::run(state.clone()));
         tokio::spawn(budget::run(state.clone()));
@@ -529,6 +534,28 @@ pub async fn run() -> anyhow::Result<()> {
         .route("/v1/admin/keys/{id}", delete(admin::revoke))
         .route("/v1/admin/sending", put(admin::sending))
         .route("/v1/admin/budget", get(budget::get).put(budget::set))
+        .route("/v1/admin/imports/presets", get(imports::presets))
+        .route(
+            "/v1/admin/mailboxes/{id}/imports",
+            get(imports::list).post(imports::start),
+        )
+        .route(
+            "/v1/admin/mailboxes/{id}/imports/check",
+            post(imports::check),
+        )
+        .route(
+            "/v1/admin/imports/{id}",
+            get(imports::get).delete(imports::cancel),
+        )
+        .route("/v1/admin/imports/{id}/failures", get(imports::failures))
+        .route(
+            "/v1/admin/imports/{id}/failures/{failure}/message",
+            get(imports::message),
+        )
+        .route("/v1/admin/imports/{id}/retry", post(imports::retry))
+        .route("/v1/admin/imports/{id}/resume", post(imports::resume))
+        .route("/v1/admin/imports/{id}/finish", post(imports::finish))
+        .route("/v1/admin/imports/{id}/password", put(imports::password))
         .route("/v1/admin/server", get(admin::server))
         .route("/v1/admin/callbacks", put(admin::callbacks))
         .route("/v1/admin/suppressions", post(admin::suppress))

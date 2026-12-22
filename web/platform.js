@@ -306,6 +306,8 @@ async function settings(key, _, { reload, info }) {
         field({ label: "Who can turn packs on", name: "packs_role", value: s.packs_role, options: [["owner", "The account's owner"], ["admin", "Any admin of the account"]] }),
         field({ label: "Note after the consent sentence", name: "packs_note", rows: 2, maxlength: "300", value: s.packs_note ?? "",
           hint: "For example where your terms are. Owners agree to the sentence with this note." })]),
+      group("Importing mail", "Owners can copy mail from Gmail, Yahoo, iCloud and other providers with an app password. The server also needs FAY_IMPORTS=on and the import worker.", [
+        toggle("imports_enabled", "Allow imports from other providers", "Off until you turn it on. Passwords are stored encrypted and deleted when an import ends, at the latest after 30 days.", s.imports_enabled)]),
       group("New accounts", "Limits how much a new account can send while it builds a record.", [
         field({ label: "Ramp-up days", name: "ramp_days", type: "number", min: "1", max: "365", step: "1",
           value: s.ramp_days == null ? "" : String(s.ramp_days), hint: "For accounts made after you turn it on, counted from when each was made. Leave empty for no ramp." }),
@@ -322,7 +324,8 @@ async function settings(key, _, { reload, info }) {
         ramp_daily_recipients: Number(v.ramp_daily_recipients),
         packs_enabled: v.packs_enabled === "on", pack_recipients: Number(v.pack_recipients),
         pack_recipients_price: v.pack_recipients_price.trim() || null, pack_storage_bytes: v.pack_storage_mb === toMb(s.pack_storage_bytes) ? s.pack_storage_bytes : Math.round(Number(v.pack_storage_mb) * MB),
-        pack_storage_price: v.pack_storage_price.trim() || null, packs_role: v.packs_role, packs_note: v.packs_note.trim() || null };
+        pack_storage_price: v.pack_storage_price.trim() || null, packs_role: v.packs_role, packs_note: v.packs_note.trim() || null,
+        imports_enabled: v.imports_enabled === "on" };
       if (hosted) body.signups_open = v.signups_open === "on";
       for (const p of ["trial", "free"]) Object.assign(body, {
         [p + "_quota_bytes"]: Math.round(Number(v[p + "_mb"]) * MB), [p + "_daily_recipients"]: Number(v[p + "_daily_recipients"]),

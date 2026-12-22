@@ -225,6 +225,9 @@ pub(super) struct Settings {
     /// Budget packs: off until the operator turns them on.
     #[serde(skip_serializing_if = "Option::is_none")]
     packs_enabled: Option<bool>,
+    /// Imports from other providers: off until the operator turns them on.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    imports_enabled: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pack_recipients: Option<i32>,
     /// A price label only. FayMail does not charge.

@@ -4,6 +4,7 @@ import {
 } from "./ui.js";
 import { prompt, records } from "./assist.js";
 import { providerName, providerSection, relayStatus, reportsSection, serverCard } from "./providers.js";
+import { importPage, importSection } from "./imports.js";
 
 const MB = 1048576;
 const live = (k) => !k.revoked_at && (!k.expires_at || new Date(k.expires_at) > new Date());
@@ -143,10 +144,12 @@ async function domains(key, _, { reload }) {
       save: ({ domain }) => change("Domain added", "POST", "/domains", { domain: domain.trim() }) }))) };
 }
 
-async function mailboxes(key, [id], { reload, signIn }) {
+async function mailboxes(key, [id, sub, importId], { reload, signIn }) {
   const { base, call, change } = context(key, reload), d = await call("GET", "");
   const box = id && d.mailboxes.find((m) => m.mailbox_id === id);
-  if (box) return mailbox(key, box, d, { base, call, change, signIn });
+  const imports = box?.receives && d.access?.imports;
+  if (box && sub === "import" && imports) return importPage(key, box, { base, call }, importId);
+  if (box) return mailbox(key, box, d, { base, call, change, signIn }, imports && await importSection(box, { base, call }).catch(() => null));
   const verified = d.domains.filter((x) => x.verified_at);
   const held = new Map(d.recovery.map((r) => [r.mailbox_id, r.messages]));
   const storage = field({ label: "Storage limit in MB (optional)", name: "mb", type: "number", min: "0.01", step: "any", hint: "Leave empty to share the tenant limit." });
@@ -175,7 +178,7 @@ async function mailboxes(key, [id], { reload, signIn }) {
       : h("p", { class: "text-muted" }, "First ", h("a", { href: base + "domains" }, "add and verify a domain"), "."))) };
 }
 
-function mailbox(key, box, d, { base, call, change, signIn }) {
+function mailbox(key, box, d, { base, call, change, signIn }, imported) {
   const path = "/mailboxes/" + box.mailbox_id;
   const held = d.recovery.find((r) => r.mailbox_id === box.mailbox_id);
   const hook = d.webhooks.find((w) => w.mailbox_id === box.mailbox_id);
@@ -231,6 +234,7 @@ function mailbox(key, box, d, { base, call, change, signIn }) {
     keys,
     sentSection(box, path, change),
     d.access?.imap && imapSection(box, d, { call, change, settings }),
+    imported,
     section("Storage", null, form({ action: "Save limit",
       fields: [field({ label: "Storage limit in MB", name: "mb", type: "number", min: "0.01", step: "any", value: toMb(box.quota_bytes),
         hint: `Using ${bytes(box.used_bytes)}. Leave empty to share the tenant limit.` })],
@@ -555,6 +559,8 @@ const ACTIONS = {
   "platform.trial_ended": "Trial ended", "tenant.signed_up": "Account created",
   "suppression.added": "Address blocked", "suppression.removed": "Address unblocked", "tenant.quota": "Storage limit changed", "tenant.sending": "Daily limit changed",
   "budget.changed": "Budget packs changed",
+  "import.started": "Import started", "import.finishing": "Import finishing", "import.finished": "Import finished",
+  "import.cancelled": "Import cancelled", "import.secret_deleted": "Import password deleted", "import.password_changed": "Import password changed",
 };
 async function activity(key, _, { reload }) {
   const { call } = context(key, reload), d = await call("GET", "");

@@ -35,6 +35,7 @@ pub(super) async fn overview(Admin(mut g): Admin, State(app): State<App>) -> Rep
         .fetch_one(&mut *g.tx)
         .await?;
     value["access"] = app.site.access();
+    value["access"]["imports"] = json!(super::imports::on(&app, &mut g.tx).await?);
     // Hosted tenants see who sends for them but cannot change it.
     value["sending_managed"] = json!(app.site.saas);
     value["platform_sending"] = json!(app.platform.is_some() || app.resend.is_some());

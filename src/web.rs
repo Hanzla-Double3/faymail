@@ -62,6 +62,10 @@ pub fn router(saas: bool) -> Router {
             "/mail.js",
             file!("mail.js", "text/javascript; charset=utf-8"),
         )
+        .route(
+            "/imports.js",
+            file!("imports.js", "text/javascript; charset=utf-8"),
+        )
         // Served from the root so its scope covers the whole dashboard.
         .route("/sw.js", file!("sw.js", "text/javascript; charset=utf-8"))
         .route("/icon.svg", file!("icon.svg", "image/svg+xml"))

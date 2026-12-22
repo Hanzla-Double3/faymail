@@ -69,6 +69,15 @@ fn metadata(raw: &[u8]) -> Value {
         "parse_warning":damaged,"attachments":attachments})
 }
 
+/// The Message-ID as stored for finding copies: lowercase, without brackets.
+pub fn message_id(meta: &Value) -> Option<String> {
+    let id = meta["message_id"]
+        .as_str()?
+        .trim()
+        .trim_matches(|c| c == '<' || c == '>');
+    (!id.is_empty() && id.len() <= 998).then(|| id.to_lowercase())
+}
+
 async fn duplicate(tx: &mut Tx, obj: &Object, sender: &str, hash: &[u8]) -> Result<bool> {
     Ok(sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM mail
@@ -162,10 +171,11 @@ pub async fn keep(
         if duplicate(&mut tx, &obj, sender, &hash).await? {
             return Ok(OK);
         }
-        sqlx::query("INSERT INTO mail(tenant_id,mailbox_id,object_id,backend,size_bytes,checksum,envelope_from,metadata)
-            VALUES($1,$2,$3,$4,$5,$6,$7,$8)")
+        let meta = metadata(raw);
+        sqlx::query("INSERT INTO mail(tenant_id,mailbox_id,object_id,backend,size_bytes,checksum,envelope_from,metadata,message_id)
+            VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)")
             .bind(tenant).bind(mailbox).bind(obj.id).bind(store.name()).bind(size)
-            .bind(&hash).bind(sender).bind(metadata(raw)).execute(&mut *tx).await?;
+            .bind(&hash).bind(sender).bind(&meta).bind(message_id(&meta)).execute(&mut *tx).await?;
         tx.commit().await?;
 
         store.put(&obj, raw.to_vec()).await?;
@@ -223,17 +233,66 @@ pub async fn file(
     date: Option<i64>,
     replaces: Option<Uuid>,
 ) -> Result<Option<i64>> {
+    store_in(
+        pool, store, tenant, mailbox, folder, raw, flags, date, replaces, None,
+    )
+    .await
+}
+
+/// Stores a message copied from another provider. It creates no webhook or
+/// push events, and adds storage packs only when `packs` allows it.
+#[allow(clippy::too_many_arguments)]
+pub async fn import(
+    pool: &PgPool,
+    store: &Store,
+    tenant: Uuid,
+    mailbox: Uuid,
+    folder: Option<Uuid>,
+    raw: &[u8],
+    flags: u8,
+    date: Option<i64>,
+    packs: bool,
+) -> Result<Option<i64>> {
+    store_in(
+        pool,
+        store,
+        tenant,
+        mailbox,
+        folder,
+        raw,
+        flags,
+        date,
+        None,
+        Some(packs),
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn store_in(
+    pool: &PgPool,
+    store: &Store,
+    tenant: Uuid,
+    mailbox: Uuid,
+    folder: Option<Uuid>,
+    raw: &[u8],
+    flags: u8,
+    date: Option<i64>,
+    replaces: Option<Uuid>,
+    imported: Option<bool>,
+) -> Result<Option<i64>> {
     let obj = Object {
         tenant,
         mailbox,
         id: Uuid::new_v4(),
     };
     let mut tx = begin(pool, tenant).await?;
-    sqlx::query("INSERT INTO mail(tenant_id,mailbox_id,object_id,backend,size_bytes,checksum,envelope_from,metadata,folder_id,flags,internal_date)
-        VALUES($1,$2,$3,$4,$5,$6,'',$7,$8,$9,to_timestamp($10))")
+    let meta = metadata(raw);
+    sqlx::query("INSERT INTO mail(tenant_id,mailbox_id,object_id,backend,size_bytes,checksum,envelope_from,metadata,folder_id,flags,internal_date,message_id)
+        VALUES($1,$2,$3,$4,$5,$6,'',$7,$8,$9,to_timestamp($10),$11)")
         .bind(tenant).bind(mailbox).bind(obj.id).bind(store.name()).bind(raw.len() as i64)
-        .bind(Sha256::digest(raw).to_vec()).bind(metadata(raw)).bind(folder).bind(flags as i16 & 31)
-        .bind(date.map(|d| d as f64)).execute(&mut *tx).await?;
+        .bind(Sha256::digest(raw).to_vec()).bind(&meta).bind(folder).bind(flags as i16 & 31)
+        .bind(date.map(|d| d as f64)).bind(message_id(&meta)).execute(&mut *tx).await?;
     tx.commit().await?;
     // A failed upload leaves an 'uploading' row, which cleanup discards later.
     store.put(&obj, raw.to_vec()).await?;
@@ -260,8 +319,22 @@ pub async fn file(
             source = Some((old, backend));
         }
     }
-    if (replaces.is_none() || source.is_some()) && promote(&mut tx, tenant, mailbox, obj.id).await?
-    {
+    let promoted = match imported {
+        Some(packs) => {
+            sqlx::query_scalar("SELECT fay_promote_import($1,$2,$3,$4)")
+                .bind(tenant)
+                .bind(mailbox)
+                .bind(obj.id)
+                .bind(packs)
+                .fetch_one(&mut *tx)
+                .await?
+        }
+        None => {
+            (replaces.is_none() || source.is_some())
+                && promote(&mut tx, tenant, mailbox, obj.id).await?
+        }
+    };
+    if promoted {
         let uid: i64 = sqlx::query_scalar(
             "SELECT email_id FROM mail WHERE tenant_id=$1 AND mailbox_id=$2 AND object_id=$3",
         )

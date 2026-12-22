@@ -77,6 +77,10 @@ pub async fn cleanup() -> Result<()> {
         );
     }
     inbox::cleanup().await?;
+    let swept = crate::import::worker::sweep(&pool).await?;
+    if swept > 0 {
+        println!("Deleted {swept} import passwords older than 30 days");
+    }
     sqlx::query("DELETE FROM sessions WHERE expires_at<now()")
         .execute(&pool)
         .await?;
@@ -338,7 +342,18 @@ async fn check_secrets(pool: &PgPool) -> Result<usize> {
     for (tenant, mailbox, sealed) in &hooks {
         secrets::open(&master, &notify::context(*tenant, *mailbox), sealed)?;
     }
-    Ok(relays.len() + hooks.len())
+    let imports: Vec<(Uuid, Uuid, Vec<u8>)> =
+        sqlx::query_as("SELECT tenant_id,import_id,secret FROM imports WHERE secret IS NOT NULL")
+            .fetch_all(pool)
+            .await?;
+    for (tenant, import, sealed) in &imports {
+        secrets::open(
+            &master,
+            &crate::import::worker::context(*tenant, *import),
+            sealed,
+        )?;
+    }
+    Ok(relays.len() + hooks.len() + imports.len())
 }
 
 /// Read every stored message and compare it with its checksum.

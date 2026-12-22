@@ -129,7 +129,7 @@ struct Certificate {
 /// ring keeps the build free of a C toolchain dependency. Its provider lacks
 /// post-quantum key exchange, which mail clients rarely offer yet.
 #[allow(deprecated)]
-fn provider() -> tokio_rustls::rustls::crypto::CryptoProvider {
+pub(crate) fn provider() -> tokio_rustls::rustls::crypto::CryptoProvider {
     ring::default_provider()
 }
 
