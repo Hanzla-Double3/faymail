@@ -540,12 +540,19 @@ def scheduled_ui(page, view, tenant, a, box, sender):
     page.get_by_role("heading", name="Create a mailbox key").evaluate("e => e.scrollIntoView()")
     view.show("key-read-send", size=(390, 780))
     page.set_viewport_size({"width": 1280, "height": 820})
-    page.get_by_role("button", name="Create key", exact=True).click()
-    expect(page.get_by_text("Copy it now. It is not shown again.")).to_be_visible()
-    assert sql("SELECT count(*) FROM api_keys WHERE scope='mail:read_send'") == "1"
+    only = page.get_by_role("checkbox", name="Replies only")
+    expect(only).to_be_checked()
+    for scope in ("mail:reply", "mail:read_send"):
+        page.get_by_role("button", name="Create key", exact=True).click()
+        expect(page.get_by_text("Copy it now. It is not shown again.")).to_be_visible()
+        wait_for(lambda: sql(f"SELECT count(*) FROM api_keys WHERE scope='{scope}'") == "1")
+        only.uncheck()
+    page.get_by_label("Access", exact=True).select_option(label="Send mail")
+    expect(only).to_be_hidden()
     view.go(f"#/admin/{tenant}/overview")
     view.go(f"#/admin/{tenant}/keys")
     expect(page.get_by_role("cell", name="Read and send", exact=True)).to_be_visible()
+    expect(page.get_by_role("cell", name="Read, replies only", exact=True)).to_be_visible()
     view.go(f"#/admin/{tenant}/overview")
 
     # Revoking a key offers to cancel what it scheduled, ticked at first.

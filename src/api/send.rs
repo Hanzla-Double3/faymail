@@ -38,8 +38,12 @@ const SEND_AT: Error = Error(StatusCode::BAD_REQUEST, "invalid_send_at");
 #[derive(Deserialize, Default)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Message<'a> {
-    #[serde(deserialize_with = "bounded::<_, _, MAX_RECIPIENTS>")]
+    /// May be left out with `answers`.
+    #[serde(default, deserialize_with = "bounded::<_, _, MAX_RECIPIENTS>")]
     pub to: Vec<String>,
+    /// The id of the received message this answers. Sets the thread.
+    #[serde(default)]
+    pub answers: Option<String>,
     #[serde(default, deserialize_with = "bounded::<_, _, MAX_RECIPIENTS>")]
     pub cc: Vec<String>,
     pub reply_to: Option<String>,
@@ -95,6 +99,9 @@ pub(super) struct Validated {
     pub track: bool,
     pub unsubscribe: bool,
     pub send_at: Option<String>,
+    /// The message answered, from a key that may only answer. Such a send has
+    /// one recipient, which `answer::Original::permits` checked.
+    answers: Option<i64>,
 }
 
 /// Stops at `MAX` items, before a hostile list can use much memory.
@@ -383,6 +390,7 @@ impl Message<'_> {
             track: self.track_opens != Some(false),
             unsubscribe: self.unsubscribe,
             send_at: self.send_at,
+            answers: None,
         })
     }
 }
@@ -431,6 +439,7 @@ pub(super) async fn submit(State(app): State<App>, request: Request) -> Accepted
     let grant = Grant::from_request_parts(&mut parts, &app).await?;
     grant.outbox()?;
     let tenant = grant.tenant;
+    let replies_only = grant.scope == super::answer::REPLY;
     grant.tx.commit().await?;
     let key = idempotency_key(&parts.headers, 255)?;
     // Chunked requests do not state a length, so they count as large.
@@ -447,7 +456,31 @@ pub(super) async fn submit(State(app): State<App>, request: Request) -> Accepted
         .await
         .map_err(|_| Error(StatusCode::REQUEST_TIMEOUT, "request_timeout"))?
         .map_err(|_| TOO_LARGE)?;
-    let message: Message = serde_json::from_slice(&bytes).map_err(|_| INVALID)?;
+    let mut message: Message = serde_json::from_slice(&bytes).map_err(|_| INVALID)?;
+    if replies_only
+        && (message.answers.is_none() || !message.cc.is_empty() || message.reply_to.is_some())
+    {
+        return Err(super::answer::REPLIES_ONLY);
+    }
+    let mut answers = None;
+    if let Some(id) = &message.answers {
+        let id: i64 = id.parse().map_err(|_| INVALID)?;
+        if message.in_reply_to.is_some() || !message.references.is_empty() {
+            return Err(INVALID);
+        }
+        // Storage is read outside the transaction that queues.
+        let g = Grant::from_request_parts(&mut parts, &app).await?;
+        let original = super::answer::Original::load(g, &app, id).await?;
+        if message.to.is_empty() {
+            message.to.push(original.to.clone());
+        }
+        if replies_only {
+            original.permits(&message.to)?;
+            answers = Some(id);
+        }
+        message.in_reply_to = Some(original.parent);
+        message.references = original.references;
+    }
     let Validated {
         recipients,
         cc,
@@ -457,6 +490,7 @@ pub(super) async fn submit(State(app): State<App>, request: Request) -> Accepted
         track,
         unsubscribe,
         send_at,
+        ..
     } = message.validate(false)?;
     drop(bytes);
     let digest = digest(&recipients, &content, cc, send_at.as_deref())?;
@@ -471,6 +505,7 @@ pub(super) async fn submit(State(app): State<App>, request: Request) -> Accepted
         track,
         unsubscribe,
         send_at,
+        answers,
     };
     enqueue(g, key, digest, validated, "api", Some(&app)).await
 }
@@ -557,6 +592,7 @@ async fn queue(
         track,
         unsubscribe,
         send_at,
+        answers,
     } = validated;
     let attached: usize = files.iter().map(Vec::len).sum();
     type Usage = (i32, i32, Option<i32>, bool, bool);
@@ -583,6 +619,11 @@ async fn queue(
             return Err(Error(StatusCode::CONFLICT, "idempotency_key_reused"));
         }
         return Ok(json!({"id":id,"status":status,"message_id":message_id}));
+    }
+    // Whatever way a send came, a key that may only answer needs a message to answer.
+    if g.scope == super::answer::REPLY {
+        let id = answers.ok_or(super::answer::REPLIES_ONLY)?;
+        super::answer::limits(&mut g.tx, g.tenant, mailbox, id, &recipients[0]).await?;
     }
     // After the lookup above, so repeating a request still finds its send once
     // the time has passed. A little lateness allows for slow clocks.
@@ -712,8 +753,8 @@ async fn queue(
     };
     let id: Uuid = sqlx::query_scalar(
         "INSERT INTO sends(tenant_id,mailbox_id,key_id,idempotency_key,request_digest,recipients,content,cc,attachments,attachment_bytes,bcc,origin,
-            send_id,open_image,unsubscribe,send_at,next_attempt_at,expires_at)
-        SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,t.at,greatest(now.t,t.at),greatest(now.t,t.at)+interval '24 hours'
+            send_id,open_image,unsubscribe,answers,send_at,next_attempt_at,expires_at)
+        SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$17,t.at,greatest(now.t,t.at),greatest(now.t,t.at)+interval '24 hours'
         FROM (SELECT $16::text::timestamptz AS at) t,(SELECT clock_timestamp() AS t) now RETURNING send_id",
     )
     .bind(g.tenant)
@@ -732,6 +773,7 @@ async fn queue(
     .bind(tracked)
     .bind(leave)
     .bind(&send_at)
+    .bind(answers)
     .fetch_one(&mut *g.tx)
     .await?;
     Ok(json!({"id":id,"status":"queued","message_id":null}))
@@ -864,7 +906,8 @@ async fn queue_batch(
     for (index, message) in messages.into_iter().enumerate() {
         let at = |e: Error| (Some(index), e);
         // Files belong in single sends, which have their own upload limits.
-        if !message.attachments.is_empty() {
+        // So do answers, which read the message they answer.
+        if !message.attachments.is_empty() || message.answers.is_some() {
             return Err(at(INVALID));
         }
         let validated = message.validate(false).map_err(at)?;

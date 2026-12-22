@@ -1,5 +1,6 @@
 mod accounts;
 mod admin;
+mod answer;
 mod budget;
 mod callbacks;
 mod connect;
@@ -213,7 +214,10 @@ impl Pause {
             Pause::No => true,
             _ if always => true,
             // A key that reads and sends follows the rule for what it is doing.
-            _ if scope == "mail:read" || (scope == READ_SEND && !path.starts_with("/v1/send")) => {
+            _ if scope == "mail:read"
+                || (matches!(scope, READ_SEND | answer::REPLY)
+                    && !path.starts_with("/v1/send")) =>
+            {
                 self == Pause::Reading
             }
             _ => method == Method::GET,
@@ -344,7 +348,9 @@ impl Grant {
         if self.mailbox != Some(mailbox) {
             return Err(MISSING);
         }
-        let both = self.scope == READ_SEND && matches!(scope, "mail:read" | "mail:send");
+        // What a key that may only answer can send is checked when it queues.
+        let both = matches!(&*self.scope, READ_SEND | answer::REPLY)
+            && matches!(scope, "mail:read" | "mail:send");
         if self.scope != scope && !both && !(scope == "push:register" && self.push) {
             return Err(DENIED);
         }

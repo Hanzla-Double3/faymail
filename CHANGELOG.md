@@ -2,6 +2,10 @@
 
 Each release's notes are on its [GitHub release](https://github.com/Hanzla-Double3/faymail/releases). This file records what those pages cannot.
 
+## 0.1.33
+
+Replies only ([Phase 37](PHASES.md)): a key scope `mail:reply` for AI assistants that reads one mailbox and can answer only the sender of a received message, with limits against loops; `answers` on `POST /v1/send`; and `authentication`, the SPF, DKIM and DMARC results, in `GET /v1/mail/{id}`. Adds migration 0035. After a rollback to 0.1.32 keys with the new scope are refused everywhere, and answers they had queued still go out, without the `Auto-Submitted` header.
+
 ## 0.1.32
 
 Assistants that answer mail ([Phase 36](PHASES.md)): a key scope `mail:read_send` that reads and sends as one mailbox, `in_reply_to` on the MCP tool `send_email`, and `references` in `GET /v1/mail/{id}`. Replies from the dashboard now join the thread they answer. Adds migration 0034. After a rollback to 0.1.31 keys with the new scope are refused everywhere and nothing else changes.

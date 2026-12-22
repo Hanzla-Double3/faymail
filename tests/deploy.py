@@ -166,6 +166,9 @@ def restore_drill(site, admin, reader, sender, database):
     site.send("After the backup")
     wait_for(lambda: len(site.sync(reader)) == len(before) + 1)
     newest = site.sync(reader)[-1]["id"]
+    # The bundled Maddy's own findings, not a header the sender wrote.
+    checked = site.call(reader, "GET", "mail/" + newest)["authentication"]
+    assert checked and checked["dmarc"] != "pass" and checked["spf"], checked
 
     deploy("compose", "down", "-v", "--remove-orphans")
     shutil.rmtree(".local")

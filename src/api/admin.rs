@@ -466,7 +466,7 @@ pub(super) async fn issue(
     }
     if !matches!(
         req.scope.as_str(),
-        "mail:read" | "mail:send" | super::READ_SEND | "mail:imap"
+        "mail:read" | "mail:send" | super::READ_SEND | super::answer::REPLY | "mail:imap"
     ) || req.expires_in_seconds.is_some_and(|n| n < 1)
         || (req.push_register && req.scope != "mail:read")
         || (req.can_send.is_some() && req.scope != "mail:imap")

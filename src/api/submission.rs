@@ -266,6 +266,7 @@ pub(super) fn read<'a>(
         .filter(|a| recipient(a).is_some());
     Ok(Message {
         to,
+        answers: None,
         cc,
         bcc,
         reply_to,

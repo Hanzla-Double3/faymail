@@ -547,6 +547,7 @@ def exercise():
         sender = call(admin, "POST", "admin/keys", {"mailbox_id": inbox, "scope": "mail:send"})["token"]
         reader = call(admin, "POST", "admin/keys", {"mailbox_id": inbox, "scope": "mail:read"})["token"]
         both = call(admin, "POST", "admin/keys", {"mailbox_id": inbox, "scope": "mail:read_send"})["token"]
+        only = call(admin, "POST", "admin/keys", {"mailbox_id": inbox, "scope": "mail:reply"})["token"]
         api("PUT", "platform/settings", {"upgrade_url": "http://pay.example.test/"}, 400, bearer)
         api("PUT", "platform/settings", {"pause_grace_days": 400}, 400, bearer)
         configured = api("PUT", "platform/settings", {"free_enabled": False, "pause_grace_days": 30,
@@ -584,6 +585,8 @@ def exercise():
         call(sender, "GET", "send")
         # A key that does both may read on, and send no more.
         send(both, "Paused", 402)
+        send(only, "Paused", 402)
+        call(only, "POST", "mail/sync", {"last_email_id": "0"})
         call(both, "GET", "send")
         call(both, "POST", "mail/sync", {"last_email_id": "0"})
         call(reader, "GET", "mail")
@@ -592,6 +595,7 @@ def exercise():
         sql(f"UPDATE tenants SET paused_until=now()-interval '1 minute' WHERE tenant_id='{joined['tenant_id']}'")
         call(reader, "GET", "mail", status=402)
         call(both, "GET", "mail", status=402)
+        call(only, "GET", "mail", status=402)
         call(both, "GET", "send")
         assert call(reader, "GET", "me")["paused"]["reading"] is False
         call(admin, "GET", "admin")

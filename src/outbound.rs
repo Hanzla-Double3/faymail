@@ -238,6 +238,9 @@ struct Job {
     open_image: Option<String>,
     #[sqlx(default)]
     unsubscribe: Option<String>,
+    /// Sent by a key that may only answer mail, such as an assistant's.
+    #[sqlx(default)]
+    automatic: bool,
     /// Set when the platform relay sends it, for the SES tenant headers.
     #[sqlx(skip)]
     platform_tenant: Option<Uuid>,
@@ -307,6 +310,14 @@ fn mime(id: Uuid, job: &Job, relay: bool) -> Result<Vec<u8>> {
     }
     if let Some(address) = &content.reply_to {
         msg = msg.reply_to(address.as_str());
+    }
+    // RFC 3834: other programs, FayMail's own reply keys among them, do not
+    // answer this, so two assistants cannot write to each other forever.
+    if job.automatic {
+        msg = msg.header(
+            "Auto-Submitted",
+            mail_builder::headers::raw::Raw::new("auto-replied"),
+        );
     }
     // Provider-specific correlation. Both values are our own UUID.
     let raw = |v: String| mail_builder::headers::raw::Raw::new(v);
@@ -400,7 +411,7 @@ impl Worker {
     ) -> Result<(Outcome, i32, Option<Vec<u8>>)> {
         let mut tx = begin(&self.pool, tenant).await?;
         let mut job: Job = sqlx::query_as(
-            "SELECT m.address,s.recipients,s.cc,s.bcc,s.content,s.attachments,s.open_image,s.unsubscribe,extract(epoch FROM greatest(s.created_at,s.send_at))::bigint AS created,s.attempts,
+            "SELECT m.address,s.recipients,s.cc,s.bcc,s.content,s.attachments,s.open_image,s.unsubscribe,s.answers IS NOT NULL AS automatic,extract(epoch FROM greatest(s.created_at,s.send_at))::bigint AS created,s.attempts,
             m.active AND d.verified_at IS NOT NULL AS allowed,s.send_at IS NOT NULL AND t.paused_at IS NOT NULL AS paused,
             EXISTS(SELECT 1 FROM suppressions x WHERE x.tenant_id=s.tenant_id
                 AND (x.reason<>'unsubscribed' OR s.unsubscribe IS NOT NULL) AND x.address IN (SELECT lower(r) FROM unnest(s.recipients||s.bcc) r)) AS suppressed,
@@ -759,6 +770,7 @@ mod tests {
             keep_sent: true,
             open_image: Some("https://x.test/o/tok.gif".into()),
             unsubscribe: Some("https://x.test/u/tok".into()),
+            automatic: true,
             platform_tenant: None,
         };
         let id = Uuid::new_v4();
@@ -776,6 +788,7 @@ mod tests {
         assert!(head(true).contains("List-Unsubscribe: <https://x.test/u/tok>\r\n"));
         assert!(head(true).contains("List-Unsubscribe-Post: List-Unsubscribe=One-Click\r\n"));
         assert!(!head(false).contains("List-Unsubscribe"));
+        assert!(head(true).contains("Auto-Submitted: auto-replied\r\n"));
     }
 
     #[test]
@@ -826,6 +839,7 @@ mod tests {
             keep_sent: false,
             open_image: None,
             unsubscribe: None,
+            automatic: false,
             platform_tenant: None,
         };
         let id = Uuid::new_v4();
@@ -845,6 +859,7 @@ mod tests {
             list.iter().map(|s| s.to_string()).collect::<Vec<_>>()
         };
         assert_eq!(ids(parsed.in_reply_to()), ["p9@c.test"]);
+        assert!(!String::from_utf8_lossy(&raw).contains("Auto-Submitted"));
         assert_eq!(ids(parsed.references()), content.references);
         let text = parsed.text_bodies().next().unwrap().replace("\r\n", "\n");
         assert_eq!(text.trim_end(), content.text.unwrap());
@@ -911,6 +926,7 @@ mod tests {
             keep_sent: false,
             open_image: None,
             unsubscribe: None,
+            automatic: false,
             platform_tenant: None,
         };
         let raw = mime(Uuid::new_v4(), &job, true).unwrap();
@@ -969,6 +985,7 @@ mod tests {
             keep_sent: false,
             open_image: None,
             unsubscribe: None,
+            automatic: false,
             platform_tenant: Some(tenant),
         };
         let id = Uuid::new_v4();
