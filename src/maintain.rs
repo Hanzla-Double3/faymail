@@ -81,6 +81,11 @@ pub async fn cleanup() -> Result<()> {
     if swept > 0 {
         println!("Deleted {swept} import passwords older than 30 days");
     }
+    let store = crate::storage::Store::configured()?;
+    let uploads = crate::import::worker::sweep_uploads(&pool, &store).await?;
+    if uploads > 0 {
+        println!("Deleted {uploads} uploaded mail files");
+    }
     sqlx::query("DELETE FROM sessions WHERE expires_at<now()")
         .execute(&pool)
         .await?;

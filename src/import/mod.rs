@@ -1,5 +1,6 @@
 //! Copying mail from another provider over IMAP (Phase 27).
 pub mod client;
+pub mod mbox;
 pub mod worker;
 
 use crate::imap::folders;
@@ -449,13 +450,18 @@ pub fn message_id(block: &[u8]) -> Option<String> {
     (!id.is_empty() && id.len() <= 998).then(|| id.to_lowercase())
 }
 
+/// A header value with its encoded words (=?UTF-8?Q?...?=) decoded.
+pub fn decode_words(raw: &str) -> String {
+    let message = format!("Subject: {raw}\r\n\r\n");
+    crate::inbox::parse(message.as_bytes())
+        .and_then(|m| m.subject().map(str::to_string))
+        .unwrap_or_else(|| raw.to_string())
+}
+
 /// A subject for the failures list, decoded where it uses encoded words.
 pub fn subject(block: &[u8]) -> Option<String> {
     let raw = header(block, "Subject")?;
-    let message = format!("Subject: {raw}\r\n\r\n");
-    let decoded = crate::inbox::parse(message.as_bytes())
-        .and_then(|m| m.subject().map(str::to_string))
-        .unwrap_or(raw);
+    let decoded = decode_words(&raw);
     Some(
         decoded
             .chars()

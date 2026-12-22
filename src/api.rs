@@ -556,6 +556,19 @@ pub async fn run() -> anyhow::Result<()> {
         .route("/v1/admin/imports/{id}/resume", post(imports::resume))
         .route("/v1/admin/imports/{id}/finish", post(imports::finish))
         .route("/v1/admin/imports/{id}/password", put(imports::password))
+        .route(
+            "/v1/admin/mailboxes/{id}/uploads",
+            post(imports::upload_create),
+        )
+        .route(
+            "/v1/admin/imports/{id}/pieces/{n}",
+            put(imports::upload_piece).layer(DefaultBodyLimit::max(9 * 1024 * 1024)),
+        )
+        .route(
+            "/v1/admin/imports/{id}/complete",
+            post(imports::upload_complete),
+        )
+        .route("/v1/admin/imports/{id}/start", post(imports::upload_start))
         .route("/v1/admin/server", get(admin::server))
         .route("/v1/admin/callbacks", put(admin::callbacks))
         .route("/v1/admin/suppressions", post(admin::suppress))

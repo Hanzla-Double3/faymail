@@ -49,6 +49,9 @@ services:
       # Importing mail from other providers. Off unless FAY_IMPORTS=on.
       FAY_IMPORTS:
       FAY_IMPORTS_PER_ACCOUNT:
+      # Uploaded export files: the largest one, and all pending ones together.
+      FAY_IMPORT_UPLOAD_BYTES:
+      FAY_IMPORT_UPLOADS_TOTAL_BYTES:
       # Platform sending through the operator's Amazon SES. The files live in .local.
       FAY_PLATFORM_SES_REGION:
       FAY_PLATFORM_SES_CONFIGURATION_SET:

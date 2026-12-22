@@ -23,7 +23,7 @@ fn options(key: &str) -> Result<PgConnectOptions> {
 
 pub async fn runtime() -> Result<PgPool> {
     let pool = PgPool::connect_with(options("DATABASE_URL")?).await?;
-    let safe: bool = sqlx::query_scalar("SELECT bool_and(row_security_active(tbl)) FROM unnest(ARRAY['tenants','domains','mailboxes','api_keys','relay_settings','audit_events','mail','mail_events','sends','send_events','suppressions','callback_settings','webhook_endpoints','push_subscriptions','notification_jobs','sessions','send_notices','budget_packs','folders','imports','import_folders','import_failures']) tbl")
+    let safe: bool = sqlx::query_scalar("SELECT bool_and(row_security_active(tbl)) FROM unnest(ARRAY['tenants','domains','mailboxes','api_keys','relay_settings','audit_events','mail','mail_events','sends','send_events','suppressions','callback_settings','webhook_endpoints','push_subscriptions','notification_jobs','sessions','send_notices','budget_packs','folders','imports','import_folders','import_failures','import_uploads','import_pieces']) tbl")
         .fetch_one(&pool).await?;
     ensure!(
         safe,
@@ -133,7 +133,7 @@ pub async fn migrate() -> Result<()> {
             fay_two_factor_on(uuid,bytea[]),fay_two_factor_off(uuid),fay_two_factor_reset(uuid,uuid),
             fay_signup_link(bytea),fay_owner_identity(text,text),fay_claim_import(),fay_import_secret(uuid),
             fay_promote_import(uuid,uuid,uuid,boolean),fay_import_notices(),fay_import_noticed(uuid,uuid,text),
-            fay_imports_enabled() TO {role};
+            fay_imports_enabled(),fay_upload_room(bigint,bigint),fay_claim_upload(),fay_uploads_to_delete() TO {role};
         GRANT SELECT,INSERT,UPDATE ON sends,callback_settings TO {role};
         GRANT SELECT,INSERT ON send_events TO {role};
         GRANT SELECT ON budget_packs TO {role};
@@ -141,10 +141,12 @@ pub async fn migrate() -> Result<()> {
         GRANT EXECUTE ON FUNCTION fay_default_folders(uuid,uuid) TO {role};
         -- The old server's password is written here but read only through fay_import_secret.
         GRANT INSERT,UPDATE,DELETE ON imports TO {role};
-        GRANT SELECT(tenant_id,import_id,mailbox_id,state,reason,resume,error,detail,preset,host,port,username,use_packs,
+        GRANT SELECT(tenant_id,import_id,mailbox_id,state,reason,resume,error,detail,kind,preset,host,port,username,use_packs,
             created_by,created_at,first_pass_at,last_pass_at,finished_at,secret_deleted_at,next_run_at,backoff,
             login_failures,noticed,copied_noticed,lease_id,lease_expires_at) ON imports TO {role};
         GRANT SELECT,INSERT,UPDATE,DELETE ON import_folders,import_failures TO {role};
+        GRANT SELECT,INSERT,UPDATE ON import_uploads TO {role};
+        GRANT SELECT,INSERT ON import_pieces TO {role};
         GRANT SELECT,INSERT,DELETE ON suppressions TO {role};
         GRANT SELECT,INSERT,UPDATE,DELETE ON webhook_endpoints,push_subscriptions,sessions TO {role};
         GRANT SELECT,INSERT,UPDATE ON notification_jobs TO {role};
