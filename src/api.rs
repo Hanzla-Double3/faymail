@@ -1,5 +1,6 @@
 mod accounts;
 mod admin;
+mod budget;
 mod callbacks;
 mod holds;
 mod mail;
@@ -438,6 +439,7 @@ pub async fn run() -> anyhow::Result<()> {
     }
     if saas {
         tokio::spawn(holds::run(state.clone()));
+        tokio::spawn(budget::run(state.clone()));
     }
     if let Some(config) = state.platform.as_ref().clone() {
         match config.client()? {
@@ -516,6 +518,7 @@ pub async fn run() -> anyhow::Result<()> {
         .route("/v1/admin/keys/admin", post(admin::admin_key))
         .route("/v1/admin/keys/{id}", delete(admin::revoke))
         .route("/v1/admin/sending", put(admin::sending))
+        .route("/v1/admin/budget", get(budget::get).put(budget::set))
         .route("/v1/admin/server", get(admin::server))
         .route("/v1/admin/callbacks", put(admin::callbacks))
         .route("/v1/admin/suppressions", post(admin::suppress))
@@ -567,6 +570,7 @@ pub async fn run() -> anyhow::Result<()> {
             get(platform::settings).put(platform::configure),
         )
         .route("/v1/platform/tenants", get(platform::tenants))
+        .route("/v1/platform/packs", get(platform::packs))
         .route("/v1/platform/tenants/{id}", put(platform::update))
         .route("/v1/platform/tenants/{id}/sending", get(platform::sending))
         .route(

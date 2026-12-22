@@ -381,7 +381,7 @@ def exercise():
     passwords(ops, system)
 
     proc = start(FAY_MODE="saas", FAY_PUBLIC_URL=PUBLIC + "/", FAY_SYSTEM_SEND_KEY=system, FAY_TRIAL_NOTICE_SECONDS="1",
-                 FAY_HOLD_CHECK_SECONDS="1")
+                 FAY_HOLD_CHECK_SECONDS="1", FAY_PACK_CHECK_SECONDS="1")
     try:
         _, page = request("GET", "/")
         assert b"/landing.js" in page and b"/app.js" not in page
@@ -609,6 +609,7 @@ def exercise():
         send(sender, "Free after pause", 202)
         print("PASS a trial without a free allowance pauses: notices, reading grace, refusals and un-pausing")
 
+        packs(bearer, admin, sender, inbox, joined["tenant_id"])
         deletion(bearer)
         holds(bearer, ops)
 
@@ -676,6 +677,101 @@ def operator_sending(admin, tenant, bearer):
     assert server["mode"] == "saas" and server["storage"]["backend"] == "local" and server["platform_sending"] is None, server
     api("GET", "platform/server", status=401)
     print("PASS hosted tenants see their provider; only the operator changes it and its callbacks")
+
+
+def packs(bearer, admin, sender, inbox, tenant):
+    """Budget packs: off until the operator offers them, only on a paid plan,
+    and only with the consent of the account's owner. FayMail records packs;
+    the operator's billing reads them."""
+    path = f"platform/tenants/{tenant}"
+    keys, cookies = signed_in("new@user.test", "new company secret")
+    owner = {"Cookie": cookies, "X-FayMail-Key": next(k for k in keys if k["tenant_id"] == tenant)["key_id"]}
+    month = "date_trunc('month',clock_timestamp() AT TIME ZONE 'UTC')::date"
+    budget = call(admin, "GET", "admin/budget")
+    assert budget["available"] is False and budget["cap"] is None and budget["role"] == "owner", budget
+    assert api("PUT", "admin/budget", {"cap": 2, "consent": True}, 409, owner)[0]["error"] == "packs_unavailable"
+    for bad in [{"packs_role": "anyone"}, {"pack_recipients": 0}, {"pack_storage_bytes": 1000},
+                {"pack_recipients_price": "x" * 41}, {"packs_note": "x" * 301}]:
+        api("PUT", "platform/settings", bad, 400, bearer)
+    settings = api("PUT", "platform/settings", {"packs_enabled": True, "pack_recipients": 2, "pack_recipients_price": "$5",
+                                                "pack_storage_bytes": 1048576, "packs_note": "See the terms."}, headers=bearer)[0]
+    assert settings["packs_enabled"] and settings["pack_storage_price"] is None and settings["packs_role"] == "owner"
+    # A paid plan only.
+    api("PUT", path, {"plan": "free"}, headers=bearer)
+    assert call(admin, "GET", "admin/budget")["available"] is False
+    api("PUT", path, {"plan": "custom", "monthly_recipients": 10, "daily_recipients": 1000}, headers=bearer)
+    sql(f"UPDATE tenants SET month_recipients=10,sent_month={month},sent_recipients=0 WHERE tenant_id='{tenant}'")
+    budget = call(admin, "GET", "admin/budget")
+    assert budget["available"] is True and "packs of 2 recipients (at $5 each)" in budget["consent_template"], budget
+    send(sender, "Over the month", 429)
+    print("PASS budget packs are off until the operator offers them, and only on a paid plan")
+
+    # Only a person signed in to the dashboard, only the owner here, and only with consent.
+    call(admin, "PUT", "admin/budget", {"cap": 2, "consent": True}, 403)
+    assert api("PUT", "admin/budget", {"cap": 2}, 422, owner)[0]["error"] == "consent_required"
+    api("PUT", "admin/budget", {"cap": 101, "consent": True}, 400, owner)
+    call(admin, "POST", "admin/people", {"email": "second@user.test"})
+    api("POST", "password", {"token": link("second@user.test", "password"), "password": "quiet harbour lamp"})
+    keys, cookies = signed_in("second@user.test", "quiet harbour lamp")
+    second = {"Cookie": cookies, "X-FayMail-Key": next(k for k in keys if k["tenant_id"] == tenant)["key_id"]}
+    assert api("PUT", "admin/budget", {"cap": 2, "consent": True}, 403, second)[0]["error"] == "owner_only"
+    set_to = api("PUT", "admin/budget", {"cap": 2, "consent": True}, headers=owner)[0]
+    assert set_to["cap"] == 2 and set_to["by"] == "new@user.test" and set_to["used"] == 0, set_to
+    assert "up to 2 packs a month" in set_to["consent"] and set_to["consent"].endswith("See the terms."), set_to
+    # Only one price is set, so no worst case is promised.
+    assert "{worst}" not in set_to["consent"] and "at most" not in set_to["consent"], set_to
+    assert "turned on budget packs" in last_mail("new@user.test")[0]
+    print("PASS only the owner, signed in, turns packs on, with consent recorded and the owner emailed")
+
+    # Two packs of 2 recipients cover four sends past the limit; the fifth is refused.
+    for n in "abcd":
+        send(sender, f"Pack send {n}", 202)
+    send(sender, "Past the cap", 429)
+    assert call(admin, "GET", "admin/budget")["used"] == 2
+    wait_for(lambda: "has used all 2 budget packs" in (last_mail("new@user.test")[0] or ""), 20)
+    assert int(sql("SELECT count(*) FROM sends WHERE recipients=ARRAY['new@user.test'] AND content->>'subject' LIKE 'Budget packs added%'")) <= 1
+    billed = api("GET", f"platform/packs?tenant={tenant}", headers=bearer)[0]
+    assert [(p["kind"], p["amount"], p["price"]) for p in billed["packs"]] == [("recipients", 2, "$5")] * 2, billed
+    assert api("GET", "platform/packs?month=2020-01", headers=bearer)[0]["packs"] == []
+    api("GET", "platform/packs?month=2020-13", status=400, headers=bearer)
+    call(admin, "GET", "platform/packs", status=401)
+    print("PASS recipient packs cover sends past the monthly limit up to the cap, billing lists them, and the owner is told")
+
+    # Storage: a full account takes a pack for new mail, within the cap.
+    api("PUT", "platform/settings", {"pack_storage_price": "$2.50 a month"}, headers=bearer)
+    assert call(admin, "GET", "admin/budget")["price_each"] == {"prefix": "$", "cents": 500}
+    four = api("PUT", "admin/budget", {"cap": 4, "consent": True}, headers=owner)[0]
+    assert "That is at most $20 a month." in four["consent"], four
+    assert "changed the budget cap of your" in last_mail("new@user.test")[0] and "to 4 packs" in last_mail("new@user.test")[0]
+    sql(f"UPDATE tenants SET used_bytes=quota_bytes WHERE tenant_id='{tenant}'")
+    held = "7b1c2c1e-0000-4000-8000-00000000000a"
+    sql(f"""INSERT INTO mail(tenant_id,mailbox_id,object_id,backend,state,size_bytes,checksum,envelope_from,metadata)
+        VALUES('{tenant}','{inbox}','{held}','local','held',1000,sha256('x'::bytea),'a@b.test','{{}}')""")
+    assert sql(f"SELECT fay_promote('{tenant}','{inbox}','{held}')") == "t"
+    assert sql(f"SELECT pack_count,pack_bytes FROM tenants WHERE tenant_id='{tenant}'") == "3|1048576"
+    # A new month renews what is still needed, within the cap. Past it, the
+    # account is over its storage again: new mail is held, nothing deleted.
+    sql(f"""UPDATE tenants SET pack_month=pack_month-interval '1 month',used_bytes=quota_bytes+5*1048576
+        WHERE tenant_id='{tenant}'""")
+    wait_for(lambda: sql(f"SELECT pack_month={month} FROM tenants WHERE tenant_id='{tenant}'") == "t", 20)
+    assert sql(f"SELECT pack_count,pack_bytes FROM tenants WHERE tenant_id='{tenant}'") == f"4|{4 * 1048576}"
+    assert sql(f"SELECT count(*) FROM budget_packs WHERE tenant_id='{tenant}' AND renewed") == "4"
+    wait_for(lambda: "read-only for new mail" in (last_mail("new@user.test")[0] or ""), 20)
+    assert "Nothing has been deleted" in last_mail("new@user.test")[0]
+    assert int(sql(f"SELECT count(*) FROM mail WHERE tenant_id='{tenant}'")) >= 1
+    held2 = "7b1c2c1e-0000-4000-8000-00000000000b"
+    sql(f"""INSERT INTO mail(tenant_id,mailbox_id,object_id,backend,state,size_bytes,checksum,envelope_from,metadata)
+        VALUES('{tenant}','{inbox}','{held2}','local','held',1000,sha256('y'::bytea),'a@b.test','{{}}')""")
+    assert sql(f"SELECT fay_promote('{tenant}','{inbox}','{held2}')") == "f"
+    print("PASS storage packs: added for new mail, renewed monthly within the cap, then held over quota with notice")
+
+    # Off at once; the operator switch hides it again.
+    off = api("PUT", "admin/budget", {"cap": None}, headers=owner)[0]
+    assert off["cap"] is None and "turned off budget packs" in last_mail("new@user.test")[0]
+    sql(f"UPDATE tenants SET used_bytes=1000,pack_bytes=0,month_recipients=0 WHERE tenant_id='{tenant}'")
+    api("PUT", "platform/settings", {"packs_enabled": False}, headers=bearer)
+    assert call(admin, "GET", "admin/budget")["available"] is False
+    print("PASS turning packs off takes effect at once")
 
 
 def deletion(bearer):

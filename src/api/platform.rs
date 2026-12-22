@@ -3,6 +3,7 @@
 //! The API role touches the platform tables only through SECURITY DEFINER
 //! functions.
 use super::*;
+use axum::extract::Query;
 use axum::http::HeaderMap;
 
 pub(super) const SESSION_PREFIX: &str = "fps_";
@@ -221,6 +222,35 @@ pub(super) struct Settings {
         skip_serializing_if = "Option::is_none"
     )]
     alert_email: Option<Option<String>>,
+    /// Budget packs: off until the operator turns them on.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    packs_enabled: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pack_recipients: Option<i32>,
+    /// A price label only. FayMail does not charge.
+    #[serde(
+        default,
+        deserialize_with = "double",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pack_recipients_price: Option<Option<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pack_storage_bytes: Option<i64>,
+    #[serde(
+        default,
+        deserialize_with = "double",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pack_storage_price: Option<Option<String>>,
+    /// "owner" or "admin": who in an account may turn packs on.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    packs_role: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "double",
+        skip_serializing_if = "Option::is_none"
+    )]
+    packs_note: Option<Option<String>>,
 }
 
 /// A plan as the product page shows it. Display text only: FayMail does not
@@ -324,6 +354,26 @@ impl Settings {
                 .alert_email
                 .as_ref()
                 .is_none_or(|a| a.as_deref().is_none_or(address))
+            && self
+                .pack_recipients
+                .is_none_or(|n| (1..=10_000_000).contains(&n))
+            && self
+                .pack_storage_bytes
+                .is_none_or(|n| (1 << 20..=1 << 40).contains(&n))
+            && [&self.pack_recipients_price, &self.pack_storage_price]
+                .iter()
+                .all(|p| {
+                    p.as_ref()
+                        .is_none_or(|p| p.as_deref().is_none_or(|v| text(v, 40)))
+                })
+            && self
+                .packs_role
+                .as_deref()
+                .is_none_or(|r| r == "owner" || r == "admin")
+            && self
+                .packs_note
+                .as_ref()
+                .is_none_or(|n| n.as_deref().is_none_or(|v| text(v, 300)))
     }
 }
 
@@ -356,6 +406,41 @@ pub(super) async fn configure(
         .fetch_one(&app.pool)
         .await?;
     Ok(Json(value))
+}
+
+#[derive(Deserialize)]
+pub(super) struct PacksQuery {
+    /// YYYY-MM, UTC. Defaults to this month.
+    month: Option<String>,
+    tenant: Option<Uuid>,
+}
+
+/// Every budget pack of a month, for the operator's billing system.
+pub(super) async fn packs(
+    State(app): State<App>,
+    _: Platform,
+    Query(q): Query<PacksQuery>,
+) -> Reply {
+    let valid = |m: &str| {
+        let b = m.as_bytes();
+        b.len() == 7
+            && b[4] == b'-'
+            && m[..4].bytes().all(|c| c.is_ascii_digit())
+            && m[5..].parse::<u8>().is_ok_and(|n| (1..=12).contains(&n))
+    };
+    if q.month.as_deref().is_some_and(|m| !valid(m)) {
+        return Err(INVALID);
+    }
+    let (month, value): (String, Value) = sqlx::query_as(
+        "WITH m AS (SELECT coalesce(($1||'-01')::date,
+            date_trunc('month',clock_timestamp() AT TIME ZONE 'UTC')::date) d)
+        SELECT to_char(d,'YYYY-MM'),fay_platform_packs(d,$2) FROM m",
+    )
+    .bind(q.month)
+    .bind(q.tenant)
+    .fetch_one(&app.pool)
+    .await?;
+    Ok(Json(json!({"month":month,"packs":value})))
 }
 
 pub(super) async fn tenants(State(app): State<App>, _: Platform) -> Reply {

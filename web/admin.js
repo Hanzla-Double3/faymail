@@ -415,8 +415,56 @@ async function people(key, _, { reload }) {
         : h("p", { class: "text-muted" }, "Create a mailbox first.")))) };
 }
 
+/**
+ * Budget packs: instead of stopping at the monthly limit or full storage,
+ * the service adds a pack, up to a cap someone here agreed to. Hidden while
+ * the operator has packs off, unless a cap is still set.
+ */
+function budgetSection(b, me, change) {
+  if (!b || (!b.available && b.cap == null)) return null;
+  const owner = b.owner_email && me && b.owner_email.toLowerCase() === me.toLowerCase();
+  const may = me && (b.role === "admin" || owner);
+  const price = (p) => p ? ` (${p})` : "";
+  const sizes = `A pack is ${b.recipients.toLocaleString()} recipients${price(b.recipients_price)} or ${bytes(b.storage_bytes)} of storage${price(b.storage_price)}.`;
+  const state = b.cap == null ? h("p", {}, "Off. Sending stops at the monthly limit, and new mail is held while storage is full.")
+    : h("div", { class: "space-y-3" },
+      h("p", {}, `On, up to ${b.cap} packs a month.`),
+      h("div", { class: "max-w-md" }, usage("Packs this month", b.used, b.cap)),
+      b.by && h("p", { class: "hint" }, `Turned on or changed by ${b.by}, `, when(b.at), "."));
+  const paused = !b.available && b.cap != null
+    && h("p", { class: "notice notice-warn", role: "status" }, "No packs are added right now: they need a paid plan and the service to offer them.");
+  if (!may) return section("Budget", sizes, h("div", { class: "space-y-4" }, state, paused,
+    h("p", { class: "text-muted" }, b.role === "owner" && b.owner_email ? `Only the account owner, ${b.owner_email}, can change this.` : "Sign in with your email and password to change this.")));
+  // Written as the server writes it into the stored sentence.
+  const worst = (n) => {
+    if (!b.price_each || !(n >= 1)) return "…";
+    const cents = b.price_each.cents * Math.floor(n);
+    return b.price_each.prefix + Math.floor(cents / 100) + (cents % 100 ? "." + String(cents % 100).padStart(2, "0") : "");
+  };
+  const consent = (n) => b.consent_template.replace("{cap}", n || "…").replace("{worst}", worst(n));
+  const hint = (n) => `${b.price_each ? `At most ${worst(n)} a month. ` : ""}Counts both kinds. The count starts again on the 1st, UTC.`;
+  const text = h("span", { class: "text-muted" }, consent(b.cap ?? 5));
+  const cap = field({ label: "Packs a month, at most", name: "cap", type: "number", min: "1", max: "100", step: "1", required: true,
+    value: String(b.cap ?? 5), hint: hint(b.cap ?? 5),
+    oninput: (e) => { text.textContent = consent(e.target.value); cap.querySelector(".hint").textContent = hint(e.target.value); } });
+  const agree = h("label", { class: "flex max-w-xl items-start gap-3" },
+    h("input", { type: "checkbox", name: "consent", value: "on", required: true, class: "mt-1 shrink-0" }), text);
+  const off = b.cap != null && button("Turn off", async () => {
+    if (await confirm({ title: "Turn off budget packs?", action: "Turn off",
+      text: "Sending will stop at the monthly limit and new mail will be held while storage is full. Packs already added this month stay. The owner is emailed." }))
+      await change("Budget packs turned off", "PUT", "/budget", { cap: null });
+  });
+  return section("Budget", `When this account reaches its monthly recipient limit or its storage, the service can add a pack instead of stopping. ${sizes}`,
+    h("div", { class: "space-y-6" }, state, paused,
+      b.available && form({ action: b.cap == null ? "Turn on packs" : "Save cap", fields: [cap, agree], extra: off || undefined,
+        save: ({ cap: n }) => change(b.cap == null ? "Budget packs turned on" : "Cap saved", "PUT", "/budget", { cap: Number(n), consent: true }) }),
+      !b.available && off));
+}
+
 async function sending(key, _, { reload }) {
-  const { call, change } = context(key, reload), d = await call("GET", "");
+  const { call, change } = context(key, reload);
+  const [d, budget, me] = await Promise.all([call("GET", ""), call("GET", "/budget").catch(() => null),
+    request(key, "GET", "account").then((a) => a.email, () => null)]);
   const settle = (s, action, done, text, label) => button(label, async () => {
     if (await confirm({ title: `${label}?`, text, action: label })) await change(done, "POST", `/sends/${s.send_id}/resolve`, { action });
   });
@@ -440,10 +488,11 @@ async function sending(key, _, { reload }) {
       (body) => change("Provider saved. Restart the relay on the server to use it.", "PUT", "/relay", body)),
     !d.sending_managed && reportsSection(d.callbacks, key.tenant_id, (body, done) => change(done, "PUT", "/callbacks", body)),
     d.tenant.plan || d.sending_managed
-      ? section("Daily limit", `${d.tenant.daily_recipients.toLocaleString()} recipients a day, set by ${d.tenant.plan ? "your plan" : "the service"}. It resets at midnight UTC.`)
+      ? section("Daily limit", `${d.tenant.daily_recipients.toLocaleString()} recipients a day${d.tenant.monthly_recipients != null ? ` and ${d.tenant.monthly_recipients.toLocaleString()} a month` : ""}, set by ${d.tenant.plan ? "your plan" : "the service"}. The day resets at midnight UTC, the month on the 1st.`)
     : section("Daily limit", null, form({ action: "Save limit", fields: [field({ label: "Recipients per day", name: "n", type: "number", min: "0", max: "2147483647", step: "1", required: true,
       value: String(d.tenant.daily_recipients), hint: "Resets at midnight UTC. Zero stops new messages." })],
     save: ({ n }) => change("Daily limit saved", "PUT", "/sending", { daily_recipients: Number(n) }) })),
+    budgetSection(budget, me, change),
     section("Blocked recipients", "FayMail blocks an address after a permanent bounce or a spam complaint. The newest 100 are listed.",
       table(["Address", "Reason", "Since", ""], d.suppressions.map((s) => [h("span", { class: "break-all" }, s.address), { bounced: "Bounced", complained: "Marked as spam", manual: "Blocked by an admin" }[s.reason], when(s.created_at),
         button("Unblock", async () => {
@@ -493,6 +542,7 @@ const ACTIONS = {
   "admin.email_sign_in": "Signed in by email link", "platform.updated": "Account changed by the service", "relay.removed": "Moved to the service's sending",
   "platform.trial_ended": "Trial ended", "tenant.signed_up": "Account created",
   "suppression.added": "Address blocked", "suppression.removed": "Address unblocked", "tenant.quota": "Storage limit changed", "tenant.sending": "Daily limit changed",
+  "budget.changed": "Budget packs changed",
 };
 async function activity(key, _, { reload }) {
   const { call } = context(key, reload), d = await call("GET", "");

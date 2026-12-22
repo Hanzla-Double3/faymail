@@ -543,17 +543,21 @@ async fn queue(
             "daily_recipient_limit",
         ));
     }
-    if monthly.is_some_and(|m| month_spent as usize + count > m as usize) {
-        return Err(Error(
-            StatusCode::TOO_MANY_REQUESTS,
-            "monthly_recipient_limit",
-        ));
-    }
     if attached > 0 && waiting + attached as i64 > MAX_WAITING {
         return Err(Error(
             StatusCode::TOO_MANY_REQUESTS,
             "attachment_backlog_full",
         ));
+    }
+    // Last, so a budget pack is only added for a send that is otherwise accepted.
+    if let Some(m) = monthly {
+        let over = month_spent as i64 + count as i64 - m as i64;
+        if over > 0 && !packs_cover(g, over).await? {
+            return Err(Error(
+                StatusCode::TOO_MANY_REQUESTS,
+                "monthly_recipient_limit",
+            ));
+        }
     }
     sqlx::query(
         "UPDATE tenants SET sent_on=(clock_timestamp() AT TIME ZONE 'UTC')::date,sent_recipients=$2,
@@ -699,6 +703,26 @@ pub(super) async fn list(mut g: Grant, Query(page): Query<Page>) -> Reply {
     let more = rows.len() > 50;
     rows.truncate(50);
     g.finish(json!({"sends":rows,"has_more":more})).await
+}
+
+/// Whether budget packs cover `over` recipients past the monthly limit,
+/// adding packs when those already added this month fall short. Runs under
+/// the tenant lock.
+async fn packs_cover(g: &mut Grant, over: i64) -> Result<bool, Error> {
+    let added: i32 = sqlx::query_scalar("SELECT fay_pack_recipients($1)")
+        .bind(g.tenant)
+        .fetch_one(&mut *g.tx)
+        .await?;
+    let short = over - added as i64;
+    if short <= 0 {
+        return Ok(true);
+    }
+    let more: i64 = sqlx::query_scalar("SELECT fay_add_packs($1,'recipients',$2)")
+        .bind(g.tenant)
+        .bind(short)
+        .fetch_one(&mut *g.tx)
+        .await?;
+    Ok(more >= short)
 }
 
 #[cfg(test)]

@@ -23,7 +23,7 @@ fn options(key: &str) -> Result<PgConnectOptions> {
 
 pub async fn runtime() -> Result<PgPool> {
     let pool = PgPool::connect_with(options("DATABASE_URL")?).await?;
-    let safe: bool = sqlx::query_scalar("SELECT bool_and(row_security_active(tbl)) FROM unnest(ARRAY['tenants','domains','mailboxes','api_keys','relay_settings','audit_events','mail','mail_events','sends','send_events','suppressions','callback_settings','webhook_endpoints','push_subscriptions','notification_jobs','sessions','send_notices']) tbl")
+    let safe: bool = sqlx::query_scalar("SELECT bool_and(row_security_active(tbl)) FROM unnest(ARRAY['tenants','domains','mailboxes','api_keys','relay_settings','audit_events','mail','mail_events','sends','send_events','suppressions','callback_settings','webhook_endpoints','push_subscriptions','notification_jobs','sessions','send_notices','budget_packs']) tbl")
         .fetch_one(&pool).await?;
     ensure!(
         safe,
@@ -113,7 +113,10 @@ pub async fn migrate() -> Result<()> {
             fay_platform_relay(),fay_ses_tenants(),fay_ses_tenant_made(uuid,text,text),fay_ses_domains(),
             fay_ses_domain_seen(uuid,text,text,text[]),fay_ses_status(uuid,text,text),
             fay_ses_cleanups(),fay_ses_cleaned(bigint),fay_resend_domains(),
-            fay_resend_domain_seen(uuid,text,text,text,jsonb),fay_platform_send_tenant(uuid),fay_resend_cleanups(),fay_resend_cleaned(bigint),fay_identity_password(text),
+            fay_resend_domain_seen(uuid,text,text,text,jsonb),fay_platform_send_tenant(uuid),fay_resend_cleanups(),fay_resend_cleaned(bigint),
+            fay_pack_month(uuid),fay_add_packs(uuid,text,bigint),fay_pack_recipients(uuid),fay_budget(uuid),
+            fay_budget_set(uuid,smallint,text,text),fay_pack_notices(),fay_pack_noticed(uuid,text,timestamptz),
+            fay_pack_rollover(),fay_platform_packs(date,uuid),fay_identity_password(text),
             fay_identity_attempt(uuid,boolean),fay_identity_keys(uuid),fay_password_token(text,bytea),
             fay_set_password(bytea,text),fay_password_link(bytea),fay_tenant_people(uuid),fay_identities(),
             fay_password_reset(text,bytea,integer),fay_identity_ensure(text,text),fay_key_identity(uuid,uuid),
@@ -123,6 +126,7 @@ pub async fn migrate() -> Result<()> {
             fay_signup_link(bytea),fay_owner_identity(text,text) TO {role};
         GRANT SELECT,INSERT,UPDATE ON sends,callback_settings TO {role};
         GRANT SELECT,INSERT ON send_events TO {role};
+        GRANT SELECT ON budget_packs TO {role};
         GRANT SELECT,INSERT,DELETE ON suppressions TO {role};
         GRANT SELECT,INSERT,UPDATE,DELETE ON webhook_endpoints,push_subscriptions,sessions TO {role};
         GRANT SELECT,INSERT,UPDATE ON notification_jobs TO {role};

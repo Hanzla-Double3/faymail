@@ -637,6 +637,28 @@ paths:
               required: [daily_recipients]
               properties: {daily_recipients: {type: integer, minimum: 0, description: Zero blocks new sends.}}
       responses: *read
+  /v1/admin/budget:
+    get:
+      tags: [admin]
+      summary: See the account's budget packs
+      description: "`available` is true when the operator turned packs on and the account is on a paid plan. `cap` is packs a month (null: off), `used` this month's packs, `role` who may change the cap (owner or admin), and `consent_template` the sentence a person agrees to, with `{cap}` for the cap and `{worst}` for the most a month can cost. `price_each` (`prefix`, `cents`) is the highest pack price, present only when both prices are set in the same currency; the worst case is `cents` times the cap. `by`, `at` and `consent` record the last change."
+      responses: *read
+    put:
+      tags: [admin]
+      summary: Turn budget packs on, change the cap, or turn them off
+      description: "Instead of refusing at the monthly recipient limit or when storage is full, FayMail adds a pack, up to `cap` packs a calendar month (UTC), and records it for the operator's billing. Only from a dashboard session of a person; a pasted key gets 404 not_a_person and an Authorization header 403. 403 owner_only when the operator lets only the account's owner change it. 409 packs_unavailable when packs are off or the plan is not paid. 422 consent_required unless `consent` is true when turning packs on or changing the cap; the consent text is stored with who and when. The owner is emailed about every change. Off takes effect at once; packs already added stay for the month."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [cap]
+              properties:
+                cap: {type: [integer, "null"], minimum: 1, maximum: 100}
+                consent: {type: boolean}
+      responses: *read
   /v1/admin/callbacks:
     put:
       tags: [admin]
@@ -988,6 +1010,13 @@ paths:
                 hold_min_recipients: {type: integer, minimum: 1, maximum: 1000000, default: 50, description: "Fewer recipients than this in the window never cause a hold."}
                 hold_min_complaints: {type: integer, minimum: 1, maximum: 1000, default: 2, description: "Complaints needed before the complaint check applies."}
                 alert_email: {type: [string, "null"], maxLength: 320, description: "Told by email about every automatic hold, through the system send key."}
+                packs_enabled: {type: boolean, description: "Budget packs. Off by default; applies only to accounts on a paid (custom) plan whose owner chose a cap."}
+                pack_recipients: {type: integer, minimum: 1, maximum: 10000000, description: Recipients in one pack.}
+                pack_recipients_price: {type: [string, "null"], maxLength: 40, description: A price label shown to owners. FayMail does not charge.}
+                pack_storage_bytes: {type: integer, minimum: 1048576, maximum: 1099511627776}
+                pack_storage_price: {type: [string, "null"], maxLength: 40}
+                packs_role: {enum: [owner, admin], description: "Who in an account may turn packs on or change the cap."}
+                packs_note: {type: [string, "null"], maxLength: 300, description: "Added after the consent sentence, for example where the terms are."}
                 ramp_days: {type: [integer, "null"], minimum: 1, maximum: 365, description: "Days after an account is created that its daily limit ramps up. Only accounts created after the ramp is turned on are covered; `ramp_since` reports when that was. Null, the default, turns the ramp off."}
                 ramp_daily_recipients: {type: integer, minimum: 1, maximum: 1000000, default: 100, description: "The daily limit in the ramp's first week. It doubles every week, and the account's own daily limit applies when lower."}
                 plans:
@@ -1019,6 +1048,16 @@ paths:
                     properties:
                       label: {type: string, maxLength: 40}
                       url: {type: string, maxLength: 500, description: "https:// or a path."}
+      responses: *read
+  /v1/platform/packs:
+    get:
+      tags: [platform]
+      summary: List the budget packs of a month, for billing
+      description: "Every pack added in a calendar month (UTC), with `tenant_id`, `kind` (recipients or storage), `amount` (recipients or bytes), the operator's `price` label when it was added, and `renewed` for storage packs carried into a new month. FayMail never charges; the operator's billing system reads this."
+      security: [{key: []}, {session: []}]
+      parameters:
+        - {name: month, in: query, schema: {type: string, pattern: "^[0-9]{4}-(0[1-9]|1[0-2])$"}, description: "Defaults to this month."}
+        - {name: tenant, in: query, schema: {type: string, format: uuid}}
       responses: *read
   /v1/platform/tenants:
     get:
