@@ -320,7 +320,7 @@ def browse(page, view, a, box, reader, sender, base):
     page.get_by_role("heading", name="Open tracking").scroll_into_view_if_needed()
     view.show("mailbox-opens-on")
     page.set_viewport_size({"width": 390, "height": 780})
-    page.get_by_role("heading", name="Open tracking").scroll_into_view_if_needed()
+    page.get_by_role("heading", name="Open tracking").evaluate("e => e.scrollIntoView()")
     view.show("mailbox-opens-on", size=(390, 780))
     page.set_viewport_size({"width": 1280, "height": 820})
     page.get_by_role("button", name="Turn off open tracking").click()
