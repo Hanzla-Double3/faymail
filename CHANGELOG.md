@@ -2,6 +2,15 @@
 
 Each release's notes are on its [GitHub release](https://github.com/Hanzla-Double3/faymail/releases). This file records what those pages cannot.
 
+## 0.1.31
+
+Fixes for hosted servers. No migration.
+
+- `compose.prod.yaml` passes the settings of 0.1.30's public pages (`FAY_INDEX`, `FAY_OWNER_NAME`, `FAY_OWNER_URL`, `FAY_SUPPORT_EMAIL`, `FAY_HOME_NOTE`) and Domain Connect (`FAY_DOMAIN_CONNECT_*`) to the API. In `.env` they had no effect before. Remove any override you added for them.
+- With the free allowance off, the public pages, `llms.txt` and `GET /v1/info` no longer mention a free plan: cards called Free or priced at zero are left out. A single plan card has its own layout.
+- `FAY_OWNER_NAME` works without `FAY_OWNER_URL`, as plain text.
+- Public and unsubscribe pages send `Cache-Control: no-transform`, so Cloudflare's email obfuscation leaves the addresses on them readable.
+
 ## 0.1.30
 
 Public pages for hosted mode ([Phase 34](PHASES.md)): the home page is complete without JavaScript, `/pricing`, `/docs` and `/self-hosting` are new, and each has a title, description, canonical address, share image and structured data. **Every response now tells search engines not to index it unless `FAY_INDEX=on`**, so a hosted service that wants to be found must set it. `FAY_OWNER_NAME`, `FAY_OWNER_URL`, `FAY_SUPPORT_EMAIL` and `FAY_HOME_NOTE` are optional. A proxy that forwards only listed paths needs the new ones, with `/robots.txt`, `/sitemap.xml`, `/llms.txt`, `/openapi.yaml` and the `.png` files.

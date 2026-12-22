@@ -71,6 +71,22 @@ pub(super) fn token_digest(token: &str) -> Result<Vec<u8>, Error> {
     Ok(Sha256::digest(token.as_bytes()).to_vec())
 }
 
+/// A plan card for the free allowance: it is called free or costs nothing.
+/// A card for the trial costs nothing either, and stays while there are trials.
+fn free_card(card: &Value, trials: bool) -> bool {
+    let text = |key: &str| card[key].as_str().unwrap_or_default().to_lowercase();
+    let (name, price) = (text("name"), text("price"));
+    if trials && name.contains("trial") {
+        return false;
+    }
+    let free = |text: &str| {
+        text.split(|c: char| !c.is_alphanumeric())
+            .any(|w| w == "free")
+    };
+    let mut digits = price.chars().filter(char::is_ascii_digit).peekable();
+    free(&name) || free(&price) || (digits.peek().is_some() && digits.all(|d| d == '0'))
+}
+
 /// Public facts for the product page and the sign-in screen.
 pub(super) async fn info(State(app): State<App>) -> Reply {
     Ok(Json(public_info(&app).await?))
@@ -94,12 +110,17 @@ pub(super) async fn public_info(app: &App) -> Result<Value, sqlx::Error> {
             "monthly_recipients":settings[format!("{prefix}_monthly_recipients")]})
     };
     let trial_days = settings["trial_days"].as_i64().unwrap_or(0);
+    let free = settings["free_enabled"] == true;
+    let mut plans = settings["plans"].clone();
+    if let (false, Some(cards)) = (free, plans.as_array_mut()) {
+        cards.retain(|card| !free_card(card, trial_days > 0));
+    }
     Ok(json!({
         "mode":"saas","name":app.site.name,"imap":imap,"key_signin":app.site.key_signin,
         "signups_open":settings["signups_open"],"trial_days":trial_days,
         "trial":(trial_days > 0).then(|| allowance("trial")),
-        "free":settings["free_enabled"].as_bool().unwrap_or(false).then(|| allowance("free")),
-        "plans":settings["plans"],"plans_note":settings["plans_note"],"legal_links":settings["legal_links"],
+        "free":free.then(|| allowance("free")),
+        "plans":plans,"plans_note":settings["plans_note"],"legal_links":settings["legal_links"],
     }))
 }
 
@@ -469,5 +490,30 @@ mod tests {
         assert!(token_digest("fl_00").is_err());
         let (token, digest) = new_token();
         assert_eq!(token_digest(&token).ok(), Some(digest));
+    }
+
+    #[test]
+    fn free_cards_are_told_from_paid_ones_and_trials() {
+        let free = |name: &str, price: &str, trials| {
+            free_card(&json!({"name":name,"price":price}), trials)
+        };
+        for (name, price) in [
+            ("Free", "$0"),
+            ("Starter", "€0.00"),
+            ("Starter", "Free"),
+            ("Free forever", ""),
+        ] {
+            assert!(free(name, price, true), "{name} {price}");
+        }
+        for (name, price) in [
+            ("Business", "$3"),
+            ("Team", "$10"),
+            ("Tiny", "$0.50"),
+            ("Custom", ""),
+            ("Freelance", "$5"),
+        ] {
+            assert!(!free(name, price, true), "{name} {price}");
+        }
+        assert!(!free("Free trial", "$0", true) && free("Free trial", "$0", false));
     }
 }
