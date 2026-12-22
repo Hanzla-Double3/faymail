@@ -355,7 +355,12 @@ pub async fn after_restore() -> Result<()> {
     .execute(&mut *tx)
     .await?
     .rows_affected();
-    sqlx::query("UPDATE mailboxes SET last_email_id=last_email_id+$1")
+    // UIDNEXT jumps too, so mail apps see that the folders changed.
+    sqlx::query("UPDATE mailboxes SET last_email_id=last_email_id+$1,inbox_uid=inbox_uid+$1")
+        .bind(CURSOR_GAP)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("UPDATE folders SET last_uid=last_uid+$1")
         .bind(CURSOR_GAP)
         .execute(&mut *tx)
         .await?;

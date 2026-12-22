@@ -229,12 +229,24 @@ function mailbox(key, box, d, { base, call, change, signIn }) {
       }),
       save: ({ mode, url }) => saveNotify(mode === "webhook" ? { mode, url: url.trim() } : { mode }) }), shown),
     keys,
+    sentSection(box, path, change),
     d.access?.imap && imapSection(box, d, { call, change, settings }),
     section("Storage", null, form({ action: "Save limit",
       fields: [field({ label: "Storage limit in MB", name: "mb", type: "number", min: "0.01", step: "any", value: toMb(box.quota_bytes),
         hint: `Using ${bytes(box.used_bytes)}. Leave empty to share the tenant limit.` })],
       save: ({ mb }) => change("Storage limit saved", ...settings(box.active, toBytes(mb, box.quota_bytes))) })),
     toggle) };
+}
+
+/** Copies of API sends in the Sent folder. Mail apps save their own. */
+function sentSection(box, path, change) {
+  const keep = (on) => change(on ? "Copies are kept in Sent" : "Copies are no longer kept", "PUT", path,
+    { active: box.active, quota_bytes: box.quota_bytes, keep_sent: on });
+  return box.keep_sent
+    ? section("Sent folder", "A copy of each message the API sends from this address goes to its Sent folder, where the inbox and mail apps show it. Copies count toward storage and are skipped when it is full.",
+      button("Stop keeping copies", () => keep(false)))
+    : section("Sent folder", "Messages the API sends from this address are not copied to its Sent folder. Mail apps keep their own copies either way.",
+      button("Keep copies in Sent", () => keep(true)));
 }
 
 /** Mail apps sign in with the address and a password made for mail apps only. */
@@ -258,7 +270,7 @@ function imapSection(box, d, { call, change, settings }) {
         ? "Enter it as the password for both incoming and outgoing mail in your app now. It is not shown again, and it works only in mail apps for this mailbox."
         : "Enter it as the password in your app now. It is not shown again. It can read this mailbox but not send." }));
   };
-  return section("Mail apps", "Apps see one INBOX. Deleting a message there removes it for every app and the API.",
+  return section("Mail apps", "Apps see the INBOX and its folders. Deleting a message removes it for every app and the API.",
     h("h3", { class: "text-[13px] font-medium" }, "Incoming mail (IMAP)"),
     list(row("Server", server.host, true), row("Port", String(server.port)), row("Security", security(server.tls))),
     outgoing && h("h3", { class: "text-[13px] font-medium" }, "Outgoing mail (SMTP)"),

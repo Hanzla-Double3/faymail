@@ -1,8 +1,7 @@
-//! One IMAP connection. FayMail has a single INBOX per mailbox, so there are
-//! no folders, uploads or copies. Flags and deletions are stored and shared
-//! with every other session of the mailbox.
+//! One IMAP connection. A mailbox has the INBOX and folders. Flags and
+//! deletions are stored and shared with every other session of the mailbox.
 use super::{
-    Shared, mime,
+    Shared, folders, mime,
     proto::{self, Command, Item, Key, Parser, Read, STAR, Set, StoreMode, flag_list},
 };
 use crate::{db, storage::Object};
@@ -27,7 +26,7 @@ const INACTIVE: Duration = Duration::from_secs(31 * 60);
 /// How often a session confirms that its key and mailbox still allow it.
 const RECHECK: Duration = Duration::from_secs(60);
 const PRE_CAPS: &str = "IMAP4rev1 LITERAL- SASL-IR ID ENABLE AUTH=PLAIN";
-const CAPS: &str = "IMAP4rev1 LITERAL- ID ENABLE IDLE NAMESPACE UNSELECT UIDPLUS";
+const CAPS: &str = "IMAP4rev1 LITERAL- ID ENABLE IDLE NAMESPACE UNSELECT UIDPLUS MOVE SPECIAL-USE";
 const FLAGS: &str = "(\\Seen \\Answered \\Flagged \\Deleted \\Draft)";
 
 struct Login {
@@ -38,6 +37,8 @@ struct Login {
 }
 
 struct View {
+    /// None: the INBOX.
+    folder: Option<Uuid>,
     read_only: bool,
     uids: Vec<u32>,
     flags: Vec<u8>,
@@ -58,6 +59,26 @@ fn ok(text: &str) -> Result<Reply> {
 }
 fn no(text: &str) -> Result<Reply> {
     Ok(Reply::No(text.into()))
+}
+
+/// A folder found by name. `id` None is the INBOX.
+struct Folder {
+    id: Option<Uuid>,
+    name: String,
+    special: Option<String>,
+    validity: i32,
+    last: i64,
+}
+
+/// Messages of one folder: `$2` is the mailbox and `$3` the folder.
+const IN_FOLDER: &str = "tenant_id=$1 AND mailbox_id=$2 AND folder_id IS NOT DISTINCT FROM $3";
+
+/// A set of UIDs as IMAP writes it, for COPYUID and APPENDUID.
+fn uid_list(uids: &[i64]) -> String {
+    uids.iter()
+        .map(i64::to_string)
+        .collect::<Vec<_>>()
+        .join(",")
 }
 
 /// email_id, size, object, backend, checksum, date, epoch.
@@ -122,7 +143,10 @@ where
                 Ok(Ok(Read::Closed)) => return Ok(()),
                 Ok(Ok(Read::TooBig(buf))) => {
                     let tag = Parser::new(&buf).tag().unwrap_or_else(|_| "*".into());
-                    let line = format!("{tag} NO [TOOBIG] FayMail stores no uploads over IMAP\r\n");
+                    let line = format!(
+                        "{tag} NO [TOOBIG] Messages over {} MiB cannot be uploaded\r\n",
+                        proto::MAX_APPEND >> 20
+                    );
                     s.send(line.as_bytes()).await?;
                     continue;
                 }
@@ -564,34 +588,22 @@ where
             Command::Select(name, read_only) => {
                 self.view = None;
                 self.changes = None;
-                if !name.eq_ignore_ascii_case(b"INBOX") {
-                    return no("[NONEXISTENT] FayMail has only the INBOX");
+                match self.find(&name).await? {
+                    Some(folder) => self.select(folder, read_only).await,
+                    None => no("[NONEXISTENT] No such folder"),
                 }
-                self.select(read_only).await
             }
-            Command::Create | Command::Delete | Command::Rename => {
-                no("[CANNOT] FayMail has only the INBOX")
-            }
-            Command::Subscribe(name, _) if name.eq_ignore_ascii_case(b"INBOX") => ok("Completed"),
-            Command::Subscribe(..) => no("[NONEXISTENT] FayMail has only the INBOX"),
-            Command::List(reference, pattern, lsub) => {
-                let word = if lsub { "LSUB" } else { "LIST" };
-                if pattern.is_empty() && !lsub {
-                    self.write(b"* LIST (\\Noselect) \"/\" \"\"\r\n").await?;
-                } else if proto::matches(&[reference, pattern].concat(), b"INBOX") {
-                    self.write(format!("* {word} (\\HasNoChildren) \"/\" INBOX\r\n").as_bytes())
-                        .await?;
-                }
-                ok("Completed")
-            }
-            Command::Status(name, items) => {
-                if !name.eq_ignore_ascii_case(b"INBOX") {
-                    return no("[NONEXISTENT] FayMail has only the INBOX");
-                }
-                self.status(&items).await
-            }
-            Command::Append => no("[CANNOT] FayMail stores no uploads over IMAP"),
-            _ if !selected => Ok(Reply::Bad("Select the INBOX first".into())),
+            Command::Create(name) => self.create(&name).await,
+            Command::Delete(name) => self.delete(&name).await,
+            Command::Rename(from, to) => self.rename(&from, &to).await,
+            Command::Subscribe(name, on) => self.subscribe(&name, on).await,
+            Command::List(reference, pattern, lsub) => self.list(&reference, &pattern, lsub).await,
+            Command::Status(name, items) => match self.find(&name).await? {
+                Some(folder) => self.status(folder, &items).await,
+                None => no("[NONEXISTENT] No such folder"),
+            },
+            Command::Append(name, flags, date, raw) => self.append(&name, flags, date, raw).await,
+            _ if !selected => Ok(Reply::Bad("Select a folder first".into())),
             Command::Close => {
                 if writable {
                     self.expunge(None, false).await?;
@@ -605,8 +617,8 @@ where
                 self.changes = None;
                 ok("Completed")
             }
-            Command::Expunge(_) | Command::Store(..) if !writable => {
-                no("[READ-ONLY] The INBOX was opened read-only")
+            Command::Expunge(_) | Command::Store(..) | Command::Copy(.., true) if !writable => {
+                no("[READ-ONLY] The folder was opened read-only")
             }
             Command::Expunge(set) => {
                 self.expunge(set, true).await?;
@@ -617,10 +629,7 @@ where
             Command::Store(uid, set, mode, silent, bits) => {
                 self.store(uid, &set, mode, silent, bits).await
             }
-            Command::Copy(_, name) if name.eq_ignore_ascii_case(b"INBOX") => {
-                no("[CANNOT] The message is already in the INBOX")
-            }
-            Command::Copy(..) => no("[TRYCREATE] FayMail has only the INBOX"),
+            Command::Copy(uid, set, name, mov) => self.copy(uid, &set, &name, mov).await,
             Command::Idle | Command::Authenticate(..) => {
                 Ok(Reply::Bad("Unexpected command".into()))
             }
@@ -633,27 +642,73 @@ where
         Ok(reply)
     }
 
-    async fn select(&mut self, read_only: bool) -> Result<Reply> {
+    fn ids(&self) -> (Uuid, Uuid) {
         let login = self.login.as_ref().expect("logged in");
-        let (tenant, mailbox) = (login.tenant, login.mailbox);
+        (login.tenant, login.mailbox)
+    }
+
+    /// The folder a name refers to.
+    async fn find(&self, name: &[u8]) -> Result<Option<Folder>> {
+        let (tenant, mailbox) = self.ids();
+        let mut tx = self.tx().await?;
+        let found = if folders::is_inbox(name) {
+            let (validity, last): (i32, i64) = sqlx::query_as(
+                "SELECT uid_validity,inbox_uid FROM mailboxes WHERE tenant_id=$1 AND mailbox_id=$2",
+            )
+            .bind(tenant)
+            .bind(mailbox)
+            .fetch_one(&mut *tx)
+            .await?;
+            Some(Folder {
+                id: None,
+                name: "INBOX".into(),
+                special: None,
+                validity,
+                last,
+            })
+        } else {
+            let row: Option<(Uuid, String, Option<String>, i32, i64)> = sqlx::query_as(
+                "SELECT folder_id,name,special,uid_validity,last_uid FROM folders
+                WHERE tenant_id=$1 AND mailbox_id=$2 AND lower(name)=lower($3)",
+            )
+            .bind(tenant)
+            .bind(mailbox)
+            .bind(String::from_utf8_lossy(name).as_ref())
+            .fetch_optional(&mut *tx)
+            .await?;
+            row.map(|(id, name, special, validity, last)| Folder {
+                id: Some(id),
+                name,
+                special,
+                validity,
+                last,
+            })
+        };
+        tx.commit().await?;
+        Ok(found)
+    }
+
+    async fn select(&mut self, folder: Folder, read_only: bool) -> Result<Reply> {
+        let (tenant, mailbox) = self.ids();
         self.changes = Some(self.shared.changes.subscribe());
         let mut tx = self.tx().await?;
-        let (validity, last, modseq): (i32, i64, i64) = sqlx::query_as(
-            "SELECT uid_validity,last_email_id,modseq FROM mailboxes WHERE tenant_id=$1 AND mailbox_id=$2",
-        )
+        let modseq: i64 =
+            sqlx::query_scalar("SELECT modseq FROM mailboxes WHERE tenant_id=$1 AND mailbox_id=$2")
+                .bind(tenant)
+                .bind(mailbox)
+                .fetch_one(&mut *tx)
+                .await?;
+        let rows: Vec<(i64, i16)> = sqlx::query_as(&format!(
+            "SELECT email_id,flags FROM mail WHERE {IN_FOLDER} AND state='ready' ORDER BY email_id"
+        ))
         .bind(tenant)
         .bind(mailbox)
-        .fetch_one(&mut *tx)
-        .await?;
-        let rows: Vec<(i64, i16)> = sqlx::query_as(
-            "SELECT email_id,flags FROM mail WHERE tenant_id=$1 AND mailbox_id=$2 AND state='ready' ORDER BY email_id",
-        )
-        .bind(tenant)
-        .bind(mailbox)
+        .bind(folder.id)
         .fetch_all(&mut *tx)
         .await?;
         tx.commit().await?;
         let view = View {
+            folder: folder.id,
             read_only,
             uids: rows.iter().map(|r| r.0 as u32).collect(),
             flags: rows.iter().map(|r| r.1 as u8).collect(),
@@ -669,30 +724,28 @@ where
             text += &format!("* OK [UNSEEN {}] First unseen\r\n", i + 1);
         }
         text += &format!(
-            "* OK [UIDVALIDITY {validity}] UIDs valid\r\n* OK [UIDNEXT {}] Predicted next UID\r\n",
-            last + 1
+            "* OK [UIDVALIDITY {}] UIDs valid\r\n* OK [UIDNEXT {}] Predicted next UID\r\n",
+            folder.validity,
+            folder.last + 1
         );
         self.view = Some(view);
         self.write(text.as_bytes()).await?;
         ok(if read_only {
-            "[READ-ONLY] INBOX selected"
+            "[READ-ONLY] Folder selected"
         } else {
-            "[READ-WRITE] INBOX selected"
+            "[READ-WRITE] Folder selected"
         })
     }
 
-    async fn status(&mut self, items: &[String]) -> Result<Reply> {
-        let login = self.login.as_ref().expect("logged in");
-        let (tenant, mailbox) = (login.tenant, login.mailbox);
+    async fn status(&mut self, folder: Folder, items: &[String]) -> Result<Reply> {
+        let (tenant, mailbox) = self.ids();
         let mut tx = self.tx().await?;
-        let (validity, last, messages, unseen): (i32, i64, i64, i64) = sqlx::query_as(
-            "SELECT uid_validity,last_email_id,
-            (SELECT count(*) FROM mail x WHERE x.tenant_id=m.tenant_id AND x.mailbox_id=m.mailbox_id AND state='ready'),
-            (SELECT count(*) FROM mail x WHERE x.tenant_id=m.tenant_id AND x.mailbox_id=m.mailbox_id AND state='ready' AND flags&1=0)
-            FROM mailboxes m WHERE tenant_id=$1 AND mailbox_id=$2",
-        )
+        let (messages, unseen): (i64, i64) = sqlx::query_as(&format!(
+            "SELECT count(*),count(*) FILTER (WHERE flags&1=0) FROM mail WHERE {IN_FOLDER} AND state='ready'"
+        ))
         .bind(tenant)
         .bind(mailbox)
+        .bind(folder.id)
         .fetch_one(&mut *tx)
         .await?;
         tx.commit().await?;
@@ -701,24 +754,29 @@ where
             let value = match item.as_str() {
                 "MESSAGES" => messages,
                 "RECENT" => 0,
-                "UIDNEXT" => last + 1,
-                "UIDVALIDITY" => validity as i64,
+                "UIDNEXT" => folder.last + 1,
+                "UIDVALIDITY" => folder.validity as i64,
                 "UNSEEN" => unseen,
                 _ => return Ok(Reply::Bad("Unknown status item".into())),
             };
             values.push(format!("{item} {value}"));
         }
-        self.write(format!("* STATUS INBOX ({})\r\n", values.join(" ")).as_bytes())
-            .await?;
+        let mut out = b"* STATUS ".to_vec();
+        proto::string(&mut out, folder.name.as_bytes());
+        out.extend_from_slice(format!(" ({})\r\n", values.join(" ")).as_bytes());
+        self.write(&out).await?;
         ok("Completed")
     }
 
     /// Brings the view up to date with the database.
     async fn refresh(&mut self, expunge: bool) -> Result<()> {
-        let login = self.login.as_ref().expect("logged in");
-        let (tenant, mailbox) = (login.tenant, login.mailbox);
+        let (tenant, mailbox) = self.ids();
         let view = self.view.as_ref().expect("selected");
-        let (max, since) = (view.uids.last().copied().unwrap_or(0), view.modseq);
+        let (max, since, folder) = (
+            view.uids.last().copied().unwrap_or(0),
+            view.modseq,
+            view.folder,
+        );
         let mut tx = self.tx().await?;
         let modseq: i64 =
             sqlx::query_scalar("SELECT modseq FROM mailboxes WHERE tenant_id=$1 AND mailbox_id=$2")
@@ -726,20 +784,22 @@ where
                 .bind(mailbox)
                 .fetch_one(&mut *tx)
                 .await?;
-        let changed: Vec<(i64, i16, String)> = sqlx::query_as(
-            "SELECT email_id,flags,state FROM mail WHERE tenant_id=$1 AND mailbox_id=$2 AND modseq>$3 AND email_id<=$4",
-        )
+        let changed: Vec<(i64, i16, String)> = sqlx::query_as(&format!(
+            "SELECT email_id,flags,state FROM mail WHERE {IN_FOLDER} AND modseq>$4 AND email_id<=$5"
+        ))
         .bind(tenant)
         .bind(mailbox)
+        .bind(folder)
         .bind(since)
         .bind(max as i64)
         .fetch_all(&mut *tx)
         .await?;
-        let added: Vec<(i64, i16)> = sqlx::query_as(
-            "SELECT email_id,flags FROM mail WHERE tenant_id=$1 AND mailbox_id=$2 AND state='ready' AND email_id>$3 ORDER BY email_id",
-        )
+        let added: Vec<(i64, i16)> = sqlx::query_as(&format!(
+            "SELECT email_id,flags FROM mail WHERE {IN_FOLDER} AND state='ready' AND email_id>$4 ORDER BY email_id"
+        ))
         .bind(tenant)
         .bind(mailbox)
+        .bind(folder)
         .bind(max as i64)
         .fetch_all(&mut *tx)
         .await?;
@@ -853,18 +913,16 @@ where
         ok("Completed")
     }
 
-    /// Removes messages marked deleted, within `set` when given. Their quota
-    /// is returned at once and their stored copies are deleted afterwards.
-    async fn expunge(&mut self, set: Option<Set>, report: bool) -> Result<()> {
-        let login = self.login.as_ref().expect("logged in");
-        let (tenant, mailbox) = (login.tenant, login.mailbox);
-        let view = self.view.as_ref().expect("selected");
-        let only: Option<Vec<i64>> = set.map(|s| {
-            resolve(view, &s, true)
-                .into_iter()
-                .map(|i| view.uids[i] as i64)
-                .collect()
-        });
+    /// Removes messages of a folder: those marked deleted, or all when
+    /// `any`, within `only` when given. Their quota is returned at once and
+    /// their stored copies are deleted afterwards. Returns the UIDs removed.
+    async fn discard(
+        &self,
+        folder: Option<Uuid>,
+        only: Option<&[i64]>,
+        any: bool,
+    ) -> Result<Vec<i64>> {
+        let (tenant, mailbox) = self.ids();
         let mut tx = self.tx().await?;
         sqlx::query("SELECT 1 FROM tenants WHERE tenant_id=$1 FOR UPDATE")
             .bind(tenant)
@@ -877,15 +935,17 @@ where
         .bind(mailbox)
         .fetch_one(&mut *tx)
         .await?;
-        let removed: Vec<(i64, i64, Uuid, String)> = sqlx::query_as(
-            "UPDATE mail SET state='removing',modseq=$3 WHERE tenant_id=$1 AND mailbox_id=$2 AND state='ready'
-            AND flags&8<>0 AND ($4::bigint[] IS NULL OR email_id=ANY($4))
-            RETURNING email_id,size_bytes,object_id,backend",
-        )
+        let removed: Vec<(i64, i64, Uuid, String)> = sqlx::query_as(&format!(
+            "UPDATE mail SET state='removing',modseq=$4 WHERE {IN_FOLDER} AND state='ready'
+            AND ($6 OR flags&8<>0) AND ($5::bigint[] IS NULL OR email_id=ANY($5))
+            RETURNING email_id,size_bytes,object_id,backend"
+        ))
         .bind(tenant)
         .bind(mailbox)
+        .bind(folder)
         .bind(modseq)
-        .bind(&only)
+        .bind(only)
+        .bind(any)
         .fetch_all(&mut *tx)
         .await?;
         let bytes: i64 = removed.iter().map(|r| r.1).sum();
@@ -927,8 +987,23 @@ where
             .await?;
             tx.commit().await?;
         }
+        Ok(removed.iter().map(|r| r.0).collect())
+    }
+
+    /// Removes messages marked deleted in the selected folder, within `set`
+    /// when given.
+    async fn expunge(&mut self, set: Option<Set>, report: bool) -> Result<()> {
+        let view = self.view.as_ref().expect("selected");
+        let folder = view.folder;
+        let only: Option<Vec<i64>> = set.map(|s| {
+            resolve(view, &s, true)
+                .into_iter()
+                .map(|i| view.uids[i] as i64)
+                .collect()
+        });
+        let removed = self.discard(folder, only.as_deref(), false).await?;
         let view = self.view.as_mut().expect("selected");
-        view.gone.extend(removed.iter().map(|r| r.0 as u32));
+        view.gone.extend(removed.iter().map(|u| *u as u32));
         if report {
             self.refresh(true).await?;
         } else {
@@ -942,6 +1017,335 @@ where
         Ok(())
     }
 
+    /// Creates the levels above a name that do not exist yet.
+    async fn ensure_parents(&self, tx: &mut db::Tx, name: &str) -> Result<()> {
+        let (tenant, mailbox) = self.ids();
+        for parent in folders::parents(name) {
+            sqlx::query(
+                "INSERT INTO folders(tenant_id,mailbox_id,name) SELECT $1,$2,$3
+                WHERE NOT EXISTS (SELECT 1 FROM folders WHERE tenant_id=$1 AND mailbox_id=$2 AND lower(name)=lower($3))",
+            )
+            .bind(tenant)
+            .bind(mailbox)
+            .bind(parent)
+            .execute(&mut **tx)
+            .await?;
+        }
+        Ok(())
+    }
+
+    async fn create(&mut self, name: &[u8]) -> Result<Reply> {
+        // A trailing "/" only says that folders may go inside.
+        let name = name.strip_suffix(b"/").unwrap_or(name);
+        if folders::is_inbox(name) {
+            return no("[ALREADYEXISTS] The INBOX exists");
+        }
+        if !folders::valid(name) {
+            return no("[CANNOT] Use a name without * or %, with nothing inside the INBOX");
+        }
+        let name = String::from_utf8_lossy(name).into_owned();
+        let (tenant, mailbox) = self.ids();
+        let mut tx = self.tx().await?;
+        let (count, exists): (i64, bool) = sqlx::query_as(
+            "SELECT count(*),bool_or(lower(name)=lower($3)) IS TRUE FROM folders WHERE tenant_id=$1 AND mailbox_id=$2",
+        )
+        .bind(tenant)
+        .bind(mailbox)
+        .bind(&name)
+        .fetch_one(&mut *tx)
+        .await?;
+        if exists {
+            return no("[ALREADYEXISTS] A folder with this name exists");
+        }
+        if count + folders::parents(&name).len() as i64 >= folders::MAX_FOLDERS {
+            return no("[LIMIT] Too many folders");
+        }
+        self.ensure_parents(&mut tx, &name).await?;
+        sqlx::query("INSERT INTO folders(tenant_id,mailbox_id,name) VALUES($1,$2,$3)")
+            .bind(tenant)
+            .bind(mailbox)
+            .bind(&name)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        ok("Created")
+    }
+
+    async fn delete(&mut self, name: &[u8]) -> Result<Reply> {
+        if folders::is_inbox(name) {
+            return no("[CANNOT] The INBOX cannot be deleted");
+        }
+        let Some(folder) = self.find(name).await? else {
+            return no("[NONEXISTENT] No such folder");
+        };
+        if folder.special.is_some() {
+            return no("[CANNOT] Sent, Drafts, Archive, Junk and Trash cannot be deleted");
+        }
+        let (tenant, mailbox) = self.ids();
+        let mut tx = self.tx().await?;
+        sqlx::query("SELECT 1 FROM tenants WHERE tenant_id=$1 FOR UPDATE")
+            .bind(tenant)
+            .execute(&mut *tx)
+            .await?;
+        let names: Vec<String> =
+            sqlx::query_scalar("SELECT name FROM folders WHERE tenant_id=$1 AND mailbox_id=$2")
+                .bind(tenant)
+                .bind(mailbox)
+                .fetch_all(&mut *tx)
+                .await?;
+        if names.iter().any(|n| folders::inside(n, &folder.name)) {
+            return no("[CANNOT] Delete the folders inside it first");
+        }
+        // Gone first, so nothing new can be filed into it; then its mail.
+        sqlx::query("DELETE FROM folders WHERE tenant_id=$1 AND mailbox_id=$2 AND folder_id=$3")
+            .bind(tenant)
+            .bind(mailbox)
+            .bind(folder.id)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        self.discard(folder.id, None, true).await?;
+        ok("Deleted")
+    }
+
+    async fn rename(&mut self, from: &[u8], to: &[u8]) -> Result<Reply> {
+        if folders::is_inbox(from) {
+            return no("[CANNOT] The INBOX cannot be renamed");
+        }
+        let to = to.strip_suffix(b"/").unwrap_or(to);
+        if folders::is_inbox(to) {
+            return no("[ALREADYEXISTS] The INBOX exists");
+        }
+        if !folders::valid(to) {
+            return no("[CANNOT] Use a name without * or %, with nothing inside the INBOX");
+        }
+        let Some(folder) = self.find(from).await? else {
+            return no("[NONEXISTENT] No such folder");
+        };
+        if folder.special.is_some() {
+            return no("[CANNOT] Sent, Drafts, Archive, Junk and Trash cannot be renamed");
+        }
+        let to = String::from_utf8_lossy(to).into_owned();
+        if folders::inside(&to, &folder.name) {
+            return no("[CANNOT] A folder cannot go inside itself");
+        }
+        let (tenant, mailbox) = self.ids();
+        let mut tx = self.tx().await?;
+        let names: Vec<String> = sqlx::query_scalar(
+            "SELECT name FROM folders WHERE tenant_id=$1 AND mailbox_id=$2 FOR UPDATE",
+        )
+        .bind(tenant)
+        .bind(mailbox)
+        .fetch_all(&mut *tx)
+        .await?;
+        let moving: Vec<&String> = names
+            .iter()
+            .filter(|n| n.eq_ignore_ascii_case(&folder.name) || folders::inside(n, &folder.name))
+            .collect();
+        let renamed: Vec<String> = moving
+            .iter()
+            .map(|n| format!("{to}{}", &n[folder.name.len()..]))
+            .collect();
+        let clash = names
+            .iter()
+            .any(|n| !moving.contains(&n) && renamed.iter().any(|r| r.eq_ignore_ascii_case(n)));
+        if clash {
+            return no("[ALREADYEXISTS] A folder with this name exists");
+        }
+        if renamed.iter().any(|r| r.len() > 200) {
+            return no("[CANNOT] The new name is too long");
+        }
+        for (old, new) in moving.iter().zip(&renamed) {
+            sqlx::query(
+                "UPDATE folders SET name=$4 WHERE tenant_id=$1 AND mailbox_id=$2 AND name=$3",
+            )
+            .bind(tenant)
+            .bind(mailbox)
+            .bind(old.as_str())
+            .bind(new)
+            .execute(&mut *tx)
+            .await?;
+        }
+        self.ensure_parents(&mut tx, &to).await?;
+        tx.commit().await?;
+        ok("Renamed")
+    }
+
+    async fn subscribe(&mut self, name: &[u8], on: bool) -> Result<Reply> {
+        if folders::is_inbox(name) {
+            return ok("Completed");
+        }
+        let (tenant, mailbox) = self.ids();
+        let mut tx = self.tx().await?;
+        let done = sqlx::query(
+            "UPDATE folders SET subscribed=$4 WHERE tenant_id=$1 AND mailbox_id=$2 AND lower(name)=lower($3)",
+        )
+        .bind(tenant)
+        .bind(mailbox)
+        .bind(String::from_utf8_lossy(name).as_ref())
+        .bind(on)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+        tx.commit().await?;
+        if done == 0 {
+            return no("[NONEXISTENT] No such folder");
+        }
+        ok("Completed")
+    }
+
+    async fn list(&mut self, reference: &[u8], pattern: &[u8], lsub: bool) -> Result<Reply> {
+        let word = if lsub { "LSUB" } else { "LIST" };
+        if pattern.is_empty() && !lsub {
+            self.write(b"* LIST (\\Noselect) \"/\" \"\"\r\n").await?;
+            return ok("Completed");
+        }
+        let (tenant, mailbox) = self.ids();
+        let mut tx = self.tx().await?;
+        let mut all: Vec<(String, Option<String>, bool)> = sqlx::query_as(
+            "SELECT name,special,subscribed FROM folders WHERE tenant_id=$1 AND mailbox_id=$2 ORDER BY lower(name)",
+        )
+        .bind(tenant)
+        .bind(mailbox)
+        .fetch_all(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        all.insert(0, ("INBOX".into(), None, true));
+        let full = [reference, pattern].concat();
+        let mut out = Vec::new();
+        for (name, special, subscribed) in &all {
+            if (lsub && !subscribed) || !proto::matches(&full, name.as_bytes()) {
+                continue;
+            }
+            let children = all.iter().any(|(n, ..)| folders::inside(n, name));
+            let mut attrs = vec![if children {
+                "\\HasChildren"
+            } else {
+                "\\HasNoChildren"
+            }];
+            if let Some(special) = special {
+                attrs.push(folders::attribute(special));
+            }
+            out.extend_from_slice(format!("* {word} ({}) \"/\" ", attrs.join(" ")).as_bytes());
+            proto::string(&mut out, name.as_bytes());
+            out.extend_from_slice(b"\r\n");
+        }
+        self.write(&out).await?;
+        ok("Completed")
+    }
+
+    async fn append(
+        &mut self,
+        name: &[u8],
+        flags: u8,
+        date: Option<i64>,
+        raw: Vec<u8>,
+    ) -> Result<Reply> {
+        let Some(folder) = self.find(name).await? else {
+            return no("[TRYCREATE] No such folder");
+        };
+        if raw.is_empty() {
+            return Ok(Reply::Bad("Empty message".into()));
+        }
+        let (tenant, mailbox) = self.ids();
+        let shared = self.shared.clone();
+        let filed = crate::inbox::file(
+            &shared.pool,
+            &shared.store,
+            tenant,
+            mailbox,
+            folder.id,
+            &raw,
+            flags,
+            date,
+        )
+        .await?;
+        match filed {
+            Some(uid) => ok(&format!("[APPENDUID {} {uid}] Appended", folder.validity)),
+            None => no("[OVERQUOTA] Not enough storage for this message"),
+        }
+    }
+
+    /// COPY, or MOVE when `mov`: each message is stored again in the target.
+    /// A copy that cannot finish removes what it made.
+    async fn copy(&mut self, uid: bool, set: &Set, name: &[u8], mov: bool) -> Result<Reply> {
+        let Some(target) = self.find(name).await? else {
+            return no("[TRYCREATE] No such folder");
+        };
+        let view = self.view.as_ref().expect("selected");
+        let source = view.folder;
+        if mov && target.id == source {
+            return no("[CANNOT] The messages are already in this folder");
+        }
+        let picked: Vec<(i64, u8)> = resolve(view, set, uid)
+            .into_iter()
+            .map(|i| (view.uids[i] as i64, view.flags[i]))
+            .collect();
+        if picked.is_empty() {
+            return ok("No messages");
+        }
+        let ids: Vec<i64> = picked.iter().map(|p| p.0).collect();
+        let rows = self.rows(&ids).await?;
+        let (tenant, mailbox) = self.ids();
+        let shared = self.shared.clone();
+        let (mut from, mut made) = (Vec::new(), Vec::new());
+        let mut problem = None;
+        for (u, flags) in &picked {
+            // Removed meanwhile: its EXPUNGE comes with a later command.
+            let Some(row) = rows.get(&(*u as u32)) else {
+                continue;
+            };
+            let Some(raw) = self.raw(row).await else {
+                problem = Some("[UNAVAILABLE] Some messages could not be read. Try again later");
+                break;
+            };
+            match crate::inbox::file(
+                &shared.pool,
+                &shared.store,
+                tenant,
+                mailbox,
+                target.id,
+                &raw,
+                *flags,
+                Some(row.epoch),
+            )
+            .await?
+            {
+                Some(new) => {
+                    from.push(*u);
+                    made.push(new);
+                }
+                None => {
+                    problem = Some("[OVERQUOTA] Not enough storage to copy these messages");
+                    break;
+                }
+            }
+        }
+        if let Some(problem) = problem {
+            self.discard(target.id, Some(&made), true).await?;
+            return no(problem);
+        }
+        if from.is_empty() {
+            return ok("No messages");
+        }
+        let code = format!(
+            "[COPYUID {} {} {}]",
+            target.validity,
+            uid_list(&from),
+            uid_list(&made)
+        );
+        if !mov {
+            return ok(&format!("{code} Copied"));
+        }
+        let removed = self.discard(source, Some(&from), true).await?;
+        self.write(format!("* OK {code} Moved\r\n").as_bytes())
+            .await?;
+        let view = self.view.as_mut().expect("selected");
+        view.gone.extend(removed.iter().map(|u| *u as u32));
+        self.refresh(true).await?;
+        ok("Done")
+    }
+
     async fn rows(&self, uids: &[i64]) -> Result<HashMap<u32, Row>> {
         let login = self.login.as_ref().expect("logged in");
         let mut out = HashMap::new();
@@ -949,7 +1353,8 @@ where
             let mut tx = self.tx().await?;
             let found: Vec<RowRecord> = sqlx::query_as(
                 "SELECT email_id,size_bytes,object_id,backend,checksum,
-                to_char(received_at AT TIME ZONE 'UTC','DD-Mon-YYYY HH24:MI:SS'),extract(epoch FROM received_at)::bigint
+                to_char(coalesce(internal_date,received_at) AT TIME ZONE 'UTC','DD-Mon-YYYY HH24:MI:SS'),
+                floor(extract(epoch FROM coalesce(internal_date,received_at)))::bigint
                 FROM mail WHERE tenant_id=$1 AND mailbox_id=$2 AND email_id=ANY($3) AND state='ready'",
             )
             .bind(login.tenant)
@@ -1243,6 +1648,7 @@ mod tests {
 
     fn view(uids: &[u32]) -> View {
         View {
+            folder: None,
             read_only: false,
             uids: uids.to_vec(),
             flags: vec![0; uids.len()],

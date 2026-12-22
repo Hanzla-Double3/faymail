@@ -63,6 +63,7 @@ fn metadata(raw: &[u8]) -> Value {
             || (!p.is_multipart() && !p.decoded_checked().1.is_empty())
     });
     json!({"from":field(msg.from().and_then(|a|a.first()).and_then(|m|m.address())),
+        "to":field(msg.to().and_then(|a|a.first()).and_then(|m|m.address())),
         "reply_to":field(msg.reply_to().and_then(|a|a.first()).and_then(|m|m.address())),
         "subject":field(msg.subject()),"message_id":field(msg.message_id()),
         "parse_warning":damaged,"attachments":attachments})
@@ -201,6 +202,58 @@ pub async fn keep(
         }
         Ok(status)
     }
+}
+
+/// Stores a message in a folder (None: the INBOX) with the flags and date
+/// given, for a mail app's upload, a copy or a sent copy. Returns its UID, or
+/// None when the account or mailbox is full or the folder has gone.
+#[allow(clippy::too_many_arguments)]
+pub async fn file(
+    pool: &PgPool,
+    store: &Store,
+    tenant: Uuid,
+    mailbox: Uuid,
+    folder: Option<Uuid>,
+    raw: &[u8],
+    flags: u8,
+    date: Option<i64>,
+) -> Result<Option<i64>> {
+    let obj = Object {
+        tenant,
+        mailbox,
+        id: Uuid::new_v4(),
+    };
+    let mut tx = begin(pool, tenant).await?;
+    sqlx::query("INSERT INTO mail(tenant_id,mailbox_id,object_id,backend,size_bytes,checksum,envelope_from,metadata,folder_id,flags,internal_date)
+        VALUES($1,$2,$3,$4,$5,$6,'',$7,$8,$9,to_timestamp($10))")
+        .bind(tenant).bind(mailbox).bind(obj.id).bind(store.name()).bind(raw.len() as i64)
+        .bind(Sha256::digest(raw).to_vec()).bind(metadata(raw)).bind(folder).bind(flags as i16 & 31)
+        .bind(date.map(|d| d as f64)).execute(&mut *tx).await?;
+    tx.commit().await?;
+    // A failed upload leaves an 'uploading' row, which cleanup discards later.
+    store.put(&obj, raw.to_vec()).await?;
+    let mut tx = begin(pool, tenant).await?;
+    if promote(&mut tx, tenant, mailbox, obj.id).await? {
+        let uid: i64 = sqlx::query_scalar(
+            "SELECT email_id FROM mail WHERE tenant_id=$1 AND mailbox_id=$2 AND object_id=$3",
+        )
+        .bind(tenant)
+        .bind(mailbox)
+        .bind(obj.id)
+        .fetch_one(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        return Ok(Some(uid));
+    }
+    sqlx::query("UPDATE mail SET state='discard' WHERE tenant_id=$1 AND mailbox_id=$2 AND object_id=$3 AND state='uploading'")
+        .bind(tenant).bind(mailbox).bind(obj.id).execute(&mut *tx).await?;
+    tx.commit().await?;
+    if store.delete(&obj).await.is_ok() {
+        let mut tx = begin(pool, tenant).await?;
+        forget(&mut tx, &obj).await?;
+        tx.commit().await?;
+    }
+    Ok(None)
 }
 
 pub async fn promote(

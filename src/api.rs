@@ -487,6 +487,7 @@ pub async fn run() -> anyhow::Result<()> {
         )
         .route("/v1/mail", get(mail::list))
         .route("/v1/mail/sync", post(mail::sync))
+        .route("/v1/mail/folders", get(mail::folders))
         .route("/v1/mail/{id}", get(mail::detail))
         .route("/v1/mail/{id}/raw", get(mail::raw))
         .route("/v1/mail/{id}/attachments/{part}", get(mail::attachment))

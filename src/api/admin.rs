@@ -260,6 +260,8 @@ pub(super) struct Settings {
     quota_bytes: Option<i64>,
     /// Omitted keeps the current value.
     imap: Option<bool>,
+    /// Keep copies of API sends in the Sent folder. Omitted keeps the current value.
+    keep_sent: Option<bool>,
 }
 pub(super) async fn update(
     Admin(mut g): Admin,
@@ -270,25 +272,26 @@ pub(super) async fn update(
     if req.imap == Some(true) && app.site.imap.is_none() {
         return Err(IMAP_OFF);
     }
-    let (imap, receives): (bool, bool) = sqlx::query_as(
-        "UPDATE mailboxes SET active=$1,quota_bytes=$2,imap=coalesce($5,imap)
-        WHERE tenant_id=$3 AND mailbox_id=$4 RETURNING imap,receives",
+    let (imap, receives, keep_sent): (bool, bool, bool) = sqlx::query_as(
+        "UPDATE mailboxes SET active=$1,quota_bytes=$2,imap=coalesce($5,imap),keep_sent=coalesce($6,keep_sent)
+        WHERE tenant_id=$3 AND mailbox_id=$4 RETURNING imap,receives,keep_sent",
     )
     .bind(req.active)
     .bind(req.quota_bytes)
     .bind(g.tenant)
     .bind(id)
     .bind(req.imap)
+    .bind(req.keep_sent)
     .fetch_one(&mut *g.tx)
     .await?;
     // The transaction rolls back with the error.
-    if !receives && (imap || req.quota_bytes.is_some()) {
+    if !receives && (imap || keep_sent || req.quota_bytes.is_some()) {
         return Err(SEND_ONLY);
     }
     g.change(
         "mailbox.updated",
         id.to_string(),
-        json!({"mailbox_id":id,"active":req.active,"quota_bytes":req.quota_bytes,"imap":imap}),
+        json!({"mailbox_id":id,"active":req.active,"quota_bytes":req.quota_bytes,"imap":imap,"keep_sent":keep_sent}),
     )
     .await
 }

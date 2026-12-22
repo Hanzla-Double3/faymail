@@ -7,9 +7,10 @@ const UNAVAILABLE: Error = Error(StatusCode::SERVICE_UNAVAILABLE, "mail_storage_
 macro_rules! summary {
     () => {
         "SELECT jsonb_build_object(
-        'id',email_id::text,'from',metadata->'from','subject',metadata->'subject',
-        'received_at',received_at,'has_attachments',jsonb_array_length(metadata->'attachments')>0,
-        'size_bytes',size_bytes,'parse_warning',metadata->'parse_warning')
+        'id',email_id::text,'from',metadata->'from','to',metadata->'to','subject',metadata->'subject',
+        'received_at',coalesce(internal_date,received_at),'has_attachments',jsonb_array_length(metadata->'attachments')>0,
+        'size_bytes',size_bytes,'parse_warning',metadata->'parse_warning','folder_id',folder_id,
+        'seen',flags&1<>0)
         FROM mail WHERE tenant_id=$1 AND mailbox_id=$2 AND state='ready'"
     };
 }
@@ -39,7 +40,7 @@ pub(super) async fn sync(mut g: Grant, Json(request): Json<SyncRequest>) -> Repl
     let after = cursor.parse::<i64>().map_err(|_| INVALID)?;
     let mut rows: Vec<Value> = sqlx::query_scalar(concat!(
         summary!(),
-        " AND email_id>$3 ORDER BY email_id LIMIT $4"
+        " AND folder_id IS NULL AND email_id>$3 ORDER BY email_id LIMIT $4"
     ))
     .bind(g.tenant)
     .bind(mailbox)
@@ -61,6 +62,8 @@ pub(super) async fn sync(mut g: Grant, Json(request): Json<SyncRequest>) -> Repl
 #[serde(deny_unknown_fields)]
 pub(super) struct Page {
     before: Option<i64>,
+    /// A folder from `GET /v1/mail/folders`. Without one, the INBOX.
+    folder: Option<Uuid>,
 }
 
 /// Newest first, for people browsing. Clients that keep a copy use sync.
@@ -68,16 +71,48 @@ pub(super) async fn list(mut g: Grant, Query(page): Query<Page>) -> Reply {
     let mailbox = g.inbox()?;
     let mut rows: Vec<Value> = sqlx::query_scalar(concat!(
         summary!(),
-        " AND email_id<$3 ORDER BY email_id DESC LIMIT 51"
+        " AND folder_id IS NOT DISTINCT FROM $4 AND email_id<$3 ORDER BY email_id DESC LIMIT 51"
     ))
     .bind(g.tenant)
     .bind(mailbox)
     .bind(page.before.unwrap_or(i64::MAX))
+    .bind(page.folder)
     .fetch_all(&mut *g.tx)
     .await?;
     let more = rows.len() > 50;
     rows.truncate(50);
     g.finish(json!({"emails":rows,"has_more":more})).await
+}
+
+/// Folder id (None for the INBOX), name, special use, messages, unseen.
+type FolderRow = (Option<Uuid>, String, Option<String>, i64, i64);
+
+/// The INBOX and the mailbox's folders, with their message counts. Names
+/// are shown decoded; `name` is what mail apps see.
+pub(super) async fn folders(mut g: Grant) -> Reply {
+    let mailbox = g.inbox()?;
+    let rows: Vec<FolderRow> = sqlx::query_as(
+        "SELECT f.folder_id,f.name,f.special,
+            (SELECT count(*) FROM mail m WHERE m.tenant_id=$1 AND m.mailbox_id=$2 AND m.state='ready'
+                AND m.folder_id IS NOT DISTINCT FROM f.folder_id),
+            (SELECT count(*) FROM mail m WHERE m.tenant_id=$1 AND m.mailbox_id=$2 AND m.state='ready'
+                AND m.folder_id IS NOT DISTINCT FROM f.folder_id AND m.flags&1=0)
+        FROM (SELECT NULL::uuid folder_id,'INBOX' name,NULL special,0 o
+              UNION ALL SELECT folder_id,name,special,1 FROM folders WHERE tenant_id=$1 AND mailbox_id=$2) f
+        ORDER BY f.o,lower(f.name)",
+    )
+    .bind(g.tenant)
+    .bind(mailbox)
+    .fetch_all(&mut *g.tx)
+    .await?;
+    let folders: Vec<Value> = rows
+        .into_iter()
+        .map(|(id, name, special, messages, unseen)| {
+            let display = crate::imap::folders::decode(name.as_bytes()).unwrap_or_else(|| name.clone());
+            json!({"id":id,"name":name,"display_name":display,"special":special,"messages":messages,"unseen":unseen})
+        })
+        .collect();
+    g.finish(json!({"folders":folders})).await
 }
 
 #[derive(sqlx::FromRow)]
@@ -92,8 +127,8 @@ async fn load(mut g: Grant, app: &App, id: i64) -> Result<(Value, Vec<u8>), Erro
     let mailbox = g.inbox()?;
     let record: Record = sqlx::query_as(
         "SELECT object_id,backend,checksum,
-        metadata || jsonb_build_object('id',email_id::text,'received_at',received_at,
-        'size_bytes',size_bytes,'envelope_from',envelope_from) AS metadata
+        metadata || jsonb_build_object('id',email_id::text,'received_at',coalesce(internal_date,received_at),
+        'size_bytes',size_bytes,'envelope_from',envelope_from,'folder_id',folder_id) AS metadata
         FROM mail WHERE tenant_id=$1 AND mailbox_id=$2 AND email_id=$3 AND state='ready'",
     )
     .bind(g.tenant)

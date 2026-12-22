@@ -101,6 +101,7 @@ paths:
       summary: List messages, newest first
       parameters:
         - {name: before, in: query, description: Return messages older than this ID., schema: {type: string, pattern: "^[0-9]+$"}}
+        - {name: folder, in: query, description: "A folder ID from GET /v1/mail/folders. Without it, the INBOX.", schema: {type: string, format: uuid}}
       responses:
         "200":
           description: Up to 50 messages
@@ -113,6 +114,39 @@ paths:
                   emails: {type: array, items: {$ref: "#/components/schemas/Summary"}}
                   has_more: {type: boolean}
         default: {$ref: "#/components/responses/Error"}
+  /v1/mail/folders:
+    get:
+      tags: [mail]
+      summary: List the INBOX and the mailbox's folders
+      description: |
+        Mail apps create folders over IMAP. Receiving mailboxes start with Sent,
+        Drafts, Archive, Junk and Trash. The INBOX comes first and has a null ID.
+      responses:
+        "200":
+          description: Every folder with its message counts
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [folders]
+                properties:
+                  folders:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, name, display_name, special, messages, unseen]
+                      properties:
+                        id: {type: [string, "null"], format: uuid, description: Null for the INBOX.}
+                        name: {type: string, description: "The name mail apps see, in modified UTF-7. Levels are separated by /."}
+                        display_name: {type: string, description: The name decoded for people.}
+                        special: {type: [string, "null"], enum: [sent, drafts, archive, junk, trash, null]}
+                        messages: {type: integer}
+                        unseen: {type: integer}
+              example:
+                folders:
+                  - {id: null, name: INBOX, display_name: INBOX, special: null, messages: 12, unseen: 2}
+                  - {id: 7c1e1d52-4c2b-4b52-9a51-0d6f0a3e2b10, name: Sent, display_name: Sent, special: sent, messages: 4, unseen: 0}
+        default: {$ref: "#/components/responses/Error"}
   /v1/mail/sync:
     post:
       tags: [mail]
@@ -120,6 +154,7 @@ paths:
       description: |
         Start with "0". Store the page, then save next_last_email_id and repeat
         while has_more is true. An empty page returns the cursor you sent.
+        Only the INBOX: messages in folders, or moved to one, are not returned.
       requestBody:
         required: true
         content:
@@ -510,6 +545,7 @@ paths:
                 active: {type: boolean}
                 quota_bytes: {type: [integer, "null"], minimum: 1, description: Null removes the mailbox limit.}
                 imap: {type: boolean, description: "Allow IMAP for this mailbox. Omitted keeps the current value. 409 imap_not_enabled when the server offers no IMAP; 409 send_only_mailbox, also for a storage limit, on a send-only address."}
+                keep_sent: {type: boolean, description: "Store a copy of each accepted API send in the Sent folder. Copies count toward storage and are skipped when it is full. Omitted keeps the current value. 409 send_only_mailbox on a send-only address."}
       responses: *read
   /v1/admin/mailboxes/{id}/recover:
     parameters: *uuid
@@ -1210,17 +1246,22 @@ components:
       properties:
         id: {type: string}
         from: {type: [string, "null"], description: The From header. Senders can forge it.}
+        to: {type: [string, "null"], description: The first To address. Absent from messages stored before this field existed.}
         subject: {type: [string, "null"]}
-        received_at: {type: string, format: date-time}
+        received_at: {type: string, format: date-time, description: When it arrived, or the date a mail app gave it when saving it.}
         has_attachments: {type: boolean}
         size_bytes: {type: integer}
         parse_warning: {type: boolean, description: The message is damaged.}
+        folder_id: {type: [string, "null"], format: uuid, description: Null in the INBOX.}
+        seen: {type: boolean, description: A mail app marked it as read.}
     Email:
       type: object
       properties:
         id: {type: string}
-        envelope_from: {type: string}
+        envelope_from: {type: string, description: Empty for messages a mail app saved and for copies of sent mail.}
         reply_to: {type: [string, "null"], description: Absent from messages stored before this field existed.}
+        to: {type: [string, "null"], description: The first To address. Absent from messages stored before this field existed.}
+        folder_id: {type: [string, "null"], format: uuid, description: Null in the INBOX.}
         from: {type: [string, "null"]}
         subject: {type: [string, "null"]}
         message_id: {type: [string, "null"]}

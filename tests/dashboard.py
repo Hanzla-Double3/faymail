@@ -230,6 +230,33 @@ def browse(page, view, a, box, reader, sender, base):
     page.get_by_role("button", name="Refresh").click()
     expect(page.locator(".row").first).to_contain_text("Just arrived")
 
+    # Another folder opens from the picker, and its messages open inside it.
+    sql(f"UPDATE mail SET folder_id=(SELECT folder_id FROM folders WHERE mailbox_id='{box}' AND special='archive') "
+        f"WHERE mailbox_id='{box}' AND metadata->>'subject'='Just arrived'")
+    page.get_by_label("Folder").select_option(label="Archive")
+    # The open message's own HTML can hold headings too.
+    expect(page.get_by_role("region", name="Messages").get_by_role("heading", level=1)).to_have_text("Archive")
+    expect(page.locator(".row")).to_have_count(1)
+    page.locator(".row").first.click()
+    expect(page.get_by_role("heading", level=2, name="Just arrived")).to_be_visible()
+    assert "/inbox/in/" in page.url, page.url
+    expect(page.get_by_label("Folder")).to_have_value(re.compile("[0-9a-f-]{36}"))
+    view.show("folder")
+    page.get_by_label("Folder").select_option(label="Sent")
+    expect(page.get_by_text("Nothing in Sent")).to_be_visible()
+    view.show("folder-empty")
+    sql("UPDATE mail SET folder_id=NULL WHERE metadata->>'subject'='Just arrived'")
+    view.go(f"#/admin/{tenant}/mailboxes/{box}")
+    page.get_by_role("button", name="Keep copies in Sent").click()
+    expect(page.get_by_role("button", name="Stop keeping copies")).to_be_visible()
+    assert sql(f"SELECT keep_sent FROM mailboxes WHERE mailbox_id='{box}'") == "t"
+    view.show("mailbox-sent")
+    page.get_by_role("button", name="Stop keeping copies").click()
+    expect(page.get_by_role("button", name="Keep copies in Sent")).to_be_visible()
+    view.go(f"#/mail/{box}/inbox")
+    page.get_by_role("link", name=re.compile("Invoice")).click()
+    expect(page.get_by_text("Plain version")).to_be_visible()
+
     page.get_by_role("link", name="Reply").click()
     expect(page.get_by_label("To", exact=True)).to_have_value("billing@outside.test")
     page.get_by_role("button", name="Cc", exact=True).click()
