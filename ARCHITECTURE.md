@@ -180,6 +180,8 @@ The [setup guide](SETUP.md) lists the administration and key routes. Invalid key
 | Route | Purpose |
 |---|---|
 | GET /v1/info | Mode, product name, IMAP details and, in hosted mode, plans |
+| GET /, /pricing, /docs, /self-hosting | Hosted mode: public pages, rendered on the server |
+| GET /robots.txt, /sitemap.xml, /llms.txt | Rules for crawlers; the last two only with `FAY_INDEX=on` |
 | POST /v1/signup, /v1/signup/link, /v1/signup/complete | Email a sign-up link, check it, then use it to create the account and choose a password |
 | POST, DELETE /v1/platform/session | Start or end the operator's console session |
 | GET, PUT /v1/platform/settings | Sign-up switch, trial and free allowances, plan cards, footer links |
@@ -305,6 +307,7 @@ The receiver holds over-quota copies and deliveries to disabled addresses separa
 | 24 · Complete locally · Platform sending through Resend | `FAY_PLATFORM_PROVIDER=resend` sends platform mail through the operator's Resend account, a Resend domain per verified domain | Records shown, readiness, the sending key, signed events kept to platform tenants, 429 waits, refusals alert once and retry, foreign domains untouched, key files private. A live Resend account is still to be tested |
 | 25 · Complete locally · Budget packs | Paid accounts may let FayMail add recipient or storage packs at a limit, up to a monthly cap their owner agrees to; billing reads the packs | Off by default and on paid plans only, owner-only consent stored, packs at the monthly limit and for new mail, the cap refuses, monthly renewal and lapse with notices, billing listing |
 | 26 · Complete locally · Folders and a Sent folder | IMAP folders with special use, APPEND, COPY and MOVE, copies of API sends in Sent, folders in the API and web inbox | Copies count toward storage and stay out of the API and webhooks, nothing partial past the quota, special folders protected, a sent copy once and only with room. Real mail clients are still to be tested |
+| 34 · Complete locally · Public pages | Server-rendered home, pricing, API guide and self-hosting pages with share tags and structured data from this installation's settings | Raw HTML carries tags and content, structured data matches the visible text, nothing is indexed unless the operator opts in, private pages never are, no way in while sign-up is closed |
 | 28 · Complete locally · Import mail from an export file | Takeout, mbox, zip and tgz uploads in checked pieces, read from storage without unpacking to disk, the same preview and copy as IMAP | Archive bombs refused, resumable upload and copy, files deleted on time, a server-wide cap on pending uploads |
 | 31 · Complete locally · One-click unsubscribe | List-Unsubscribe with one-click POST on bulk sends to one recipient, a page that asks first, an `unsubscribed` suppression | Opening the link changes nothing, later bulk mail refused or held while other mail still goes, signed per purpose |
 | 30 · Complete locally · Domain Connect | Signed one-click links to the domain's DNS provider for verification, sending records and, separately, MX | Off without a provider id and key, nothing stored, guarded lookups with limits, signed state on return, MX never in the first click. No real provider tried yet |

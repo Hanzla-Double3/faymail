@@ -2,6 +2,8 @@
 @source "./*.js";
 @source "./index.html";
 @source "./landing.html";
+@source "./pages/*.html";
+@source "../src/api/pages.rs";
 @source "../src/api/unsubscribe.rs";
 
 @theme {
@@ -166,6 +168,20 @@
   .step h3, .feature h3 { @apply text-[15px]; }
   .step p, .feature p { @apply mt-1.5 leading-relaxed text-muted; }
   .feature { @apply border-l-2 border-tint pl-5; }
+  .landing .btn[aria-current="page"] { @apply bg-tint text-accent; }
+  .question h3 { @apply text-[15px]; }
+  .question p { @apply mt-1.5 max-w-[62ch] leading-relaxed text-muted; }
+  .facts { @apply max-w-4xl; }
+  .facts > div { @apply grid gap-x-8 gap-y-1 border-t border-line py-3.5 md:grid-cols-[10rem_1fr]; }
+  .facts dt { @apply font-medium; }
+  .facts dd { @apply leading-relaxed text-muted; }
+  .prose h2 { @apply mt-12 text-lg font-semibold tracking-tight; }
+  .prose p, .prose li { @apply leading-relaxed; }
+  .prose p, .prose ul, .prose pre { @apply mt-3; }
+  .prose ul { @apply list-disc space-y-1.5 pl-5; }
+  .prose .lead { @apply mt-5 text-base text-muted md:text-[17px]; }
+  .prose :not(pre) > code { @apply rounded bg-hover px-1 py-0.5 font-mono text-[13px] break-words; }
+  .prose pre { @apply overflow-x-auto rounded-lg border border-line bg-side px-4 py-3.5 font-mono text-[12.5px] leading-[1.7]; }
   .plan { @apply rounded-xl border border-line bg-raise p-6; }
   .plan-primary { @apply border-accent/50 ring-1 ring-accent/20; }
 }

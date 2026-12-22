@@ -1,0 +1,13 @@
+#!/bin/sh
+# Renders web/og-*.png and web/apple-touch-icon.png from their HTML and SVG sources.
+set -eu
+cd "$(dirname "$0")/.."
+browser=$(command -v chromium || command -v google-chrome)
+shot() { "$browser" --headless --hide-scrollbars --window-size="$1" --screenshot="$2" "$3" 2>/dev/null; }
+for name in home pricing docs self-hosting; do
+    shot 1200,630 "$PWD/web/og-$name.png" "file://$PWD/docs/social/pages.html#$name"
+done
+page=$(mktemp --suffix=.html)
+trap 'rm -f "$page"' EXIT
+printf '<body style="margin:0;background:#2350c8"><img src="file://%s/web/icon.svg" width="180" height="180" style="display:block">' "$PWD" >"$page"
+shot 180,180 "$PWD/web/apple-touch-icon.png" "file://$page"

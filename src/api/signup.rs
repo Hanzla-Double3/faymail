@@ -73,11 +73,15 @@ pub(super) fn token_digest(token: &str) -> Result<Vec<u8>, Error> {
 
 /// Public facts for the product page and the sign-in screen.
 pub(super) async fn info(State(app): State<App>) -> Reply {
+    Ok(Json(public_info(&app).await?))
+}
+
+pub(super) async fn public_info(app: &App) -> Result<Value, sqlx::Error> {
     let imap = app.site.mail_apps();
     if !app.site.saas {
-        return Ok(Json(
+        return Ok(
             json!({"mode":"self-hosted","name":app.site.name,"imap":imap,"key_signin":app.site.key_signin}),
-        ));
+        );
     }
     let settings: Value = sqlx::query_scalar("SELECT fay_platform_settings()")
         .fetch_one(&app.pool)
@@ -90,13 +94,13 @@ pub(super) async fn info(State(app): State<App>) -> Reply {
             "monthly_recipients":settings[format!("{prefix}_monthly_recipients")]})
     };
     let trial_days = settings["trial_days"].as_i64().unwrap_or(0);
-    Ok(Json(json!({
+    Ok(json!({
         "mode":"saas","name":app.site.name,"imap":imap,"key_signin":app.site.key_signin,
         "signups_open":settings["signups_open"],"trial_days":trial_days,
         "trial":(trial_days > 0).then(|| allowance("trial")),
         "free":settings["free_enabled"].as_bool().unwrap_or(false).then(|| allowance("free")),
         "plans":settings["plans"],"plans_note":settings["plans_note"],"legal_links":settings["legal_links"],
-    })))
+    }))
 }
 
 #[derive(Deserialize)]

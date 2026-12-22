@@ -20,7 +20,7 @@ FayMail is a multi-tenant Rust mail API built on stock Maddy. **Phases 1–8 are
 | Notification worker, Web Push and destination checks | [src/notify.rs](src/notify.rs), [src/push.rs](src/push.rs), [src/guard.rs](src/guard.rs) |
 | Dashboard sessions | [src/api/session.rs](src/api/session.rs) |
 | IMAP server, parser and MIME structure | [src/imap](src/imap) |
-| Hosted mode, sign-up and email sign-in | [src/api/signup.rs](src/api/signup.rs), [web/landing.html](web/landing.html) |
+| Hosted mode, sign-up and email sign-in | [src/api/signup.rs](src/api/signup.rs), [src/api/pages.rs](src/api/pages.rs), [web/landing.html](web/landing.html), [web/pages](web/pages) |
 | Platform operator console and plans | [src/api/platform.rs](src/api/platform.rs), [migrations/0010_saas.sql](migrations/0010_saas.sql), [web/platform.js](web/platform.js) |
 | Dashboard pages and their response headers | [web](web), [src/web.rs](src/web.rs), [DESIGN.md](DESIGN.md), [PRODUCT.md](PRODUCT.md) |
 | Retention, restore steps and integrity checks | [src/maintain.rs](src/maintain.rs) |

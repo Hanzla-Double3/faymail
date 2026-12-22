@@ -2,7 +2,7 @@
 //! signed link. Mail apps POST to it from their own button; a person who
 //! opens it in a browser gets a page with one button. Opening the page alone
 //! changes nothing, so link scanners cannot unsubscribe anyone.
-use super::*;
+use super::{pages::escape, *};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use hmac::{Hmac, KeyInit, Mac};
 
@@ -33,13 +33,6 @@ fn send_of(master: &crate::secrets::Master, token: &str) -> Option<Uuid> {
 pub(super) fn url(app: &App, send: Uuid) -> Option<String> {
     let base = app.site.public_url.as_deref()?;
     Some(format!("{base}/u/{}", token(&app.master, send)))
-}
-
-fn escape(text: &str) -> String {
-    text.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
 }
 
 /// A page on the dashboard's stylesheet, with nothing inline.

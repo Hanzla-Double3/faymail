@@ -1,0 +1,51 @@
+<!doctype html>
+<!-- Source of web/og-*.png and web/apple-touch-icon.png. Render with scripts/share-images. They name no product, so any installation can use them. -->
+<html lang="en"><head><meta charset="utf-8"><title>Share images</title>
+<style>
+  * { box-sizing: border-box; margin: 0; }
+  body { width: 1200px; height: 630px; overflow: hidden; background: #f5f6f8; color: #16191d; position: relative;
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans", sans-serif; }
+  .card { display: none; }
+  #home:target, #pricing:target, #docs:target, #self-hosting:target { display: block; }
+  .copy { position: absolute; left: 72px; top: 0; bottom: 0; width: 500px; display: flex; flex-direction: column; justify-content: center; gap: 26px; }
+  .copy img { width: 60px; height: 60px; }
+  h1 { font-size: 58px; line-height: 1.06; font-weight: 700; letter-spacing: -0.028em; text-wrap: balance; }
+  p { font-size: 26px; line-height: 1.38; color: #57606b; text-wrap: pretty; }
+  .side { position: absolute; left: 630px; top: 84px; width: 640px; height: 640px; background: #fff; border: 1px solid #e1e4e9; border-radius: 18px;
+    box-shadow: 0 30px 70px -24px rgb(22 25 29 / .28); font-size: 22px; overflow: hidden; }
+  .row { padding: 22px 30px; border-bottom: 1px solid #e1e4e9; }
+  .row b { display: block; font-weight: 650; } .row span { color: #57606b; }
+  .head { background: #fbfbfc; font-weight: 650; }
+  pre { font: 21px/1.75 "Cascadia Mono", "SF Mono", Menlo, "Noto Sans Mono", monospace; padding: 34px 32px; }
+  .k { color: #2350c8; } .s { color: #176c3e; }
+</style></head>
+<body>
+  <div class="card" id="home">
+    <div class="copy"><img src="../../web/icon.svg" alt=""><h1>Business email on your own domain</h1><p>For small teams and agencies. In the browser and through an API.</p></div>
+    <div class="side"><div class="row head">anna@yourbusiness.com</div><div class="row"><b>Corner Bakery</b><span>Your order for Friday is confirmed</span></div><div class="row"><b>Sam Lee</b><span>Invoice 1042, paid with thanks</span></div><div class="row"><b>City Print</b><span>Your flyers are ready to collect</span></div><div class="row"><b>Maria Costa</b><span>Can we move Tuesday's meeting?</span></div></div>
+  </div>
+  <div class="card" id="pricing">
+    <div class="copy"><img src="../../web/icon.svg" alt=""><h1>Plans and limits, in plain words</h1><p>What each plan includes, and what counts toward it.</p></div>
+    <div class="side"><div class="row head">What counts</div><div class="row"><b>Sends</b><span>Each recipient counts as one</span></div><div class="row"><b>Addresses</b><span>Mailboxes, not their extra names</span></div><div class="row"><b>Storage</b><span>Shared by every mailbox</span></div><div class="row"><b>Domains</b><span>Each one confirmed by DNS</span></div></div>
+  </div>
+  <div class="card" id="docs">
+    <div class="copy"><img src="../../web/icon.svg" alt=""><h1>Send and receive email with an API</h1><p>Schedule, batch and sync mail over HTTPS, with one key per mailbox.</p></div>
+    <div class="side"><pre>curl <span class="k">$URL/v1/send</span> \
+  -H "Authorization: Bearer $KEY" \
+  -H "Idempotency-Key: order-2214" \
+  -d <span class="s">'{
+    "to": ["mira@example.net"],
+    "subject": "Receipt",
+    "text": "Thanks!"
+  }'</span></pre></div>
+  </div>
+  <div class="card" id="self-hosting">
+    <div class="copy"><img src="../../web/icon.svg" alt=""><h1>Open source email on your own server</h1><p>MIT licence. One Linux server with Docker, and one script.</p></div>
+    <div class="side"><pre><span class="k">git clone</span> …/faymail.git
+<span class="k">cd</span> faymail
+
+<span class="k">./deploy</span> init mail.example.org
+<span class="k">./deploy</span> up
+<span class="k">./deploy</span> tenant-create "Example"</pre></div>
+  </div>
+</body></html>

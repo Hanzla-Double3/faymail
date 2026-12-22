@@ -1,0 +1,36 @@
+<article class="prose mx-auto max-w-3xl px-5 pt-10 pb-20 md:px-8 lg:pt-16">
+  <h1 class="hero-title">Send and receive email with the {{name}} API</h1>
+  <p class="lead">The {{name}} API is a JSON API over HTTPS. A send key sends as one mailbox, a read key reads one mailbox, and neither can do the other's work. The full reference is the <a href="/openapi.yaml">OpenAPI file</a>.</p>
+
+  <h2>How do I send an email?</h2>
+  <p>Post the message to <code>/v1/send</code> with a send key and an <code>Idempotency-Key</code> of your choice. Repeating the request with the same key and content returns the same message instead of sending it twice.</p>
+  <pre tabindex="0">curl {{url}}/v1/send \
+  -H "Authorization: Bearer $SEND_KEY" \
+  -H "Content-Type: application/json" \
+  -H "Idempotency-Key: order-2214-receipt" \
+  -d '{"to":["mira@example.net"],"subject":"Receipt","text":"Thanks for your order."}'</pre>
+  <p>The From address comes from the key, so a key cannot send as anyone else. A message can have up to 50 recipients in <code>to</code> and <code>cc</code>, and up to 20 attachments of 10 MB together.</p>
+
+  <h2>How do I know whether it arrived?</h2>
+  <p>Read <code>GET /v1/send/{id}</code>. <code>accepted</code> means the sending provider took the message; each recipient then shows delivered, bounced or marked as spam once the provider reports it. <code>unknown</code> means the message may have been sent, so {{name}} does not repeat it.</p>
+
+  <h2>How do I schedule an email?</h2>
+  <p>Add <code>send_at</code>, a time with an offset at most 30 days ahead, such as <code>2027-01-05T09:00:00+01:00</code>. Until it goes out, <code>POST /v1/send/{id}/cancel</code> cancels it.</p>
+
+  <h2>How do I send to many people?</h2>
+  <p>Post up to 100 separate messages to <code>/v1/send/batch</code>. For newsletters and other bulk mail, set <code>"unsubscribe": true</code> on each message: it adds the one-click unsubscribe that Gmail and Yahoo require, and later bulk mail to people who used it is blocked.</p>
+
+  <h2>How do I receive email in my software?</h2>
+  <p>Post your last position to <code>/v1/mail/sync</code> with a read key. The answer has the new messages and the next position to store, so nothing is skipped or read twice.</p>
+  <pre tabindex="0">curl {{url}}/v1/mail/sync \
+  -H "Authorization: Bearer $READ_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"last_email_id":"0","limit":50}'</pre>
+  <p>A signed webhook can tell your server about new mail and about sends whose status changed. It carries IDs only, never an address, a subject or content. Check the <code>FayMail-Signature</code> header before you trust it.</p>
+
+  <h2>Can an AI assistant use it?</h2>
+  <p>Yes. <code>{{url}}/mcp</code> is a Model Context Protocol server over streamable HTTP. It takes the same keys as the API, so an assistant can do only what its key allows.</p>
+  {{mail_apps}}
+  <h2>Where are the details?</h2>
+  <p>The <a href="/openapi.yaml">OpenAPI file</a> lists every route, field and error. Example clients in Python and Node.js are in the <a href="https://github.com/Hanzla-Double3/faymail/tree/main/examples">source repository</a>.</p>
+</article>

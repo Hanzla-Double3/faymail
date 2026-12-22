@@ -2,6 +2,10 @@
 
 Each release's notes are on its [GitHub release](https://github.com/Hanzla-Double3/faymail/releases). This file records what those pages cannot.
 
+## 0.1.30
+
+Public pages for hosted mode ([Phase 34](PHASES.md)): the home page is complete without JavaScript, `/pricing`, `/docs` and `/self-hosting` are new, and each has a title, description, canonical address, share image and structured data. No migration. **Every response now tells search engines not to index it unless `FAY_INDEX=on`**, so a hosted service that wants to be found must set it. `FAY_OWNER_NAME`, `FAY_OWNER_URL`, `FAY_SUPPORT_EMAIL` and `FAY_HOME_NOTE` are optional. A proxy that forwards only listed paths needs the new ones, with `/robots.txt`, `/sitemap.xml`, `/llms.txt`, `/openapi.yaml` and the `.png` files.
+
 ## 0.1.29
 
 **Send later** in the dashboard's Compose page. No migration and no configuration change.
