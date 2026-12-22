@@ -71,7 +71,8 @@ fn valid_address(address: &str) -> bool {
         })
 }
 
-/// Each address maps to its relay and whether it receives mail.
+/// Each address maps to its relay and whether it receives mail. An address
+/// that does not receive is listed as closed, so a catch-all skips it.
 type Routes = BTreeMap<String, (String, bool)>;
 
 fn routes(config: Config) -> Result<Routes> {
@@ -103,25 +104,29 @@ fn routes(config: Config) -> Result<Routes> {
 
 fn publish(path: &Path) -> Result<()> {
     let rows = routes(toml::from_str(&fs::read_to_string(path)?)?)?;
-    write_routes(rows)
+    write_routes(rows, BTreeSet::new())
 }
 
-fn write_routes(rows: Routes) -> Result<()> {
+fn write_routes(rows: Routes, catch_all: BTreeSet<String>) -> Result<()> {
     let dir = Path::new(".local/routes");
     fs::create_dir_all(dir)?;
     let mut changed = false;
-    for table in ["resend", "ses", "recipients"] {
-        let text: String = rows
-            .iter()
-            .filter(|(_, (provider, receives))| {
-                if table == "recipients" {
-                    *receives
-                } else {
-                    provider == table
-                }
-            })
-            .map(|(address, _)| format!("{address}\n"))
-            .collect();
+    for table in ["resend", "ses", "recipients", "closed", "catchall"] {
+        let text: String = if table == "catchall" {
+            catch_all
+                .iter()
+                .map(|domain| format!("{domain}\n"))
+                .collect()
+        } else {
+            rows.iter()
+                .filter(|(_, (provider, receives))| match table {
+                    "recipients" => *receives,
+                    "closed" => !*receives,
+                    _ => provider == table,
+                })
+                .map(|(address, _)| format!("{address}\n"))
+                .collect()
+        };
         // Maddy reloads a table whenever its file changes.
         if fs::read_to_string(dir.join(table)).is_ok_and(|old| old == text) {
             continue;

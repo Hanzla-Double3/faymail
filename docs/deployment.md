@@ -133,12 +133,12 @@ echo FAY_API_HOST=172.18.0.1 >> .env   # the address printed above
 
 Use a network with a fixed subnet, because Docker can assign another one when it recreates the network. The host firewall must allow that network to connect to port 8080. Every container on it can then reach the API over plain HTTP, so keep untrusted ones off. FayMail refuses to listen on public addresses and on `0.0.0.0`.
 
-**Mail server.** Your server delivers over LMTP to the Unix socket `.local/sockets/inbox.sock`. For Maddy, copy the `target.lmtp`, `target.queue` and `destination_in` blocks from [the bundled configuration](../config/maddy.prod.conf), and mount two directories:
+**Mail server.** Your server delivers over LMTP to the Unix socket `.local/sockets/inbox.sock`. For Maddy, copy the `target.lmtp`, `target.queue`, `table.chain catchall` and `destination_in` blocks from [the bundled configuration](../config/maddy.prod.conf), and mount two directories:
 
 | Directory | Mount as | Purpose |
 |---|---|---|
 | `.local/sockets` | `/sockets` | The LMTP socket. FayMail replaces it on restart, so mount the directory and not the file |
-| `.local/routes` | `/routes`, read-only | `recipients` lists the active mailboxes, updated every minute. Refuse every other address |
+| `.local/routes` | `/routes`, read-only | Updated every minute. Refuse the addresses in `closed`, accept those in `recipients` and any address at a domain in `catchall`, and refuse every other address |
 
 The mail server must run with the same user ID as FayMail, since only that user can open the socket. Keep a queue in front of it, so that mail waits while FayMail restarts. Your server also decides which senders to refuse. FayMail has no junk folder and delivers everything it receives.
 

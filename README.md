@@ -42,6 +42,7 @@ Pick FayMail when you want an API-first mail service on your own domain and serv
 ## What you get
 
 - **Receive** — Sync new mail with a cursor that never skips a message. Read text and sanitized HTML, or download the original and its attachments.
+- **Aliases and catch-all** — Give a mailbox more addresses, such as sales@ and help@, without counting them as mailboxes. A domain can send mail for unknown addresses to one mailbox; this is off by default because most of that mail is spam.
 - **Send-only addresses** — Addresses such as codes@ or reports@ for sign-in codes, reports and notifications. They send like any mailbox but have no inbox, use no storage, and mail sent to them is refused.
 - **Send** — Queue a message with CC, Reply-To and up to 10 MB of attachments, using an idempotency key. FayMail retries safe failures, and never resends a message whose outcome is unknown.
 - **Bulk mail** — Batches of up to 100 messages, with the one-click unsubscribe Gmail and Yahoo require. An unsubscribe stops later bulk mail to that address while receipts and codes still arrive.

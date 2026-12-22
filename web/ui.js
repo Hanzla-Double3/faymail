@@ -94,6 +94,8 @@ const ERRORS = {
   import_message_unavailable: "The old server did not hand this message over. Try again later, or open it in the old provider.",
   folder_not_found: "That folder no longer exists.",
   not_in_trash: "Move the message to Trash first.",
+  address_taken: "A mailbox or alias already uses that address.",
+  mailbox_sends_only: "That mailbox only sends, so it cannot take mail for other addresses.",
   send_only_mailbox: "This address only sends. It has no inbox, storage or mail apps, and takes send keys only.",
   imap_not_enabled: "IMAP is not offered on this server. An operator can turn it on with FAY_ACCESS=api,imap.",
   link_expired: "This link has expired or was already used. Ask for a new one.",
