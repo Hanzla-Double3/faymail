@@ -29,6 +29,12 @@
   --color-warn-tint: light-dark(#fcf1d8, #352a12);
   --color-bad: light-dark(#ac241c, #f79489);
   --color-bad-tint: light-dark(#fdebe9, #3b1b18);
+  /* Chart series, checked in this order for color-blind readers on both canvases. */
+  --color-series-1: light-dark(#257de0, #338ced);
+  --color-series-2: light-dark(#ec4647, #eb6263);
+  --color-series-3: light-dark(#6a4ce2, #9887ef);
+  --color-series-4: light-dark(#f2a600, #d28e05);
+  --color-series-5: light-dark(#00b894, #00a888);
 }
 
 @layer base {
@@ -118,6 +124,28 @@
   .columns { @apply grid gap-x-10 gap-y-10 lg:grid-cols-2; }
   .section ~ .columns, .columns ~ .section { @apply pt-10; }
   .columns > .section { @apply pt-0; }
+
+  .s1 { @apply bg-series-1 fill-series-1; }
+  .s2 { @apply bg-series-2 fill-series-2; }
+  .s3 { @apply bg-series-3 fill-series-3; }
+  .s4 { @apply bg-series-4 fill-series-4; }
+  .s5 { @apply bg-series-5 fill-series-5; }
+  .axis { @apply fill-muted text-[11px] tabular-nums; }
+  .tip { @apply pointer-events-none absolute top-0 z-10 w-max space-y-0.5 rounded-md border border-line bg-raise px-2.5 py-1.5 text-[13px] shadow-lg; }
+  .numbers { @apply max-h-72 overflow-auto rounded-md border border-line; }
+  .numbers table { @apply w-full border-collapse text-right text-[13px] tabular-nums; }
+  .numbers th, .numbers td { @apply border-b border-line px-3 py-1.5 font-normal whitespace-nowrap; }
+  .numbers thead th { @apply sticky top-0 bg-side font-medium text-muted; }
+  .numbers th:first-child { @apply text-left; }
+  .numbers tr:last-child > * { @apply border-b-0; }
+  /* One of a few choices, joined into one control. */
+  .choices { @apply inline-flex; }
+  .choices .btn { @apply h-9 rounded-none; }
+  .choices .btn + .btn { @apply border-l-0; }
+  .choices .btn:first-child { @apply rounded-l-md; }
+  .choices .btn:last-child { @apply rounded-r-md; }
+  .choices .btn:focus-visible { @apply relative z-10; }
+  .choices .btn:is([aria-current="true"], [aria-pressed="true"]) { @apply bg-tint text-accent; }
 
   dialog.box {
     @apply m-auto w-[min(27rem,calc(100vw-2rem))] rounded-lg border border-line bg-raise p-5 text-ink shadow-xl;

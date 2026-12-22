@@ -34,7 +34,7 @@ pub async fn runtime() -> Result<PgPool> {
     );
     // Platform tables are reached only through functions, schema_support only by the owner.
     let sealed: bool = sqlx::query_scalar("SELECT NOT bool_or(has_table_privilege(tbl,'SELECT,INSERT,UPDATE,DELETE'))
-        FROM unnest(ARRAY['platform_settings','email_tokens','platform_keys','platform_sessions','schema_support','deleted_tenants','platform_relay','ses_cleanup','resend_cleanup','identities','sign_in_codes','backup_codes']) tbl")
+        FROM unnest(ARRAY['platform_settings','email_tokens','platform_keys','platform_sessions','schema_support','deleted_tenants','platform_relay','ses_cleanup','resend_cleanup','identities','sign_in_codes','backup_codes','daily_counts']) tbl")
         .fetch_one(&pool).await?;
     ensure!(
         sealed,
@@ -137,7 +137,8 @@ pub async fn migrate() -> Result<()> {
             fay_signup_link(bytea),fay_owner_identity(text,text),fay_claim_import(),fay_import_secret(uuid),
             fay_promote_import(uuid,uuid,uuid,boolean),fay_import_notices(),fay_import_noticed(uuid,uuid,text),
             fay_imports_enabled(),fay_upload_room(bigint,bigint),fay_claim_upload(),fay_uploads_to_delete(),
-            fay_send_opened(uuid), fay_unsubscribe(uuid, boolean) TO {role};
+            fay_send_opened(uuid), fay_unsubscribe(uuid, boolean),
+            fay_count_signins(text,bigint),fay_platform_overview(date,date) TO {role};
         GRANT SELECT,INSERT,UPDATE ON sends,callback_settings TO {role};
         GRANT SELECT,INSERT ON send_events TO {role};
         GRANT SELECT ON budget_packs TO {role};

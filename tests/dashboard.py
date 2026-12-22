@@ -693,6 +693,7 @@ def checks():
                 assert sql("SELECT reason FROM suppressions WHERE address='news@outside.test'") == "unsubscribed"
                 assert view.problems == [], view.problems
                 print("PASS the unsubscribe page asks first, works without scripts and blocks the address for bulk mail")
+                operator_overview(page, view, tenant, a, box, base)
             except BaseException:
                 page.screenshot(path=(SHOTS or ".") + "/failure.png")
                 print("page problems:", view.problems)
@@ -703,6 +704,146 @@ def checks():
         for proc in procs:
             proc.terminate()
             proc.wait()
+
+
+def operator_overview(page, view, tenant, a, box, base):
+    """Daily numbers across accounts, for the operator only."""
+    path = "/v1/platform/overview"
+    token = json.loads(sp.check_output([BIN, "platform-key"], text=True))["token"]
+    ops = {"Authorization": "Bearer " + token}
+    read = lambda query="", status=200: json.loads(http_call("GET", path + query, ops, status)[1])
+    http_call("GET", path, status=401)
+    http_call("GET", path, {"Authorization": "Bearer " + a}, 401)
+    for query, status in [("?from=2026-02-30", 400), ("?from=1&to=2", 400), ("?from=2026-03-02&to=2026-03-01", 400),
+                          ("?from=2026-01-01&to=2026-04-03", 400), ("?from=2026-01-01&to=2026-04-02", 200)]:
+        read(query, status)
+
+    # The queue is sampled by maintain, and the wrong password typed earlier was counted.
+    sql("UPDATE sends SET next_attempt_at=now()+interval '1 day',created_at=now()-interval '40 minutes' WHERE status='queued'")
+    due = int(sql("SELECT count(*) FROM sends WHERE status='queued'"))
+    assert due > 0
+    worker = sp.Popen([BIN, "maintain"])
+    try:
+        wait_for(lambda: sql("SELECT count(*) FROM daily_counts WHERE name LIKE 'queue.%'") == "2", 20)
+    finally:
+        worker.terminate()
+        worker.wait()
+    now = read()
+    today = now["days"][-1]
+    assert len(now["days"]) == 30 and now["now"]["due"] == today["queue_peak"] == due, now["now"]
+    assert 2300 < today["queue_peak_seconds"] < 2600 and today["failed_signins"]["web"] >= 1, today
+    assert now["recording_since"] == today["day"] and now["days"][0]["queue_peak"] is None and now["days"][0]["failed_signins"] is None
+
+    # Synthetic history: 45 days of sends, reports and notifications.
+    key = sql(f"SELECT key_id FROM api_keys WHERE mailbox_id='{box}' AND can_send LIMIT 1") or sql(f"SELECT key_id FROM api_keys WHERE tenant_id='{tenant}' LIMIT 1")
+    sql(f"""INSERT INTO sends(tenant_id,mailbox_id,key_id,idempotency_key,request_digest,recipients,status,content,created_at,updated_at,send_at)
+        SELECT '{tenant}','{box}','{key}','past-'||d||'-'||n,sha256('x'),ARRAY['r'||n||'@far.test'],s,CASE s WHEN 'unknown' THEN '{{}}'::jsonb END,
+            -- The first of each day was scheduled three days before.
+            at-CASE n WHEN 1 THEN interval '3 days' ELSE interval '0' END,at,CASE n WHEN 1 THEN at END
+        FROM generate_series(1,45) d, LATERAL (SELECT (date_trunc('day',now() AT TIME ZONE 'UTC')-d*interval '1 day'+interval '9 hours') AT TIME ZONE 'UTC' at) t,
+            generate_series(1,20+(d*37)%60+CASE WHEN d%7 IN (2,3) THEN 0 ELSE 45 END) n,
+            LATERAL (SELECT CASE WHEN n%31=30 THEN 'failed' WHEN n%47=46 THEN 'cancelled' WHEN d%6=0 AND n=5 THEN 'unknown' ELSE 'accepted' END s) k""")
+    sql("""INSERT INTO send_events(tenant_id,provider,event_id,recipient,send_id,kind,occurred_at,reason)
+        SELECT tenant_id,'resend',idempotency_key||k.kind||copy,recipients[1],send_id,k.kind,updated_at+interval '1 minute',jsonb_build_object('type',k.type)
+        FROM sends, LATERAL (SELECT split_part(idempotency_key,'-',2)::int d,split_part(idempotency_key,'-',3)::int n) p,
+            (VALUES ('bounced','permanent',29),('bounced','transient',28),('complained','abuse',97),('complained','not-spam',96)) k(kind,type,step),
+            generate_series(1,2) copy
+        WHERE idempotency_key LIKE 'past-%' AND status='accepted' AND n%k.step=k.step-1""")
+    day = sql("SELECT ((now() AT TIME ZONE 'UTC')::date-5)::text")
+    [one] = read(f"?from={day}&to={day}")["days"]
+    states = dict(line.split("|") for line in sql("SELECT status,count(*) FROM sends WHERE idempotency_key LIKE 'past-5-%' GROUP BY 1").splitlines())
+    assert one["sends"] == {"accepted": 0, "failed": 0, "cancelled": 0, "unknown": 0, "waiting": 0} | {k: int(v) for k, v in states.items()}, one
+    bounced = lambda kind: int(sql(f"SELECT count(DISTINCT send_id) FROM send_events WHERE event_id LIKE 'past-5-%' AND kind='{kind}' AND reason->>'type' IN ('permanent','abuse')"))
+    assert (one["hard_bounces"], one["complaints"]) == (bounced("bounced"), bounced("complained")) and one["hard_bounces"] > 0, one
+    sql(f"""UPDATE notification_jobs SET status='exhausted',lease_id=NULL,lease_expires_at=NULL,updated_at='{day} 12:00Z'
+        WHERE job_id IN (SELECT job_id FROM notification_jobs LIMIT 2)""")
+    given_up = int(sql(f"SELECT count(*) FROM notification_jobs WHERE updated_at='{day} 12:00Z'"))
+    assert given_up and sum(read(f"?from={day}&to={day}")["days"][0]["failed_notifications"].values()) == given_up
+    sql("""INSERT INTO daily_counts SELECT (now() AT TIME ZONE 'UTC')::date-d,name,CASE name WHEN 'queue.depth' THEN 3+(d*13)%17 WHEN 'queue.age' THEN 40+(d*d*97)%4000
+            WHEN 'signin.web' THEN (d*7)%9 WHEN 'signin.imap' THEN (d*5)%23 ELSE d%4 END
+        FROM generate_series(1,20) d,unnest(ARRAY['queue.depth','queue.age','signin.web','signin.imap','signin.smtp']) name""")
+    sql("""INSERT INTO tenants(tenant_id,name,quota_bytes,used_bytes) SELECT gen_random_uuid(),name,1073741824,(1073741824/(n+0.02))::bigint
+        FROM unnest(ARRAY['Harbour Books','Pine & Co','Lantern Studio','Oak Street Dental','Mira Travel','Fieldnotes','Copper Kettle','Tidewater Rowing','Juniper Labs','Orchard School','A company with a very long name that has to wrap somewhere'])
+            WITH ORDINALITY u(name,n)""")
+    whole = read()
+    assert len(whole["storage"]["largest"]) == 10 and whole["storage"]["accounts"] == 13
+    assert "@" not in json.dumps(whole["days"]) and "far.test" not in json.dumps(whole)
+
+    page.goto(base)
+    page.get_by_role("button", name="Sign in with an API key").click()
+    page.get_by_label("API key").fill(token)
+    page.get_by_role("button", name="Sign in", exact=True).last.click()
+    expect(page.get_by_role("heading", level=1)).to_have_text("Overview")
+    hash = page.evaluate("location.hash")
+    for name, scheme, size in [("operator", "light", (1280, 820)), ("operator", "light", (390, 780)),
+                               ("dark-operator", "dark", (1280, 820)), ("dark-operator", "dark", (390, 780))]:
+        page.emulate_media(color_scheme=scheme)
+        view.show(name, size=size)
+        if SHOTS:
+            # The dashboard scrolls inside main, so stretch the window over the whole page.
+            tall = page.evaluate("Math.max(...[document.documentElement,document.querySelector('main')].map(n=>n.scrollHeight))")
+            page.set_viewport_size({"width": size[0], "height": tall + 80})
+            page.wait_for_timeout(200)
+            page.screenshot(path=f"{SHOTS}/{name}-whole-{size[0]}.png")
+    page.emulate_media(color_scheme="light")
+    page.set_viewport_size({"width": 1280, "height": 820})
+
+    # The keyboard reads a day, and the pointer finds the same one.
+    sends = page.get_by_role("img", name="Sends,")
+    accepted = whole["days"][-2]["sends"]["accepted"]
+    sends.focus()
+    page.keyboard.press("End")
+    page.keyboard.press("ArrowLeft")
+    tip = page.locator(".tip:visible")
+    expect(tip).to_contain_text(f"{accepted}Accepted")
+    if SHOTS:
+        page.screenshot(path=f"{SHOTS}/operator-tip-1280.png")
+    page.keyboard.press("Escape")
+    expect(tip).to_have_count(0)
+    area = sends.bounding_box()
+    page.mouse.move(area["x"] + area["width"] - 40, area["y"] + 40)
+    expect(tip).to_contain_text(f"{accepted}Accepted")
+    page.mouse.move(5, 5)
+    expect(tip).to_have_count(0)
+
+    # The table has the same numbers, and a range keeps the chosen form.
+    page.get_by_role("button", name="Table").click()
+    rows = page.get_by_role("region", name="Sends per day").locator("tbody tr")
+    expect(rows).to_have_count(30)
+    expect(rows.nth(1)).to_contain_text(str(accepted))
+    view.show("operator-table")
+    view.show("operator-table", size=(390, 780))
+    page.set_viewport_size({"width": 1280, "height": 820})
+    page.get_by_role("link", name="7 days").click()
+    expect(rows).to_have_count(7)
+    page.get_by_role("link", name="90 days").click()
+    expect(rows).to_have_count(90)
+    page.get_by_role("button", name="Charts").click()
+    view.show("operator-90")
+    view.show("operator-90", size=(390, 780))
+    # A chart redraws a frame after the window narrows. Until then it must not overflow.
+    page.set_viewport_size({"width": 1280, "height": 820})
+    page.wait_for_timeout(200)
+    stale = page.evaluate("""() => {
+        const box = document.querySelector("svg[role=img]").parentElement;
+        box.style.width = "200px";
+        const wide = box.querySelector("svg").getBoundingClientRect().width;
+        box.style.width = "";
+        return wide;
+    }""")
+    assert stale <= 200, stale
+    page.set_viewport_size({"width": 1280, "height": 820})
+    page.get_by_label("From").fill(day)
+    page.get_by_label("To", exact=True).fill(day)
+    page.get_by_role("button", name="Show", exact=True).click()
+    expect(page).to_have_url(re.compile(f"{hash}/{day}/{day}$"))
+    page.get_by_role("button", name="Table").click()
+    expect(rows).to_have_count(1)
+    expect(rows).to_contain_text(str(one["sends"]["accepted"]))
+    page.get_by_role("link", name="Harbour Books").click()
+    expect(page.get_by_role("heading", level=1)).to_have_text("Harbour Books")
+    assert view.problems == [], view.problems
+    print("PASS the operator's overview: counts per day, range limits, charts by keyboard and pointer, table, light, dark and 390 pixels")
 
 
 def styles():

@@ -4,7 +4,9 @@ Each release's notes are on its [GitHub release](https://github.com/Hanzla-Doubl
 
 ## 0.1.30
 
-Public pages for hosted mode ([Phase 34](PHASES.md)): the home page is complete without JavaScript, `/pricing`, `/docs` and `/self-hosting` are new, and each has a title, description, canonical address, share image and structured data. No migration. **Every response now tells search engines not to index it unless `FAY_INDEX=on`**, so a hosted service that wants to be found must set it. `FAY_OWNER_NAME`, `FAY_OWNER_URL`, `FAY_SUPPORT_EMAIL` and `FAY_HOME_NOTE` are optional. A proxy that forwards only listed paths needs the new ones, with `/robots.txt`, `/sitemap.xml`, `/llms.txt`, `/openapi.yaml` and the `.png` files.
+Public pages for hosted mode ([Phase 34](PHASES.md)): the home page is complete without JavaScript, `/pricing`, `/docs` and `/self-hosting` are new, and each has a title, description, canonical address, share image and structured data. **Every response now tells search engines not to index it unless `FAY_INDEX=on`**, so a hosted service that wants to be found must set it. `FAY_OWNER_NAME`, `FAY_OWNER_URL`, `FAY_SUPPORT_EMAIL` and `FAY_HOME_NOTE` are optional. A proxy that forwards only listed paths needs the new ones, with `/robots.txt`, `/sitemap.xml`, `/llms.txt`, `/openapi.yaml` and the `.png` files.
+
+Operator overview ([Phase 35](PHASES.md)) in the platform console, with charts of daily sends, bounces, complaints, the queue, failed sign-ins and failed notifications, and `GET /v1/platform/overview`. Adds migration 0033. Queue and sign-in numbers start on the day you upgrade. After a rollback to 0.1.29 they stop being recorded and nothing else changes.
 
 ## 0.1.29
 

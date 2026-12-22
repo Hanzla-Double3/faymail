@@ -1,5 +1,6 @@
 mod api;
 mod bridge;
+mod counts;
 mod db;
 mod domain_connect;
 mod guard;

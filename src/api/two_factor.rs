@@ -210,7 +210,7 @@ pub(super) async fn sign_in(
     accounts::throttle(&client)?;
     let (identity, backup) = match check(&app.pool, &req.challenge, "signin", &req.code).await {
         Err(e @ Error(_, "wrong_code")) => {
-            accounts::failed(&client, 0);
+            accounts::failed(&app.pool, &client, 0);
             return Err(e);
         }
         other => other?,

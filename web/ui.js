@@ -95,6 +95,7 @@ const ERRORS = {
   folder_not_found: "That folder no longer exists.",
   not_in_trash: "Move the message to Trash first.",
   address_taken: "A mailbox or alias already uses that address.",
+  invalid_range: "Choose at most 92 days, with the first day before the last.",
   invalid_send_at: "Choose a time from now up to 30 days ahead.",
   send_not_waiting: "This message is no longer waiting, so it cannot be cancelled.",
   mailbox_sends_only: "That mailbox only sends, so it cannot take mail for other addresses.",

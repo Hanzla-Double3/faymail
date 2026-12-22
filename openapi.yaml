@@ -1566,6 +1566,16 @@ paths:
                       label: {type: string, maxLength: 40}
                       url: {type: string, maxLength: 500, description: "https:// or a path."}
       responses: *read
+  /v1/platform/overview:
+    get:
+      tags: [platform]
+      summary: Daily numbers across every account
+      description: "Counts only: no addresses, subjects or content, and account names only under `storage`. Days are in UTC. `days` has one entry per day with `sends` by outcome (`accepted`, `failed`, `cancelled`, `unknown`, `waiting`; counted on the day they were due, or were cancelled), `hard_bounces` and `complaints` (recipients, on the day reported), `failed_notifications` (`push`, `webhook`; given up after every retry), `queue_peak` (most messages due at once), `queue_peak_seconds` (longest wait) and `failed_signins` (`web`, `imap`, `smtp`). The last three are null on days without a record; recording began on `recording_since`. `now` is the queue at this moment: `due`, `oldest_due_seconds`, `scheduled` and `unknown`. `storage` has the number of accounts, their total and the ten largest. Finished sends and notifications older than FAY_RETENTION_DAYS are deleted and no longer counted. 400 invalid_range when `to` is before `from` or the range is longer than 92 days."
+      security: [{key: []}, {session: []}]
+      parameters:
+        - {name: from, in: query, schema: {type: string, format: date}, description: "Defaults to 29 days before `to`."}
+        - {name: to, in: query, schema: {type: string, format: date}, description: "Defaults to today."}
+      responses: *read
   /v1/platform/packs:
     get:
       tags: [platform]

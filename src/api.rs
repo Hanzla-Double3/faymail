@@ -646,6 +646,7 @@ pub async fn run() -> anyhow::Result<()> {
             "/v1/platform/settings",
             get(platform::settings).put(platform::configure),
         )
+        .route("/v1/platform/overview", get(platform::overview))
         .route("/v1/platform/tenants", get(platform::tenants))
         .route("/v1/platform/packs", get(platform::packs))
         .route("/v1/platform/tenants/{id}", put(platform::update))

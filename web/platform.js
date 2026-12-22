@@ -1,6 +1,7 @@
 // The platform console: every tenant's plan and limits, and sign-up settings.
 // Platform keys reach no mail and no tenant settings beyond these.
 import { badge, bytes, confirm, field, form, h, on, page, request, section, seen, table, toast, when } from "./ui.js";
+import { overview } from "./overview.js";
 import { providerName, providerSection, reportsSection, serverCard } from "./providers.js";
 
 const MB = 1048576;
@@ -339,4 +340,4 @@ async function settings(key, _, { reload, info }) {
     hosted && h("div", { class: "mt-12" }, productPage(key, s, reload))) };
 }
 
-export const platformViews = { tenants, settings };
+export const platformViews = { overview, tenants, settings };

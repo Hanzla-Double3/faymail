@@ -23,14 +23,14 @@ function mailboxes() {
   }
   return [...found.values()].sort((a, b) => a.address.localeCompare(b.address));
 }
-const PLATFORM = [["tenants", "Tenants", "list"], ["settings", "Settings", "key"]];
+const PLATFORM = [["overview", "Overview", "home"], ["tenants", "Tenants", "list"], ["settings", "Settings", "key"]];
 /** Public facts about this server: hosted or self-hosted, and IMAP. */
 let info = { mode: "self-hosted", name: "FayMail" };
 const platforms = () => session.keys.filter((k) => k.scope === "platform");
 const tenants = () => [...new Map(session.keys.filter((k) => k.scope === "admin").map((k) => [k.tenant_id, k])).values()];
 
 function landing(key) {
-  if (key?.scope === "platform") return `#/platform/${key.key_id}/tenants`;
+  if (key?.scope === "platform") return `#/platform/${key.key_id}/overview`;
   if (key?.scope === "admin") return `#/admin/${key.tenant_id}/overview`;
   if (key) return `#/mail/${key.mailbox_id}/${key.scope === "mail:send" ? "sent" : "inbox"}`;
   return "#/signin";

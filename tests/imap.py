@@ -278,6 +278,8 @@ def exercise():
     failures = [l for l in Path("imap.log").read_text().splitlines() if l.startswith("Failed sign-in:")]
     assert failures[-1] == "Failed sign-in: service=imap ip=127.0.0.1 failures=5", failures
     assert ALICE not in Path("imap.log").read_text()
+    # The operator's overview counts them. Bursts share one write a second later.
+    wait_for(lambda: sql("SELECT n FROM daily_counts WHERE name='signin.imap'") == "5")
     print("PASS IMAP keys are separate, bound to one mailbox and need the switch")
     print("PASS failed sign-ins are logged with the client address and no login name")
 

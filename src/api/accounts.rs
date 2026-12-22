@@ -185,7 +185,8 @@ pub(super) fn throttle(client: &limit::Client) -> Result<(), Error> {
 }
 
 /// The format fail2ban already reads from the mail-app service. No address.
-pub(super) fn failed(client: &limit::Client, failures: i32) {
+pub(super) fn failed(pool: &PgPool, client: &limit::Client, failures: i32) {
+    crate::counts::failed_signin(pool, crate::counts::Service::Web);
     let ip = client
         .0
         .map_or_else(|| "unknown".into(), |ip| ip.to_string());
@@ -364,11 +365,11 @@ pub(super) async fn sign_in(
     };
     let Some((identity, stored, locked)) = row else {
         checks(req.password, None).await;
-        failed(&client, 0);
+        failed(&app.pool, &client, 0);
         return Err(WRONG);
     };
     if locked {
-        failed(&client, 10);
+        failed(&app.pool, &client, 10);
         return Err(LOCKED);
     }
     let ok = checks(req.password, Some(stored)).await;
@@ -388,7 +389,7 @@ pub(super) async fn sign_in(
         .fetch_one(&app.pool)
         .await?;
     if !ok {
-        failed(&client, failures);
+        failed(&app.pool, &client, failures);
         return Err(WRONG);
     }
     let (cookies, keys) = open(&app.pool, identity).await?;

@@ -89,6 +89,10 @@ pub async fn cleanup() -> Result<()> {
     sqlx::query("DELETE FROM sessions WHERE expires_at<now()")
         .execute(&pool)
         .await?;
+    // Longer than the overview can show, and at most five rows a day.
+    sqlx::query("DELETE FROM daily_counts WHERE day<current_date-400")
+        .execute(&pool)
+        .await?;
     if days == 0 {
         return Ok(());
     }
@@ -123,6 +127,10 @@ pub async fn cleanup() -> Result<()> {
     Ok(())
 }
 
+async fn sample_queue() -> Result<()> {
+    crate::counts::sample_queue(&db::operator().await?).await
+}
+
 /// Keep Maddy's recipient tables current and run the cleanup daily.
 pub async fn run() -> Result<()> {
     retention_days()?;
@@ -131,6 +139,9 @@ pub async fn run() -> Result<()> {
     loop {
         if let Err(e) = db::export().await {
             eprintln!("Recipient export failed: {e}");
+        }
+        if let Err(e) = sample_queue().await {
+            eprintln!("Queue sample failed: {e}");
         }
         if let Err(e) = end_trials().await {
             eprintln!("Trial check failed: {e}");

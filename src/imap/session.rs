@@ -495,7 +495,7 @@ where
                 ok(&format!("[CAPABILITY {CAPS}] Logged in"))
             }
             Err(reason) => {
-                self.shared.failed(self.ip, "imap");
+                self.shared.failed(self.ip, crate::counts::Service::Imap);
                 tokio::time::sleep(Duration::from_secs(1)).await;
                 no(reason)
             }
@@ -548,7 +548,7 @@ where
                 self.login(user, password).await
             }
             _ => {
-                self.shared.failed(self.ip, "imap");
+                self.shared.failed(self.ip, crate::counts::Service::Imap);
                 no("[AUTHENTICATIONFAILED] Invalid credentials")
             }
         }
