@@ -3,7 +3,7 @@
 //! and remove them; each person changes their own password and recovery
 //! address.
 use super::{accounts, admin::Admin, two_factor, *};
-use axum::{http::HeaderMap, response::AppendHeaders};
+use axum::{extract::Query, http::HeaderMap, response::AppendHeaders};
 
 /// How long a set-password link from an admin lasts.
 const LINK_HOURS: i32 = 7 * 24;
@@ -181,7 +181,11 @@ pub(super) async fn send_link(
 
 /// Takes away a person's access to this tenant. Their sign-in stays for any
 /// other tenant.
-pub(super) async fn remove(Admin(mut g): Admin, Path(identity): Path<Uuid>) -> Reply {
+pub(super) async fn remove(
+    Admin(mut g): Admin,
+    Path(identity): Path<Uuid>,
+    Query(req): Query<admin::Leaving>,
+) -> Reply {
     let keys = keys_of(&mut g, identity).await?;
     if keys.contains(&g.key) {
         return Err(Error(StatusCode::CONFLICT, "cannot_remove_self"));
@@ -196,8 +200,10 @@ pub(super) async fn remove(Admin(mut g): Admin, Path(identity): Path<Uuid>) -> R
         .bind(identity)
         .execute(&mut *g.tx)
         .await?;
-    g.change("person.removed", email, json!({"removed":true}))
-        .await
+    let mut value =
+        super::send::left_behind(&mut g.tx, g.tenant, &keys, req.cancel_scheduled).await?;
+    value["removed"] = json!(true);
+    g.change("person.removed", email, value).await
 }
 
 /// The signed-in person behind the key named in X-FayMail-Key.

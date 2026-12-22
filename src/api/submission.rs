@@ -293,6 +293,7 @@ pub(super) fn read<'a>(
         // FayMail does not rewrite what a mail app built.
         track_opens: Some(false),
         unsubscribe: false,
+        send_at: None,
     })
 }
 

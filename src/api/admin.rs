@@ -1,5 +1,6 @@
 use super::*;
 use crate::{relay, secrets};
+use axum::extract::Query;
 use rand::random;
 use tokio::process::Command;
 
@@ -553,11 +554,27 @@ pub(super) async fn admin_key(
         .await
 }
 
-pub(super) async fn revoke(Admin(mut g): Admin, Path(id): Path<Uuid>) -> Reply {
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Leaving {
+    /// Also cancel the scheduled sends of the keys that stop working.
+    #[serde(default)]
+    pub(super) cancel_scheduled: bool,
+}
+
+/// Mail the key scheduled still goes out unless asked otherwise. The reply
+/// counts it either way, and revoking again can cancel it later.
+pub(super) async fn revoke(
+    Admin(mut g): Admin,
+    Path(id): Path<Uuid>,
+    Query(req): Query<Leaving>,
+) -> Reply {
     sqlx::query("UPDATE api_keys SET revoked_at=coalesce(revoked_at,now()) WHERE tenant_id=$1 AND key_id=$2 AND identity_id IS NULL RETURNING key_id")
         .bind(g.tenant).bind(id).fetch_one(&mut *g.tx).await?;
-    g.change("key.revoked", id.to_string(), json!({"revoked":true}))
-        .await
+    let mut value =
+        super::send::left_behind(&mut g.tx, g.tenant, &[id], req.cancel_scheduled).await?;
+    value["revoked"] = json!(true);
+    g.change("key.revoked", id.to_string(), value).await
 }
 
 #[derive(Deserialize)]

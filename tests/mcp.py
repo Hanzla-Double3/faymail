@@ -102,7 +102,7 @@ def checks():
         assert sender["token"] not in keys and reader["token"] not in keys
         print("PASS admin tools: DNS records, verification, mailboxes, send-only addresses and keys")
 
-        assert names(sender["token"]) == ["list_sent", "send_email", "send_status"]
+        assert names(sender["token"]) == ["cancel_send", "list_sent", "send_email", "send_status"]
         assert names(reader["token"]) == ["list_messages", "read_message"]
         refused = tool(sender["token"], "send_email", to=["a@b.test"], subject="Hi", text="Hello")
         assert refused["isError"] and "relay_not_configured" in refused["content"][0]["text"], refused
@@ -120,7 +120,7 @@ def checks():
                      capture_output=True, timeout=30, env=dict(os.environ, FAYMAIL_KEY=sender["token"]), check=True, cwd="/")
         answers = [json.loads(line) for line in out.stdout.splitlines()]
         assert [a["id"] for a in answers] == [1, 2], out.stdout
-        assert [t["name"] for t in answers[1]["result"]["tools"]] == ["send_email", "send_status", "list_sent"]
+        assert [t["name"] for t in answers[1]["result"]["tools"]] == ["send_email", "send_status", "cancel_send", "list_sent"]
         bad = sp.run([BIN, "mcp", "--url", url], input=json.dumps(lines[2]) + "\n", text=True, capture_output=True,
                      timeout=30, env=dict(os.environ, FAYMAIL_KEY="fm_bad"), cwd="/")
         assert bad.returncode != 0 and bad.stdout == "" and "not accepted" in bad.stderr

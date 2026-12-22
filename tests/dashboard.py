@@ -2,6 +2,7 @@
 
 Set FAY_SHOTS to a directory to keep a screenshot of every page.
 """
+from datetime import datetime, timedelta, timezone
 import http.client
 import json
 import os
@@ -459,6 +460,65 @@ def aliases_ui(page, view, tenant, a):
     print("PASS aliases and catch-all in the browser, with the spam warning before turning it on")
 
 
+def scheduled_ui(page, view, tenant, a, box, sender):
+    """A scheduled send in the send log and on the admin's page, and cancelling from both."""
+    def later(key, token=sender):
+        when = (datetime.now(timezone.utc) + timedelta(days=3)).isoformat()
+        req = urllib.request.Request(f"http://127.0.0.1:{os.environ['FAY_API_PORT']}/v1/send", method="POST", data=json.dumps(
+            {"to": ["mira@outside.test"], "subject": f"Reminder {key}", "text": "Hi", "send_at": when}).encode(),
+            headers={"Authorization": "Bearer " + token, "Content-Type": "application/json", "Idempotency-Key": key})
+        return json.load(urllib.request.urlopen(req, timeout=10))["id"]
+
+    def cancel():
+        page.get_by_role("button", name="Cancel message").click()
+        page.get_by_role("dialog").get_by_role("button", name="Cancel message").click()
+        expect(page.locator("#toasts")).to_contain_text("Message cancelled")
+        expect(page.get_by_role("button", name="Cancel message")).to_have_count(0)
+
+    page.set_viewport_size({"width": 1280, "height": 820})
+    one, two = later("one"), later("two")
+    view.show("scheduled-log", f"#/mail/{box}/sent")
+    expect(page.get_by_role("row", name=re.compile("Reminder one"))).to_contain_text("Scheduled")
+    view.show("scheduled-send", f"#/mail/{box}/sent/{one}")
+    expect(page.get_by_text("This message will be sent")).to_be_visible()
+    view.show("scheduled-send", size=(390, 780))
+    page.set_viewport_size({"width": 1280, "height": 820})
+    cancel()
+    expect(page.get_by_text("cancelled before it was sent")).to_be_visible()
+    expect(page.get_by_role("row", name=re.compile("mira@outside.test"))).to_contain_text("Not sent")
+    view.show("scheduled-cancelled")
+    view.show("scheduled-list", f"#/admin/{tenant}/sending")
+    expect(page.get_by_role("row", name=re.compile("Reminder two"))).to_contain_text("Scheduled")
+    view.show("scheduled-admin", f"#/admin/{tenant}/sending/{two}")
+    view.show("scheduled-admin", size=(390, 780))
+    page.set_viewport_size({"width": 1280, "height": 820})
+    cancel()
+    expect(page.get_by_role("row", name=re.compile("mira@outside.test"))).to_contain_text("Not sent")
+    assert sql(f"SELECT string_agg(DISTINCT status,',') FROM sends WHERE send_id IN ('{one}','{two}')") == "cancelled"
+    view.go(f"#/admin/{tenant}/activity")
+    expect(page.get_by_role("cell", name="Message cancelled", exact=True)).to_be_visible()
+
+    # Revoking a key offers to cancel what it scheduled, ticked at first.
+    leaked = call(a, "POST", "admin/keys", {"mailbox_id": box, "scope": "mail:send"})
+    three, four = later("three", leaked["token"]), later("four", leaked["token"])
+    view.go(f"#/admin/{tenant}/keys")
+    page.get_by_role("row", name=re.compile(leaked["token"].split("_")[2][:10])).get_by_role("button", name="Revoke").click()
+    ask = page.get_by_role("dialog")
+    expect(ask.get_by_label("Also cancel 2 scheduled messages")).to_be_checked()
+    # The button stays busy while it asks, so view.show would wait for it.
+    for width, height in ((390, 780), (1280, 820)):
+        page.set_viewport_size({"width": width, "height": height})
+        assert not page.evaluate("document.documentElement.scrollWidth > document.documentElement.clientWidth")
+        if view.shots:
+            page.screenshot(path=f"{view.shots}/scheduled-revoke-{width}.png")
+    ask.get_by_role("button", name="Revoke key").click()
+    expect(page.locator("#toasts")).to_contain_text("2 scheduled messages cancelled")
+    assert sql(f"SELECT string_agg(DISTINCT status,',') FROM sends WHERE send_id IN ('{three}','{four}')") == "cancelled"
+    # The checks after this expect the one send they made.
+    sql(f"DELETE FROM sends WHERE send_id IN ('{one}','{two}','{three}','{four}')")
+    print("PASS scheduled sends in the send log and the admin's list, cancelled from both")
+
+
 def push(page, view, a, box, base):
     page.context.grant_permissions(["notifications"], origin=base.rstrip("/"))
     token = call(a, "POST", "admin/keys", {"mailbox_id": box, "scope": "mail:read", "push_register": True})["token"]
@@ -559,6 +619,7 @@ def checks():
                 # A tracked send, opened twice, and one recipient's delivery report.
                 sql(f"UPDATE sends SET open_image='{base}o/x.gif',opened_at=created_at+interval '3 minutes',"
                     f"last_opened_at=created_at+interval '2 hours',opens=2 WHERE send_id='{send}'")
+                scheduled_ui(page, view, tenant, a, box, sender)
                 everything(page, view, tenant, box, send)
                 assert view.problems == [], view.problems
 

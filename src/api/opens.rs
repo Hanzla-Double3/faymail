@@ -114,7 +114,7 @@ pub(super) async fn sends(
 ) -> Reply {
     let mut rows: Vec<Value> = sqlx::query_scalar(
         "SELECT jsonb_build_object('id',s.send_id,'from',m.address,'status',s.status,'subject',s.content->'subject',
-            'recipients',cardinality(s.recipients)+cardinality(s.bcc),'created_at',s.created_at,
+            'recipients',cardinality(s.recipients)+cardinality(s.bcc),'created_at',s.created_at,'send_at',s.send_at,
             'track_opens',s.open_image IS NOT NULL,'opened_at',s.opened_at,'opens',s.opens)
         FROM sends s JOIN mailboxes m USING (tenant_id,mailbox_id) WHERE s.tenant_id=$1
         AND ($2::uuid IS NULL OR (s.created_at,s.send_id)<(SELECT created_at,send_id FROM sends WHERE tenant_id=$1 AND send_id=$2))
@@ -136,6 +136,16 @@ pub(super) async fn send(
 ) -> Reply {
     let value = super::send::view(&mut g.tx, g.tenant, None, id).await?;
     g.finish(value).await
+}
+
+/// Cancels any waiting send of the account, such as one scheduled by a key
+/// that has since been revoked.
+pub(super) async fn cancel(
+    super::admin::Admin(mut g): super::admin::Admin,
+    Path(id): Path<Uuid>,
+) -> Reply {
+    let value = super::send::withdraw(&mut g.tx, g.tenant, None, id).await?;
+    g.change("send.cancelled", id.to_string(), value).await
 }
 
 #[cfg(test)]
