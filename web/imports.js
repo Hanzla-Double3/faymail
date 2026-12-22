@@ -161,13 +161,41 @@ function send(key, made, file) {
   return job;
 }
 
+/** A file input styled as a button with the chosen name and size; files can also be dropped on it. */
+function filePicker(id, accept) {
+  const input = h("input", { id, type: "file", name: "file", class: "sr-only", accept });
+  const chosen = h("span", { class: "min-w-0 break-all text-muted" }, "No file chosen");
+  const zone = h("div", { class: "flex flex-wrap items-center gap-3 rounded-md border border-dashed border-line p-3" },
+    h("button", { type: "button", class: "btn", onclick: () => input.click() }, "Choose file"), chosen,
+    h("span", { class: "hidden text-[13px] text-muted md:inline" }, "or drop it here"));
+  const show = () => {
+    const f = input.files[0];
+    chosen.textContent = f ? `${f.name}, ${bytes(f.size)}` : "No file chosen";
+    chosen.classList.toggle("text-muted", !f);
+    chosen.classList.toggle("font-medium", Boolean(f));
+  };
+  input.addEventListener("change", show);
+  zone.addEventListener("dragover", (e) => { e.preventDefault(); zone.classList.add("bg-side"); });
+  zone.addEventListener("dragleave", () => zone.classList.remove("bg-side"));
+  zone.addEventListener("drop", (e) => {
+    e.preventDefault();
+    zone.classList.remove("bg-side");
+    if (!e.dataTransfer.files.length) return;
+    const list = new DataTransfer();
+    list.items.add(e.dataTransfer.files[0]);
+    input.files = list.files;
+    show();
+  });
+  return { input, node: h("div", {}, input, zone) };
+}
+
 /** Screen 1 for an upload: the file. */
 function uploadForm(key, box, call, choice, open) {
-  const input = h("input", { id: "imp-file", type: "file", name: "file", class: "input", required: true, accept: ".mbox,.zip,.tgz,.gz,application/mbox,application/zip,application/gzip" });
+  const { input, node: picker } = filePicker("imp-file", ".mbox,.zip,.tgz,.gz,application/mbox,application/zip,application/gzip");
   const shown = h("div", {});
   const submit = h("button", { class: "btn btn-primary" }, "Upload");
   const node = h("form", { class: "max-w-md space-y-4" },
-    h("div", { class: "space-y-1.5" }, h("label", { for: "imp-file", class: "block font-medium" }, "Export file"), input,
+    h("div", { class: "space-y-1.5" }, h("label", { for: "imp-file", class: "block font-medium" }, "Export file"), picker,
       h("p", { class: "hint" }, ".zip or .tgz from Google Takeout, a .zip of .mbox files, or one .mbox.")),
     h("p", { class: "notice" }, "From Gmail: at takeout.google.com choose only Mail, then download the .zip. Labels become folders here. ",
       external("https://support.google.com/accounts/answer/3024190", "How to export from Gmail")),
@@ -176,8 +204,11 @@ function uploadForm(key, box, call, choice, open) {
   node.addEventListener("submit", async (event) => {
     event.preventDefault();
     const file = input.files[0];
-    if (!file) return;
     shown.replaceChildren();
+    if (!file) {
+      shown.replaceChildren(h("p", { class: "notice notice-bad", role: "alert" }, "Choose the export file first."));
+      return;
+    }
     submit.disabled = true;
     submit.setAttribute("aria-busy", "true");
     try {
@@ -540,11 +571,11 @@ async function before(key, box, call, i, draw) {
 /** After the tab closed: choose the same file again to send the rest. */
 function resumeForm(key, box, call, i, draw) {
   const u = i.upload;
-  const input = h("input", { id: "imp-again", type: "file", class: "input", required: true });
+  const { input, node: picker } = filePicker("imp-again");
   const shown = h("div", {});
   const submit = h("button", { class: "btn btn-primary" }, "Carry on");
   const node = h("form", { class: "max-w-md space-y-4" },
-    h("div", { class: "space-y-1.5" }, h("label", { for: "imp-again", class: "block font-medium" }, "The same file"), input,
+    h("div", { class: "space-y-1.5" }, h("label", { for: "imp-again", class: "block font-medium" }, "The same file"), picker,
       h("p", { class: "hint" }, `${u.file_name}, ${bytes(u.size_bytes)}. ${bytes(u.received_bytes)} arrived so far.`)),
     shown, h("div", { class: "flex flex-wrap gap-2" }, submit, button("Cancel upload", async () => {
       if (await confirm({ title: "Cancel upload?", text: "FayMail deletes what arrived.", action: "Cancel upload", danger: true })) {
