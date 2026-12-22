@@ -296,6 +296,16 @@ async function settings(key, _, { reload, info }) {
           value: String(s.hold_min_complaints) }),
         field({ label: "Alert address", name: "alert_email", type: "email", value: s.alert_email ?? "",
           hint: "Told about every automatic hold. Needs the system send key." })]),
+      group("Budget packs", "Accounts on the Custom plan can let the service add a pack at the monthly recipient limit or when storage is full, up to a monthly cap their owner agrees to. FayMail records each pack for your billing; it never charges.", [
+        toggle("packs_enabled", "Offer budget packs", "Off until you turn it on. Billing reads the packs from /v1/platform/packs.", s.packs_enabled),
+        field({ label: "Recipients in a pack", name: "pack_recipients", type: "number", min: "1", max: "10000000", step: "1", required: true, value: String(s.pack_recipients) }),
+        field({ label: "Recipients pack price", name: "pack_recipients_price", maxlength: "40", value: s.pack_recipients_price ?? "", placeholder: "$5",
+          hint: "Shown to owners as written. Leave empty to say only that you set the price." }),
+        field({ label: "Storage in a pack, MB", name: "pack_storage_mb", type: "number", min: "1", max: "1048576", step: "any", required: true, value: toMb(s.pack_storage_bytes) }),
+        field({ label: "Storage pack price", name: "pack_storage_price", maxlength: "40", value: s.pack_storage_price ?? "", placeholder: "$2 a month" }),
+        field({ label: "Who can turn packs on", name: "packs_role", value: s.packs_role, options: [["owner", "The account's owner"], ["admin", "Any admin of the account"]] }),
+        field({ label: "Note after the consent sentence", name: "packs_note", rows: 2, maxlength: "300", value: s.packs_note ?? "",
+          hint: "For example where your terms are. Owners agree to the sentence with this note." })]),
       group("New accounts", "Limits how much a new account can send while it builds a record.", [
         field({ label: "Ramp-up days", name: "ramp_days", type: "number", min: "1", max: "365", step: "1",
           value: s.ramp_days == null ? "" : String(s.ramp_days), hint: "For accounts made after you turn it on, counted from when each was made. Leave empty for no ramp." }),
@@ -309,7 +319,10 @@ async function settings(key, _, { reload, info }) {
         hold_complaint_percent: v.hold_complaint_percent === "" ? null : Number(v.hold_complaint_percent),
         hold_min_recipients: Number(v.hold_min_recipients), hold_min_complaints: Number(v.hold_min_complaints),
         alert_email: v.alert_email.trim() || null, ramp_days: v.ramp_days === "" ? null : Number(v.ramp_days),
-        ramp_daily_recipients: Number(v.ramp_daily_recipients) };
+        ramp_daily_recipients: Number(v.ramp_daily_recipients),
+        packs_enabled: v.packs_enabled === "on", pack_recipients: Number(v.pack_recipients),
+        pack_recipients_price: v.pack_recipients_price.trim() || null, pack_storage_bytes: v.pack_storage_mb === toMb(s.pack_storage_bytes) ? s.pack_storage_bytes : Math.round(Number(v.pack_storage_mb) * MB),
+        pack_storage_price: v.pack_storage_price.trim() || null, packs_role: v.packs_role, packs_note: v.packs_note.trim() || null };
       if (hosted) body.signups_open = v.signups_open === "on";
       for (const p of ["trial", "free"]) Object.assign(body, {
         [p + "_quota_bytes"]: Math.round(Number(v[p + "_mb"]) * MB), [p + "_daily_recipients"]: Number(v[p + "_daily_recipients"]),
