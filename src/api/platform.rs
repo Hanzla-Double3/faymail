@@ -640,3 +640,51 @@ pub(super) async fn server(State(app): State<App>, _: Platform) -> Reply {
         "platform_sending": sending,
     })))
 }
+
+#[derive(Deserialize)]
+pub(super) struct Days {
+    /// YYYY-MM-DD, UTC. Defaults to the 30 days up to today.
+    from: Option<String>,
+    to: Option<String>,
+}
+
+const LONGEST_RANGE: i32 = 92;
+
+/// Counts across every account for the operator, never addresses or content.
+pub(super) async fn overview(State(app): State<App>, _: Platform, Query(q): Query<Days>) -> Reply {
+    let day = |d: &str| {
+        let b = d.as_bytes();
+        b.len() == 10
+            && b.iter().enumerate().all(|(i, c)| match i {
+                4 | 7 => *c == b'-',
+                _ => c.is_ascii_digit(),
+            })
+    };
+    if [&q.from, &q.to].into_iter().flatten().any(|d| !day(d)) {
+        return Err(INVALID);
+    }
+    // PostgreSQL checks that the days exist, as in 2026-02-30.
+    let valid: bool = sqlx::query_scalar(
+        "SELECT coalesce(pg_input_is_valid($1,'date'),true) AND coalesce(pg_input_is_valid($2,'date'),true)",
+    )
+    .bind(&q.from)
+    .bind(&q.to)
+    .fetch_one(&app.pool)
+    .await?;
+    if !valid {
+        return Err(INVALID);
+    }
+    let value: Option<Value> = sqlx::query_scalar(
+        "WITH t AS (SELECT coalesce($2::text::date,(clock_timestamp() AT TIME ZONE 'UTC')::date) AS hi),
+            r AS (SELECT coalesce($1::text::date,hi-29) AS lo,hi FROM t)
+        SELECT CASE WHEN hi-lo BETWEEN 0 AND $3-1 THEN fay_platform_overview(lo,hi) END FROM r",
+    )
+    .bind(&q.from)
+    .bind(&q.to)
+    .bind(LONGEST_RANGE)
+    .fetch_one(&app.pool)
+    .await?;
+    value
+        .map(Json)
+        .ok_or(Error(StatusCode::BAD_REQUEST, "invalid_range"))
+}

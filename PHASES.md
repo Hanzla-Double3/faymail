@@ -387,6 +387,18 @@ Mail apps can file mail into folders, and copies of what the API sends can be ke
 
 **Evidence** — The [IMAP suite](tests/imap.py), with local and S3 storage, lists the special-use folders, creates nested folders and refuses clashes and bad names, checks STATUS, LIST patterns and LSUB, copies with COPYUID and counts the storage, keeps copies out of the API and its events, moves with the date and flags kept and EXPUNGE in both sessions, appends with flags and a date, expunges inside one folder, refuses APPEND and COPY past the quota with nothing left behind, renames a folder with its children and contents, protects special folders, and returns storage when a folder is deleted. The [sending suite](tests/sending.py) checks that nothing is copied while copies are off, that an accepted send is copied once with Cc and HTML and no provider headers, stays out of the INBOX, and is skipped when storage is full. The IMAP suite also creates, renames and protects folders over the API with names mail apps read, moves a message with a new ID while an IMAP session gets its EXPUNGE, marks it read and unread, deletes only from Trash, moves in a full mailbox from the API and over IMAP, and empties Trash of mail older than 30 days. The [dashboard suite](tests/dashboard.py) opens folders from the sidebar with the open one marked, reads a message and marks it unread, moves it, deletes it to Trash and for good, creates, renames and deletes a folder, uses the menu on a phone-sized screen, and turns sent copies on and off. Unit tests cover the folder name rules, modified UTF-7, the new commands and dates, and uploads that end in a line break. Real mail clients are still to be tested.
 
+## Phase 35 · Operator overview · Complete locally
+
+How the whole server is doing, for the operator only.
+
+- The console opens on **Overview**. **Right now** shows mail that is due but has not left, how long the oldest has waited, scheduled mail and unknown outcomes, across all dates.
+- Charts show, per UTC day: sends by outcome, hard bounces, spam complaints, the queue's greatest depth and longest wait, failed sign-ins to the dashboard, IMAP and SMTP, and notifications given up. The range is 7, 30 or 90 days or any range up to 92. **Table** shows the same numbers. Arrow keys and the pointer read a day.
+- Storage lists the ten largest accounts with their share of the limit.
+- `GET /v1/platform/overview?from=&to=` returns the same numbers to a platform key. They are counts: no address, subject or content, and account names only for storage.
+- Migration 0033 adds `daily_counts`, a sealed table with at most five numbers a day, because failed sign-ins and the queue leave no other trace. `maintain` samples the queue every minute. Recording starts with this version, and earlier days show as not recorded. Finished sends older than `FAY_RETENTION_DAYS` leave the counts.
+
+**Evidence** — The [dashboard suite](tests/dashboard.py) refuses other keys and bad ranges, compares a day's numbers with the rows behind them, samples the queue through `maintain`, reads a day by keyboard and pointer, checks the table and ranges, and opens the page at 1280 and 390 pixels in light and dark. The [IMAP suite](tests/imap.py) checks that failed sign-ins are counted. The chart colors were checked for color-blind readers on both backgrounds.
+
 ## Phase 34 · Public pages · Complete locally
 
 What a visitor, a search engine, a link preview and an assistant see of a hosted service.

@@ -8,6 +8,7 @@ mod proto;
 mod session;
 mod submit;
 
+use crate::counts::Service;
 use anyhow::{Context, Result, bail, ensure};
 use std::{
     collections::HashMap,
@@ -231,7 +232,8 @@ impl Shared {
     }
     /// Count a failed sign-in and log it with the client address, one line
     /// each, so that tools such as fail2ban can act on it.
-    pub fn failed(&self, ip: IpAddr, service: &str) {
+    pub fn failed(&self, ip: IpAddr, service: Service) {
+        crate::counts::failed_signin(&self.pool, service);
         let n = {
             let mut limits = self.limits();
             if limits.failures.len() > 100_000 {
@@ -241,7 +243,10 @@ impl Shared {
             entry.1 += 1;
             entry.1
         };
-        eprintln!("Failed sign-in: service={service} ip={ip} failures={n}");
+        eprintln!(
+            "Failed sign-in: service={} ip={ip} failures={n}",
+            service.name()
+        );
         if n == FAILURES {
             eprintln!(
                 "Blocking sign-ins: ip={ip} for {} minutes",
