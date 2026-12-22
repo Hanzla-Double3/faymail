@@ -240,6 +240,11 @@ def signed_in(page, view, a, tenant):
         expect(card.get_by_text("_faymail.shop.test")).to_be_hidden()
         expect(page.locator("li", has_text="plain.test").get_by_text("_faymail.plain.test")).to_be_visible()
         expect(page.locator("li", has_text="one.test").get_by_role("link", name="Move mail at Example DNS")).to_be_visible()
+        # The inbound MX belongs to that step, after the sending records, not in their list.
+        one = page.locator("li", has_text="one.test")
+        expect(one.locator('[data-inbound="true"]')).to_have_count(0)
+        expect(one.get_by_text("resend._domainkey")).to_be_visible()
+        assert one.evaluate("li => li.lastElementChild.textContent.startsWith('Move incoming mail')")
         page.locator("li", has_text="shop.test").scroll_into_view_if_needed()
         view.show("connect-offer")
         page.set_viewport_size({"width": 390, "height": 780})

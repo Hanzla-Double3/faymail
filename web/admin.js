@@ -116,7 +116,7 @@ const sendingOf = (x) => x.resend_state ?? x.ses_state;
 async function domains(key, [kind, back], { reload }) {
   const { call, change } = context(key, reload), d = await call("GET", "");
   const returned = kind === "connected" && back ? decodeURIComponent(back) : null;
-  const record = ([type, name, value, why]) => h("div", { class: "grid gap-x-3 gap-y-1 border-t border-line pt-2 first:border-0 first:pt-0 sm:grid-cols-[3rem_1fr]" },
+  const record = ([type, name, value, why]) => h("div", { "data-inbound": String(type === "MX" && value === `10 ${d.access?.mx}.`), class: "grid gap-x-3 gap-y-1 border-t border-line pt-2 first:border-0 first:pt-0 sm:grid-cols-[3rem_1fr]" },
     h("span", { class: "font-medium" }, type),
     h("div", { class: "min-w-0 space-y-1" },
       h("div", { class: "flex flex-wrap items-center gap-x-3 gap-y-1" }, h("span", { class: "w-12 text-muted" }, "Name"), h("span", { class: "code min-w-0 flex-1" }, name), copyButton(name)),
@@ -174,12 +174,19 @@ function connectSlot(x, d, { call, returned }) {
         folded.append(records);
       }
     }
-    if (c?.links.receive && returned !== x.domain) slot.append(h("div", { class: "max-w-2xl space-y-3 border-t border-line pt-4" },
-      h("h4", { class: "font-medium" }, "Move incoming mail to FayMail"),
-      h("p", { class: "text-muted" }, `This changes where mail for ${x.domain} is delivered (its MX record). From then on mail stops arriving at your old provider. Do this after your old mail is imported.`),
-      h("p", { class: "notice notice-warn" }, `Your old provider keeps the mail it already has, but new mail goes only here. At ${at}, remove any other MX records for the domain.`),
-      go(c.links.receive, `Move mail at ${at}`)));
+    if (c?.links.receive && returned !== x.domain) {
+      // The inbound MX is this step's record, not one of the records to add.
+      const inbound = records?.querySelectorAll('[data-inbound="true"]') ?? [];
+      inbound.forEach((row) => row.remove());
+      if (records && inbound.length && !records.querySelector("[data-inbound]")) records.remove();
+      slot.parentElement.append(moveStep(c, at));
+    }
   }
+  const moveStep = (c, at) => h("div", { class: "max-w-2xl space-y-3 border-t border-line pt-4" },
+    h("h4", { class: "font-medium" }, "Move incoming mail to FayMail"),
+    h("p", { class: "text-muted" }, `This changes where mail for ${x.domain} is delivered (its MX record). From then on mail stops arriving at your old provider. Do this after your old mail is imported.`),
+    h("p", { class: "notice notice-warn" }, `Your old provider keeps the mail it already has, but new mail goes only here. At ${at}, remove any other MX records for the domain.`),
+    go(c.links.receive, `Move mail at ${at}`));
   /** Back from the provider: check DNS here for up to 10 minutes. */
   function checking(at) {
     const note = h("p", {}, at ? `Checking the records ${at} added…` : "Checking the records…");
