@@ -153,6 +153,7 @@ The [setup guide](SETUP.md) lists the administration and key routes. Invalid key
 | GET /v1/admin/sends?before={id} | List the account's sends, newest first |
 | GET /v1/admin/sends/{id} | Return any send of the account |
 | GET /o/{token} | The open-tracking image. Public, always the same GIF |
+| GET, POST /u/{token} | The unsubscribe page and its one-click POST (RFC 8058). Public |
 | PUT /v1/admin/sending | Set the tenant's daily recipient limit |
 | PUT /v1/admin/callbacks | Save a Resend signing secret or an SNS topic |
 | POST /v1/admin/sends/{id}/resolve | Retry or close an unknown outcome |
@@ -304,6 +305,7 @@ The receiver holds over-quota copies and deliveries to disabled addresses separa
 | 25 · Complete locally · Budget packs | Paid accounts may let FayMail add recipient or storage packs at a limit, up to a monthly cap their owner agrees to; billing reads the packs | Off by default and on paid plans only, owner-only consent stored, packs at the monthly limit and for new mail, the cap refuses, monthly renewal and lapse with notices, billing listing |
 | 26 · Complete locally · Folders and a Sent folder | IMAP folders with special use, APPEND, COPY and MOVE, copies of API sends in Sent, folders in the API and web inbox | Copies count toward storage and stay out of the API and webhooks, nothing partial past the quota, special folders protected, a sent copy once and only with room. Real mail clients are still to be tested |
 | 28 · Complete locally · Import mail from an export file | Takeout, mbox, zip and tgz uploads in checked pieces, read from storage without unpacking to disk, the same preview and copy as IMAP | Archive bombs refused, resumable upload and copy, files deleted on time, a server-wide cap on pending uploads |
+| 31 · Complete locally · One-click unsubscribe | List-Unsubscribe with one-click POST on bulk sends to one recipient, a page that asks first, an `unsubscribed` suppression | Opening the link changes nothing, later bulk mail refused or held while other mail still goes, signed per purpose |
 | 30 · Complete locally · Domain Connect | Signed one-click links to the domain's DNS provider for verification, sending records and, separately, MX | Off without a provider id and key, nothing stored, guarded lookups with limits, signed state on return, MX never in the first click. No real provider tried yet |
 | 29 · Complete locally · Open tracking | A signed 1×1 image in tracked HTML API sends, first and last open and a count per send, Recent sends and a page per send | Off by default, never in the Sent copy, SMTP or system mail, forged tokens ignored, no IP or device stored |
 | 27 · Complete locally · Import mail over IMAP | Read-only IMAP import with a preview, keeping in step until the move is finished, a list of failed messages, operator switch | Nothing changed at the source, no copies or gaps after a restart, public addresses and TLS only, password sealed and deleted, no webhooks for imported mail. Real providers are still to be tested |

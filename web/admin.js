@@ -650,8 +650,8 @@ async function sending(key, [id], { reload }) {
       value: String(d.tenant.daily_recipients), hint: "Resets at midnight UTC. Zero stops new messages." })],
     save: ({ n }) => change("Daily limit saved", "PUT", "/sending", { daily_recipients: Number(n) }) })),
     budgetSection(budget, me, change),
-    section("Blocked recipients", "FayMail blocks an address after a permanent bounce or a spam complaint. The newest 100 are listed.",
-      table(["Address", "Reason", "Since", ""], d.suppressions.map((s) => [h("span", { class: "break-all" }, s.address), { bounced: "Bounced", complained: "Marked as spam", manual: "Blocked by an admin" }[s.reason], when(s.created_at),
+    section("Blocked recipients", "FayMail blocks an address after a permanent bounce or a spam complaint. An address that unsubscribed gets no more bulk mail, but still gets messages sent without an unsubscribe link. The newest 100 are listed.",
+      table(["Address", "Reason", "Since", ""], d.suppressions.map((s) => [h("span", { class: "break-all" }, s.address), { bounced: "Bounced", complained: "Marked as spam", manual: "Blocked by an admin", unsubscribed: "Unsubscribed from bulk mail" }[s.reason], when(s.created_at),
         button("Unblock", async () => {
           if (await confirm({ title: `Unblock ${s.address}?`, text: "Mailing addresses that bounce or complain harms your sending reputation.", action: "Unblock" }))
             await change("Address unblocked", "DELETE", "/suppressions/" + encodeURIComponent(s.address));
@@ -699,7 +699,7 @@ const ACTIONS = {
   "admin.email_sign_in": "Signed in by email link", "platform.updated": "Account changed by the service", "relay.removed": "Moved to the service's sending",
   "platform.trial_ended": "Trial ended", "tenant.signed_up": "Account created",
   "suppression.added": "Address blocked", "suppression.removed": "Address unblocked", "tenant.quota": "Storage limit changed", "tenant.sending": "Daily limit changed",
-  "budget.changed": "Budget packs changed", "mailbox.opens.on": "Open tracking turned on", "mailbox.opens.off": "Open tracking turned off",
+  "budget.changed": "Budget packs changed", "mailbox.opens.on": "Open tracking turned on", "mailbox.opens.off": "Open tracking turned off", "suppression.unsubscribed": "Recipient unsubscribed",
   "import.started": "Import started", "import.finishing": "Import finishing", "import.finished": "Import finished",
   "import.cancelled": "Import cancelled", "import.secret_deleted": "Import password deleted", "import.password_changed": "Import password changed",
 };
@@ -710,7 +710,7 @@ async function activity(key, _, { reload }) {
   const subject = (a) => d.mailboxes.find((m) => m.mailbox_id === a.subject)?.address ?? (prefix.has(a.subject) ? prefix.get(a.subject) + "…" : a.action.startsWith("tenant.") || a.action.startsWith("platform.") ? "" : a.subject);
   return { node: page("Activity", h("p", { class: "-mt-5 mb-6 text-muted" }, "The last 50 changes to this tenant."),
     table(["Change", "Subject", "By", "When"], d.audit.map((a) => [ACTIONS[a.action] ?? a.action, h("span", { class: "break-all" }, subject(a)),
-      a.actor ? (person.has(a.actor) ? h("span", { class: "break-all" }, person.get(a.actor)) : h("span", { class: "code" }, (prefix.get(a.actor) ?? "Unknown") + "…")) : "Operator", when(a.occurred_at)]), "No changes yet.")) };
+      a.actor ? (person.has(a.actor) ? h("span", { class: "break-all" }, person.get(a.actor)) : h("span", { class: "code" }, (prefix.get(a.actor) ?? "Unknown") + "…")) : a.action === "suppression.unsubscribed" ? "The recipient" : "Operator", when(a.occurred_at)]), "No changes yet.")) };
 }
 
 /** Self-hosted only: what this server runs, and the commands that apply changes. */

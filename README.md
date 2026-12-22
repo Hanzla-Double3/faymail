@@ -44,6 +44,7 @@ Pick FayMail when you want an API-first mail service on your own domain and serv
 - **Receive** — Sync new mail with a cursor that never skips a message. Read text and sanitized HTML, or download the original and its attachments.
 - **Send-only addresses** — Addresses such as codes@ or reports@ for sign-in codes, reports and notifications. They send like any mailbox but have no inbox, use no storage, and mail sent to them is refused.
 - **Send** — Queue a message with CC, Reply-To and up to 10 MB of attachments, using an idempotency key. FayMail retries safe failures, and never resends a message whose outcome is unknown.
+- **Bulk mail** — Batches of up to 100 messages, with the one-click unsubscribe Gmail and Yahoo require. An unsubscribe stops later bulk mail to that address while receipts and codes still arrive.
 - **Delivery status** — Signed Resend and SES events update each recipient. Bounces and complaints block further mail to that address.
 - **One-click DNS** — With Domain Connect set up, people add a domain's records at providers that support it with one click. See [Domain Connect](docs/domain-connect.md).
 - **Open tracking** — Optional per mailbox and off by default. Shows when a sent HTML message was opened, without storing IP addresses or devices. See [open tracking](docs/open-tracking.md).
