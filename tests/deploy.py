@@ -144,7 +144,9 @@ def external_database(number):
         sp.run(["docker", "exec", name, "psql", "-U", "postgres", "-v", "ON_ERROR_STOP=1", "-c", line], check=True, stdout=sp.DEVNULL)
     base = f"127.0.0.1:{number}/faymail"
     Path(".env").write_text(f"DATABASE_URL=postgres://app:{secret}@{base}\nMIGRATION_DATABASE_URL=postgres://owner:{secret}@{base}\n"
-                            f"FAY_MASTER_KEY={secrets.token_hex(32)}\nFAY_HOSTNAME={HOST}\n")
+                            f"FAY_MASTER_KEY={secrets.token_hex(32)}\nFAY_HOSTNAME={HOST}\n"
+                            # Maddy signs its findings with its own name, not this one.
+                            "FAY_MX_HOST=mx.fay.test\n")
     return name
 
 

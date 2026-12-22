@@ -177,19 +177,21 @@ def replies(admin, box):
     assert sql(f"SELECT status FROM sends WHERE send_id='{planned}'") == "queued"
     call(free, "POST", f"send/{planned}/cancel")
     # The mail edge writes its findings above its Received line. Below that, it is only the sender's claim.
-    found, by = "Authentication-Results: mail.example.test; spf=pass; dmarc=fail\r\n", "Received: from x by y\r\n"
+    found, by = "Authentication-Results: edge.example.test; spf=pass; dmarc=fail\r\n", "Received: from x by y\r\n"
     for head, shown in [(found + by, {"spf": "pass", "dkim": None, "dmarc": "fail"}), (by + found, None)]:
         assert tool(key, "read_message", id=int(arrive(head)))["structuredContent"]["authentication"] == shown, head
     # Imported mail names the server that received it first.
-    other = found.replace("mail.example.test", "mx.other.test")
-    assert tool(key, "read_message", id=int(arrive(other + by)))["structuredContent"]["authentication"] is None
+    # The name in MX records does not count when the edge has its own.
+    for name in ["mx.other.test", "mail.example.test"]:
+        other = found.replace("edge.example.test", name)
+        assert tool(key, "read_message", id=int(arrive(other + by)))["structuredContent"]["authentication"] is None, name
     print("PASS a reply key answers the sender only, never robots, and stops at its limits")
 
 
 def checks():
     cli("migrate")
     admin = json.loads(cli("tenant-create", "One", "1000000"))["token"]
-    api = sp.Popen([BIN, "api"], env=dict(os.environ, FAY_MX_HOST="Mail.Example.test.", FAY_PUBLIC_URL=PUBLIC))
+    api = sp.Popen([BIN, "api"], env=dict(os.environ, FAY_MX_HOST="Mail.Example.test.", FAY_EDGE_HOSTNAME="Edge.Example.test.", FAY_PUBLIC_URL=PUBLIC))
     receiver = sp.Popen([BIN, "receive"])
     try:
         wait_for(lambda: Path(".local/sockets/inbox.sock").exists())

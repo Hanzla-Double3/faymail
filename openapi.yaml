@@ -1778,7 +1778,7 @@ components:
           items: {type: string}
         authentication:
           type: [object, "null"]
-          description: "What this server's mail edge found when the message arrived, such as pass, fail or none. Unless dmarc is pass, From may be forged. Null when it recorded nothing, and for imported mail, which another server received."
+          description: "What this server's mail edge found when the message arrived, such as pass, fail or none. Unless dmarc is pass, From may be forged. Null when it recorded nothing or under another name than FAY_EDGE_HOSTNAME, and for imported mail, which another server received."
           properties: {spf: {type: [string, "null"]}, dkim: {type: [string, "null"]}, dmarc: {type: [string, "null"]}}
         received_at: {type: string, format: date-time}
         size_bytes: {type: integer}

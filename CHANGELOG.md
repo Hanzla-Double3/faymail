@@ -4,7 +4,7 @@ Each release's notes are on its [GitHub release](https://github.com/Hanzla-Doubl
 
 ## 0.1.33
 
-Replies only ([Phase 37](PHASES.md)): a key scope `mail:reply` for AI assistants that reads one mailbox and can answer only the sender of a received message, with limits against loops; `answers` on `POST /v1/send`; and `authentication`, the SPF, DKIM and DMARC results, in `GET /v1/mail/{id}`. Adds migration 0035. After a rollback to 0.1.32 keys with the new scope are refused everywhere, and answers they had queued still go out, without the `Auto-Submitted` header.
+Replies only ([Phase 37](PHASES.md)): a key scope `mail:reply` for AI assistants that reads one mailbox and can answer only the sender of a received message, with limits against loops; `answers` on `POST /v1/send`; and `authentication`, the SPF, DKIM and DMARC results, in `GET /v1/mail/{id}`. The results need the name your mail server writes in `Authentication-Results`: the bundled Maddy works as it is, and with your own (`FAY_EDGE=own`) set the new `FAY_EDGE_HOSTNAME` if that name is not `FAY_HOSTNAME`. Adds migration 0035. After a rollback to 0.1.32 keys with the new scope are refused everywhere, and answers they had queued still go out, without the `Auto-Submitted` header.
 
 ## 0.1.32
 

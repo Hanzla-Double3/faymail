@@ -164,13 +164,13 @@ pub(super) async fn load(
 
 pub(super) async fn detail(g: Grant, State(app): State<App>, Path(id): Path<i64>) -> Reply {
     let (mut meta, bytes, _) = load(g, &app, id).await?;
-    let mx = app.site.mx.clone();
+    let edge = app.site.edge.clone();
     let ((text, html), references, authentication) = tokio::task::spawn_blocking(move || {
         let references = super::answer::references(&bytes);
         (
             bodies(&bytes),
             references,
-            super::answer::authentication(&bytes, mx.as_deref()),
+            super::answer::authentication(&bytes, edge.as_deref()),
         )
     })
     .await
