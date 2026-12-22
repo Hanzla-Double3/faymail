@@ -46,7 +46,7 @@ export function prompt(d) {
   lines.push("", `Sending is ${d.relay ? `set up through ${d.relay.provider === "ses" ? "Amazon SES" : "Resend"}` : "not set up yet: an admin connects Resend or Amazon SES on the Sending page"}.`,
     "",
     "## How the API works",
-    "- Keys: an admin key manages domains, mailboxes and keys. Each mailbox key opens one address, either for reading (mail:read) or for sending (mail:send).",
+    "- Keys: an admin key manages domains, mailboxes and keys. Each mailbox key opens one address, for reading (mail:read), for sending (mail:send) or for both (mail:read_send).",
     "- Add a domain: POST /v1/admin/domains, add the TXT record, then POST /v1/admin/domains/{domain}/verify.",
     "- Create an address: POST /v1/admin/mailboxes {\"address\":\"hello@example.com\"}. Add \"receives\":false for a send-only address.",
     "- Create a key: POST /v1/admin/keys {\"mailbox_id\":\"...\",\"scope\":\"mail:send\"}. The key is shown once.",

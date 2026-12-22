@@ -154,12 +154,28 @@ async fn load(mut g: Grant, app: &App, id: i64) -> Result<(Value, Vec<u8>), Erro
 
 pub(super) async fn detail(g: Grant, State(app): State<App>, Path(id): Path<i64>) -> Reply {
     let (mut meta, bytes) = load(g, &app, id).await?;
-    let (text, html) = tokio::task::spawn_blocking(move || bodies(&bytes))
-        .await
-        .map_err(|_| UNAVAILABLE)?;
+    let ((text, html), references) =
+        tokio::task::spawn_blocking(move || (bodies(&bytes), references(&bytes)))
+            .await
+            .map_err(|_| UNAVAILABLE)?;
+    meta["references"] = json!(references);
     meta["text"] = json!(text);
     meta["html"] = json!(html);
     Ok(Json(meta))
+}
+
+/// The thread before this message, oldest first. RFC 5322 falls back to
+/// In-Reply-To when it names exactly one message.
+fn references(raw: &[u8]) -> Vec<String> {
+    let Some(message) = inbox::parse(raw) else {
+        return vec![];
+    };
+    let list = super::send::message_ids(message.references());
+    if !list.is_empty() {
+        return list;
+    }
+    let parent = super::send::message_ids(message.in_reply_to());
+    if parent.len() == 1 { parent } else { vec![] }
 }
 
 fn download(bytes: Vec<u8>, filename: String) -> Response {

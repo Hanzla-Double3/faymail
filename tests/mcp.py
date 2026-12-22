@@ -6,7 +6,9 @@ import subprocess as sp
 import urllib.error
 import urllib.request
 
-from foundation import BIN, cli, prepare, run
+from foundation import BIN, call, cli, prepare, run
+from inbox import deliver
+from sending import sql
 from transport import wait_for
 
 PUBLIC = "https://mail.example.test"
@@ -44,11 +46,65 @@ def names(key):
     return sorted(t["name"] for t in rpc(key, "tools/list")["result"]["tools"])
 
 
+def threads(admin, box, sender):
+    """Answering mail: threads, and one key that reads and sends for one mailbox."""
+    both = tool(admin, "create_key", mailbox_id=box, access="read_send")["structuredContent"]["token"]
+    assert names(both) == ["cancel_send", "list_messages", "list_sent", "read_message", "send_email", "send_status"]
+    assert rpc(both, "tools/call", {"name": "list_keys", "arguments": {}})["error"]["code"] == -32602
+
+    def fields(key):
+        return next(t for t in rpc(key, "tools/list")["result"]["tools"] if t["name"] == "send_email")["inputSchema"]["properties"]
+    assert "in_reply_to" in fields(both) and "in_reply_to" not in fields(sender)
+
+    call(admin, "PUT", "admin/relay", {"provider": "resend", "password": "synthetic"})
+    for head in ["Message-ID: <three@out.test>\r\nIn-Reply-To: <two@out.test>\r\nReferences: <one@out.test> <two@out.test>",
+                 "Message-ID: <first@out.test>", "Message-ID: <Second@out.test>\r\nIn-Reply-To: <first@out.test>", "X-None: 1",
+                 "Message-ID: <long@out.test>\r\nReferences:" + "".join(f"\r\n <n{n}@out.test>" for n in range(60))]:
+        deliver(f"From: ann@out.test\r\nSubject: Question\r\n{head}\r\n\r\nHello?\r\n".encode(), to="hello@one.test")
+    listed = tool(both, "list_messages")["structuredContent"]["emails"]
+    assert [m["id"] for m in listed] == ["5", "4", "3", "2", "1"], listed
+    assert tool(both, "read_message", id=1)["structuredContent"]["references"] == ["one@out.test", "two@out.test"]
+
+    def answer(key, parent, name):
+        return tool(key, "send_email", to=["ann@out.test"], subject="Re: Question", text="Yes.", in_reply_to=parent, idempotency_key=name)
+
+    def thread(result):
+        assert not result["isError"], result
+        return json.loads(sql("SELECT jsonb_build_array(content->'in_reply_to',content->'references') FROM sends "
+                              f"WHERE send_id='{result['structuredContent']['id']}'"))
+    first = answer(both, 1, "a")
+    assert thread(first) == ["three@out.test", ["one@out.test", "two@out.test", "three@out.test"]]
+    assert answer(both, "1", "a")["structuredContent"]["id"] == first["structuredContent"]["id"]
+    assert thread(answer(both, 2, "b")) == ["first@out.test", ["first@out.test"]]
+    assert thread(answer(both, 3, "c")) == ["Second@out.test", ["first@out.test", "Second@out.test"]]
+    long = thread(answer(both, 5, "d"))[1]
+    assert long[0] == "n10@out.test" and long[-2:] == ["n59@out.test", "long@out.test"] and len(long) == 51
+    sent = sql("SELECT count(*) FROM sends")
+    # No Message-ID, no such message, not a message id, and a key that may not read.
+    for key, parent, error in [(both, 4, "message_has_no_id"), (both, 99, "not_found"), (both, "<three@out.test>", "invalid_request"),
+                               (both, 0, "invalid_request"), (sender, 1, "insufficient_scope")]:
+        refused = answer(key, parent, "e")
+        assert refused["isError"] and error in refused["content"][0]["text"], refused
+
+    # The key opens its own mailbox only: ids count per mailbox, so another's message 1 is a different one.
+    other = tool(admin, "create_mailbox", address="other@one.test")["structuredContent"]["mailbox_id"]
+    theirs = tool(admin, "create_key", mailbox_id=other, access="read_send")["structuredContent"]["token"]
+    assert tool(theirs, "list_messages")["structuredContent"]["emails"] == []
+    assert "not_found" in answer(theirs, 1, "f")["content"][0]["text"]
+    assert "not_found" in tool(theirs, "send_status", id=first["structuredContent"]["id"])["content"][0]["text"]
+    assert sql("SELECT count(*) FROM sends") == sent
+    call(both, "GET", "admin", status=403)
+    assert not tool(both, "cancel_send", id=first["structuredContent"]["id"])["isError"]
+    print("PASS one key reads and answers in the thread, for its own mailbox only, and a send key cannot name mail it may not read")
+
+
 def checks():
     cli("migrate")
     admin = json.loads(cli("tenant-create", "One", "1000000"))["token"]
     api = sp.Popen([BIN, "api"], env=dict(os.environ, FAY_MX_HOST="Mail.Example.test.", FAY_PUBLIC_URL=PUBLIC))
+    receiver = sp.Popen([BIN, "receive"])
     try:
+        wait_for(lambda: Path(".local/sockets/inbox.sock").exists())
         wait_for(lambda: api.poll() is None and not sp.call([BIN, "health"], stderr=sp.DEVNULL))
         mcp(None, {"jsonrpc": "2.0", "id": 1, "method": "initialize"}, 401)
         mcp("fm_bad", {"jsonrpc": "2.0", "id": 1, "method": "initialize"}, 401)
@@ -96,6 +152,7 @@ def checks():
         boxes = json.loads(tool(admin, "list_mailboxes")["content"][0]["text"])
         assert {b["address"]: b["send_only"] for b in boxes} == {"hello@one.test": False, "codes@one.test": True}
         assert tool(admin, "create_key", mailbox_id=codes, access="read")["isError"]
+        assert tool(admin, "create_key", mailbox_id=codes, access="read_send")["isError"]
         sender = tool(admin, "create_key", mailbox_id=codes, access="send")["structuredContent"]
         reader = tool(admin, "create_key", mailbox_id=box, access="read")["structuredContent"]
         keys = tool(admin, "list_keys")["content"][0]["text"]
@@ -108,6 +165,7 @@ def checks():
         assert refused["isError"] and "relay_not_configured" in refused["content"][0]["text"], refused
         assert tool(reader["token"], "list_messages")["structuredContent"]["emails"] == []
         assert tool(reader["token"], "read_message", id=1)["isError"]
+        threads(admin, box, sender["token"])
         assert not tool(admin, "revoke_key", key_id=reader["key_id"])["isError"]
         mcp(reader["token"], {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}, 401)
         print("PASS send and read tools go through the REST rules, and revoked keys stop at once")
@@ -127,8 +185,9 @@ def checks():
         assert sp.run([BIN, "mcp", "--url", "http://example.test"], capture_output=True, cwd="/").returncode != 0
         print("PASS the stdio bridge forwards messages, skips notifications and stops on a bad key")
     finally:
-        api.terminate()
-        api.wait()
+        for proc in (api, receiver):
+            proc.terminate()
+            proc.wait()
 
 
 if __name__ == "__main__":

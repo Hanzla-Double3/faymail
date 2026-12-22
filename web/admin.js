@@ -8,7 +8,7 @@ import { importPage, importSection } from "./imports.js";
 
 const MB = 1048576;
 const live = (k) => !k.revoked_at && (!k.expires_at || new Date(k.expires_at) > new Date());
-const access = (k) => k.scope === "admin" ? "Admin" : k.scope === "mail:send" ? "Send" : k.scope === "mail:imap" ? (k.can_send ? "Mail app" : "Mail app, read only") : k.push_register ? "Read and push" : "Read";
+const access = (k) => k.scope === "admin" ? "Admin" : k.scope === "mail:send" ? "Send" : k.scope === "mail:read_send" ? "Read and send" : k.scope === "mail:imap" ? (k.can_send ? "Mail app" : "Mail app, read only") : k.push_register ? "Read and push" : "Read";
 const PLANS = { trial: "Trial", free: "Free", custom: "Custom" };
 const modes = { off: "Off", push: "Push", webhook: "Webhook" };
 /** Keep the exact byte count unless someone edits the rounded number. */
@@ -510,8 +510,8 @@ function keyTable(keys, d, { change, data = d }) {
 
 function issueForm(boxes, call, signIn) {
   const shown = h("div", {});
-  const all = [["read", "Read mail"], ["push", "Read mail and register for push"], ["send", "Send mail"]];
-  const access = field({ label: "Access", name: "access", options: boxes[0].receives ? all : [["send", "Send mail"]] });
+  const all = [["read", "Read mail"], ["push", "Read mail and register for push"], ["send", "Send mail"], ["both", "Read and send mail"]];
+  const access = field({ label: "Access", name: "access", hint: boxes.some((m) => m.receives) && "For an AI assistant that answers mail, choose Read and send mail. Anyone can write to a mailbox, so check what the assistant sends.", options: boxes[0].receives ? all : [["send", "Send mail"]] });
   // A send-only address takes send keys only.
   const pick = (id) => {
     const box = boxes.find((m) => m.mailbox_id === id);
@@ -525,7 +525,7 @@ function issueForm(boxes, call, signIn) {
       field({ label: "Expires", name: "expires", options: [["", "Never"], ["86400", "In 1 day"], ["2592000", "In 30 days"], ["31536000", "In 1 year"]] }),
     ].filter(Boolean),
     save: async ({ mailbox = boxes[0].mailbox_id, access, expires }) => {
-      const key = await call("POST", "/keys", { mailbox_id: mailbox, scope: access === "send" ? "mail:send" : "mail:read",
+      const key = await call("POST", "/keys", { mailbox_id: mailbox, scope: { send: "mail:send", both: "mail:read_send" }[access] ?? "mail:read",
         push_register: access === "push", ...(expires && { expires_in_seconds: Number(expires) }) });
       shown.replaceChildren(secret({ title: "New key", value: key.token, text: "Copy it now. It is not shown again.",
         extra: button("Open in this dashboard", () => signIn(key.token)) }));
@@ -562,7 +562,7 @@ async function keys(key, _, { reload, signIn }) {
   const old = d.keys.filter((k) => !live(k));
   return { node: page("Keys",
     section("Active keys", "Admin keys let programs change settings. They cannot read mail.", keyTable(d.keys.filter(live), d, { change })),
-    section("Create a mailbox key", "Each key opens one mailbox, for reading or for sending.", active.length ? issueForm(active, call, signIn)
+    section("Create a mailbox key", "Each key opens one mailbox, for reading, for sending or for both.", active.length ? issueForm(active, call, signIn)
       : h("p", { class: "text-muted" }, "First ", h("a", { href: base + "mailboxes" }, "create a mailbox"), ".")),
     section("Create an admin key", person ? "For a program that manages this account: domains, mailboxes and keys."
       : "Sign in with your email and password to create admin keys.", person && adminKeyForm(call)),

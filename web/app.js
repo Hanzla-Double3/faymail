@@ -11,14 +11,15 @@ const SECTIONS = [
   ["activity", "Activity", "list"], ["server", "Server", "server"],
 ];
 
-/** Read and send keys for the same mailbox appear as one mailbox. */
+/** Read and send keys for the same mailbox appear as one mailbox. One key can be both. */
 function mailboxes() {
   const found = new Map();
   for (const key of session.keys.filter((k) => k.mailbox_id)) {
     const box = found.get(key.mailbox_id) ?? { id: key.mailbox_id, address: key.address };
-    if (key.scope === "mail:send") box.send ??= key;
+    const both = key.scope === "mail:read_send";
+    if (both || key.scope === "mail:send") box.send ??= key;
     // Prefer the read key that can also register for push.
-    else if (!box.read || key.push_register) box.read = key;
+    if (key.scope !== "mail:send" && (!box.read || key.push_register)) box.read = key;
     found.set(key.mailbox_id, box);
   }
   return [...found.values()].sort((a, b) => a.address.localeCompare(b.address));

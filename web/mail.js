@@ -353,7 +353,7 @@ function message(box, mail, context) {
     draft[box.id] = {
       to: mail.reply_to || mail.from, cc: "", reply_to: "", files: [], subject: /^re:/i.test(subject) ? subject : "Re: " + subject,
       text: `\n\nOn ${new Date(mail.received_at).toLocaleString()}, ${mail.from} wrote:\n` + (text ?? "").split("\n").map((l) => "> " + l).join("\n"),
-      id: crypto.randomUUID(),
+      id: crypto.randomUUID(), parent: /^<?[!-;=?-~]{1,510}>?$/.test(mail.message_id ?? "") && { in_reply_to: mail.message_id, references: mail.references },
     };
   } }, "Reply");
   return h("article", { class: "space-y-6 px-5 py-6 md:px-8" },
@@ -504,7 +504,7 @@ async function compose(box) {
       try {
         // The same ID after a lost response returns the first job, so nothing is sent twice.
         const job = await request(key, "POST", "send", { headers: { "Idempotency-Key": mail.id }, body: {
-          to: split(mail.to), ...(copies.length && { cc: copies }), ...(reply && { reply_to: reply }),
+          to: split(mail.to), ...(copies.length && { cc: copies }), ...(reply && { reply_to: reply }), ...mail.parent,
           subject: mail.subject, text: mail.text, ...(attachments.length && { attachments }),
           ...(mail.send_at && { send_at: new Date(mail.send_at).toISOString() }) } });
         delete draft[box.id];

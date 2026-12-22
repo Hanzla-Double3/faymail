@@ -1,6 +1,6 @@
 <article class="prose mx-auto max-w-3xl px-5 pt-10 pb-20 md:px-8 lg:pt-16">
   <h1 class="hero-title">Send and receive email with the {{name}} API</h1>
-  <p class="lead">The {{name}} API is a JSON API over HTTPS. A send key sends as one mailbox, a read key reads one mailbox, and neither can do the other's work. The full reference is the <a href="/openapi.yaml">OpenAPI file</a>.</p>
+  <p class="lead">The {{name}} API is a JSON API over HTTPS. A send key sends as one mailbox, a read key reads one mailbox, and a key made for both does both for its one mailbox. The full reference is the <a href="/openapi.yaml">OpenAPI file</a>.</p>
 
   <h2>How do I send an email?</h2>
   <p>Post the message to <code>/v1/send</code> with a send key and an <code>Idempotency-Key</code> of your choice. Repeating the request with the same key and content returns the same message instead of sending it twice.</p>
@@ -29,7 +29,7 @@
   <p>A signed webhook can tell your server about new mail and about sends whose status changed. It carries IDs only, never an address, a subject or content. Check the <code>FayMail-Signature</code> header before you trust it.</p>
 
   <h2>Can an AI assistant use it?</h2>
-  <p>Yes. <code>{{url}}/mcp</code> is a Model Context Protocol server over streamable HTTP. It takes the same keys as the API, so an assistant can do only what its key allows.</p>
+  <p>Yes. <code>{{url}}/mcp</code> is a Model Context Protocol server over streamable HTTP. It takes the same keys as the API, so an assistant can do only what its key allows. A key that reads and sends opens one mailbox and lets the assistant answer mail in the same thread. Anyone can write to a mailbox, so check what the assistant sends.</p>
   {{mail_apps}}
   <h2>Where are the details?</h2>
   <p>The <a href="/openapi.yaml">OpenAPI file</a> lists every route, field and error. Example clients in Python and Node.js are in the <a href="https://github.com/Hanzla-Double3/faymail/tree/main/examples">source repository</a>.</p>

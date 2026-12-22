@@ -1,7 +1,7 @@
 //! Mail that a mail app submits over SMTP, turned into an ordinary send. The
 //! same limits, suppressions and outbound worker apply as for the API.
 use super::send::{
-    File, MAX_FILES, MAX_REFERENCES, Message, enqueue, file_name, media_type, message_id, plain,
+    File, MAX_FILES, Message, enqueue, file_name, media_type, message_id, message_ids, plain,
 };
 
 pub const MAX_RECIPIENTS: usize = super::send::MAX_RECIPIENTS;
@@ -258,21 +258,8 @@ pub(super) fn read<'a>(
             content_id: cid,
         });
     }
-    let ids = |list: Option<mail_parser::TextList<'_>>| -> Vec<String> {
-        list.map(|l| {
-            (0..l.len())
-                .filter_map(|i| l.get(i))
-                .filter_map(message_id)
-                .map(String::from)
-                .collect()
-        })
-        .unwrap_or_default()
-    };
-    let in_reply_to = ids(msg.in_reply_to()).into_iter().next();
-    let mut references = ids(msg.references());
-    if references.len() > MAX_REFERENCES {
-        references.drain(..references.len() - MAX_REFERENCES);
-    }
+    let in_reply_to = message_ids(msg.in_reply_to()).into_iter().next();
+    let references = message_ids(msg.references());
     let reply_to = addresses(msg.reply_to())
         .into_iter()
         .next()

@@ -2,6 +2,10 @@
 
 Each release's notes are on its [GitHub release](https://github.com/Hanzla-Double3/faymail/releases). This file records what those pages cannot.
 
+## 0.1.32
+
+Assistants that answer mail ([Phase 36](PHASES.md)): a key scope `mail:read_send` that reads and sends as one mailbox, `in_reply_to` on the MCP tool `send_email`, and `references` in `GET /v1/mail/{id}`. Replies from the dashboard now join the thread they answer. Adds migration 0034. After a rollback to 0.1.31 keys with the new scope are refused everywhere and nothing else changes.
+
 ## 0.1.31
 
 Fixes for hosted servers. No migration.
