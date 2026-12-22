@@ -474,9 +474,16 @@ def sent_copies(admin, mailbox, reader, alice):
     # The message has left, so a full mailbox only skips the copy.
     tenant = call(admin, "GET", "me")["tenant_id"]
     sql(f"UPDATE tenants SET quota_bytes=1 WHERE tenant_id='{tenant}'")
+    # filed_at is set before the copy is stored, so making room again has to
+    # wait until the worker has dropped the copy, or it would rightly keep it.
+    sql("CREATE SEQUENCE copies_dropped; CREATE FUNCTION copy_dropped() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER "
+        "AS $$BEGIN PERFORM nextval('public.copies_dropped'); RETURN NULL; END$$; "
+        "CREATE TRIGGER copy_dropped AFTER DELETE ON mail FOR EACH ROW EXECUTE FUNCTION copy_dropped()")
     full = submit(alice, "kept-full")
     settled(alice, full, "accepted")
-    wait_for(lambda: sql(f"SELECT filed_at IS NOT NULL FROM sends WHERE send_id='{full}'") == "t")
+    wait_for(lambda: sql("SELECT is_called FROM copies_dropped") == "t")
+    sql("DROP TRIGGER copy_dropped ON mail; DROP FUNCTION copy_dropped(); DROP SEQUENCE copies_dropped")
+    assert sql(f"SELECT filed_at IS NOT NULL FROM sends WHERE send_id='{full}'") == "t"
     assert folders()["Sent"]["messages"] == 1
     sql(f"UPDATE tenants SET quota_bytes=5000000 WHERE tenant_id='{tenant}'")
     call(admin, "PUT", path, {"active": True, "keep_sent": False})

@@ -823,7 +823,7 @@ paths:
         signing_secret is returned only when it is new. A webhook receives
         {"event_id","type":"mail.received","mailbox_id","email_id"} and, with send_events,
         {"event_id","type":"send.status","mailbox_id","send_id"} when a send reaches accepted,
-        failed or unknown, or its provider reports on delivery. Events can repeat or arrive out of order.
+        failed, unknown or cancelled, or its provider reports on delivery. Events can repeat or arrive out of order.
       requestBody:
         required: true
         content:

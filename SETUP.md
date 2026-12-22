@@ -277,7 +277,7 @@ FayMail sends this body with `FayMail-Timestamp` and `FayMail-Signature` headers
 {"event_id":"…","type":"mail.received","mailbox_id":"…","email_id":"42"}
 ```
 
-Add `"send_events":true` to the settings to hear about sent mail too. FayMail then calls the same URL when a send becomes accepted, failed or unknown, and when the provider reports on delivery. Fetch `GET /v1/send/{id}` for the details. The option is off by default and stays as it is when you leave it out.
+Add `"send_events":true` to the settings to hear about sent mail too. FayMail then calls the same URL when a send becomes accepted, failed, unknown or cancelled, and when the provider reports on delivery. Fetch `GET /v1/send/{id}` for the details. The option is off by default and stays as it is when you leave it out.
 
 ```json
 {"event_id":"…","type":"send.status","mailbox_id":"…","send_id":"…"}

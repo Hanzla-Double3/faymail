@@ -13,6 +13,7 @@ import subprocess as sp
 import time
 import urllib.error
 import urllib.request
+from zoneinfo import ZoneInfo
 
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec
@@ -498,6 +499,36 @@ def scheduled_ui(page, view, tenant, a, box, sender):
     view.go(f"#/admin/{tenant}/activity")
     expect(page.get_by_role("cell", name="Message cancelled", exact=True)).to_be_visible()
 
+    # Compose schedules in the browser's time zone and says which one.
+    view.go(f"#/mail/{box}/compose")
+    page.get_by_label("To", exact=True).fill("mira@outside.test")
+    page.get_by_label("Subject").fill("Reminder five")
+    page.get_by_label("Message").fill("Hi")
+    view.show("later-off")
+    page.get_by_role("button", name="Send later").click()
+    expect(page.get_by_text("In your time zone, Asia/Karachi")).to_be_visible()
+    expect(page.get_by_text(re.compile("9:00.*GMT\\+5"))).to_be_visible()
+    page.get_by_role("button", name="Don't schedule").click()
+    expect(page.get_by_role("button", name="Send", exact=True)).to_be_visible()
+    page.get_by_role("button", name="Send later").click()
+    day = (datetime.now(ZoneInfo("Asia/Karachi")) + timedelta(days=4)).date().isoformat()
+    page.get_by_label("Send at").fill(f"{day}T14:30")
+    expect(page.get_by_text(re.compile("2:30.*GMT\\+5"))).to_be_visible()
+    # The draft keeps the time while the person looks elsewhere.
+    view.go(f"#/mail/{box}/sent")
+    view.go(f"#/mail/{box}/compose")
+    expect(page.get_by_label("Send at")).to_have_value(f"{day}T14:30")
+    for size in ((1280, 820), (390, 780)):
+        page.set_viewport_size({"width": size[0], "height": size[1]})
+        page.get_by_role("button", name="Schedule", exact=True).evaluate("e => e.scrollIntoView({ block: 'end' })")
+        view.show("later-on", size=size)
+    page.set_viewport_size({"width": 1280, "height": 820})
+    page.get_by_role("button", name="Schedule", exact=True).click()
+    expect(page.get_by_text("This message will be sent")).to_be_visible()
+    five = page.url.split("/")[-1]
+    assert sql(f"SELECT to_char(send_at AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI') FROM sends WHERE send_id='{five}'") == f"{day} 09:30"
+    cancel()
+
     # Revoking a key offers to cancel what it scheduled, ticked at first.
     leaked = call(a, "POST", "admin/keys", {"mailbox_id": box, "scope": "mail:send"})
     three, four = later("three", leaked["token"]), later("four", leaked["token"])
@@ -515,8 +546,8 @@ def scheduled_ui(page, view, tenant, a, box, sender):
     expect(page.locator("#toasts")).to_contain_text("2 scheduled messages cancelled")
     assert sql(f"SELECT string_agg(DISTINCT status,',') FROM sends WHERE send_id IN ('{three}','{four}')") == "cancelled"
     # The checks after this expect the one send they made.
-    sql(f"DELETE FROM sends WHERE send_id IN ('{one}','{two}','{three}','{four}')")
-    print("PASS scheduled sends in the send log and the admin's list, cancelled from both")
+    sql(f"DELETE FROM sends WHERE send_id IN ('{one}','{two}','{three}','{four}','{five}')")
+    print("PASS scheduled sends in Compose with the time zone, in the send log and the admin's list, cancelled from both")
 
 
 def push(page, view, a, box, base):
@@ -601,7 +632,7 @@ def checks():
         assert call(a, "GET", "admin")["access"]["public_url"] == base[:-1]
         with sync_playwright() as p:
             browser = p.chromium.launch(executable_path=shutil.which("chromium") or shutil.which("google-chrome"))
-            page = browser.new_page()
+            page = browser.new_page(timezone_id="Asia/Karachi")
             page.set_default_timeout(8000)
             view = Pages(page, SHOTS)
             try:
