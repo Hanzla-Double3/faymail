@@ -45,7 +45,7 @@ fn escape(text: &str) -> String {
 /// A page on the dashboard's stylesheet, with nothing inline.
 fn page(status: StatusCode, name: &str, title: &str, body: &str) -> Response {
     let html = format!(
-        r#"<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>{title} · {name}</title><link rel="stylesheet" href="/app.css"></head><body class="bg-canvas text-ink"><main class="mx-auto max-w-md px-5 py-16 space-y-5"><h1 class="text-xl font-semibold">{title}</h1>{body}</main></body></html>"#,
+        r#"<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>{title} · {name}</title><link rel="stylesheet" href="/app.css"></head><body class="bg-canvas text-ink"><main class="mx-auto max-w-md px-5 py-16 space-y-5 wrap-anywhere"><h1 class="text-xl font-semibold">{title}</h1>{body}</main></body></html>"#,
         name = escape(name),
         title = escape(title),
     );
