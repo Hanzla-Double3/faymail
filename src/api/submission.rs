@@ -292,6 +292,7 @@ pub(super) fn read<'a>(
         message_id: msg.message_id().and_then(message_id).map(String::from),
         // FayMail does not rewrite what a mail app built.
         track_opens: Some(false),
+        unsubscribe: false,
     })
 }
 

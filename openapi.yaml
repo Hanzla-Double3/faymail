@@ -59,6 +59,27 @@ paths:
       security: []
       responses:
         "303": {description: To the dashboard}
+  /u/{token}:
+    parameters:
+      - {name: token, in: path, required: true, schema: {type: string, maxLength: 60}}
+    get:
+      tags: [send]
+      summary: The unsubscribe page
+      description: An HTML page with one button. Opening it changes nothing.
+      security: []
+      responses:
+        "200": {description: The page, content: {text/html: {}}}
+        "404": {description: The link does not work, content: {text/html: {}}}
+    post:
+      tags: [send]
+      summary: Unsubscribe with one click
+      description: |
+        Where mail apps post `List-Unsubscribe=One-Click` (RFC 8058), and where the page's button posts.
+        Adds an `unsubscribed` suppression for the send's recipient. Repeating it is harmless.
+      security: []
+      responses:
+        "200": {description: Unsubscribed, content: {text/html: {}}}
+        "404": {description: The link does not work, content: {text/html: {}}}
   /mcp:
     post:
       tags: [mcp]
@@ -431,6 +452,14 @@ paths:
                         default: application/octet-stream
                         description: A type without parameters. multipart and message types are not allowed.
                       content: {type: string, contentEncoding: base64, minLength: 4}
+                unsubscribe:
+                  type: boolean
+                  default: false
+                  description: |
+                    Adds a one-click unsubscribe link (List-Unsubscribe, RFC 8058), as Gmail and Yahoo
+                    require for bulk mail. Needs exactly one recipient. An unsubscribe blocks later mail
+                    that has this flag; mail without it still goes out. 400 unsubscribe_needs_one_recipient;
+                    409 unsubscribe_unavailable when the server has no public URL.
                 track_opens:
                   type: [boolean, "null"]
                   description: |
@@ -1686,6 +1715,7 @@ components:
         reply_to: {type: [string, "null"]}
         from: {type: string, format: email}
         track_opens: {type: boolean, description: Whether the message carries the open-tracking image.}
+        unsubscribe: {type: boolean, description: Whether the message carries a one-click unsubscribe link.}
         opened_at: {type: [string, "null"], format: date-time, description: When the image first loaded.}
         last_opened_at: {type: [string, "null"], format: date-time}
         opens: {type: integer, maximum: 1000, description: "Image loads. One send is one message, so with several recipients any of them counts."}

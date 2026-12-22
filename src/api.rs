@@ -18,6 +18,7 @@ mod session;
 mod signup;
 pub mod submission;
 mod two_factor;
+mod unsubscribe;
 use crate::db::{self, Tx};
 pub use accounts::{AppPassword, app_password, invite};
 use axum::{
@@ -487,6 +488,7 @@ pub async fn run() -> anyhow::Result<()> {
     let router = Router::new()
         .route("/healthz", get(healthz))
         .route("/o/{token}", get(opens::load))
+        .route("/u/{token}", get(unsubscribe::ask).post(unsubscribe::leave))
         .route("/v1/domain-connect/return", get(connect::back))
         .route("/v1/admin/domains/{domain}/connect", get(connect::offer))
         .route(

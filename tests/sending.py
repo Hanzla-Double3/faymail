@@ -560,6 +560,51 @@ def open_tracking(admin, mailbox, reader, alice, orders):
     print("PASS open tracking: an image in tracked HTML API sends only, never in the Sent copy; opens counted once per quiet period; forged tokens ignored")
 
 
+def page(method, path, body=None):
+    req = urllib.request.Request(f"http://127.0.0.1:{os.environ['FAY_API_PORT']}{path}", data=body, method=method)
+    try:
+        res = urllib.request.urlopen(req, timeout=10)
+    except urllib.error.HTTPError as e:
+        res = e
+    assert res.headers["Content-Type"].startswith("text/html") and "unsafe" not in res.headers["Content-Security-Policy"]
+    return res.status, res.read().decode()
+
+
+def unsubscribe_links(admin, alice):
+    member = "list@c.test"
+    submit(alice, "bulk-two", 400, "unsubscribe_needs_one_recipient", to=[member, "x@c.test"], unsubscribe=True)
+    submit(alice, "bulk-cc", 400, "unsubscribe_needs_one_recipient", to=[member], cc=["x@c.test"], unsubscribe=True)
+    job = submit(alice, "bulk-1", to=[member], html="<p>News</p>", unsubscribe=True)
+    assert settled(alice, job, "accepted")["unsubscribe"] is True
+    [copy] = received(job)
+    msg = email.message_from_string(copy["raw"], policy=email.policy.default)
+    link = msg["List-Unsubscribe"].strip("<>")
+    assert msg["List-Unsubscribe-Post"] == "List-Unsubscribe=One-Click", copy["raw"][:600]
+    assert link.startswith(os.environ["FAY_PUBLIC_URL"] + "/u/"), link
+    path = urllib.parse.urlsplit(link).path
+    # Opening the page changes nothing; it asks first.
+    status, html = page("GET", path)
+    assert status == 200 and "Unsubscribe</button>" in html and ALICE in html, html
+    blocked = lambda: [x for x in call(admin, "GET", "admin")["suppressions"] if x["address"] == member]
+    assert blocked() == []
+    # The mail app's one-click POST, then a repeat from the page.
+    status, html = page("POST", path, b"List-Unsubscribe=One-Click")
+    assert status == 200 and "You are unsubscribed" in html, html
+    assert page("POST", path, b"")[0] == 200
+    assert [x["reason"] for x in blocked()] == ["unsubscribed"], blocked()
+    actions = [a["action"] for a in call(admin, "GET", "admin")["audit"]]
+    assert actions.count("suppression.unsubscribed") == 1, actions
+    # Later bulk mail is refused; mail without a link still goes out.
+    submit(alice, "bulk-2", 422, "recipient_suppressed", to=[member], text="More news", unsubscribe=True)
+    assert batch(admin, alice, 422, "bulk-batch", [{"to": [USER], "subject": "a", "text": "a", "unsubscribe": True},
+                                                  {"to": [member], "subject": "b", "text": "b", "unsubscribe": True}])["index"] == 1
+    settled(alice, submit(alice, "receipt", to=[member], text="Your receipt"), "accepted")
+    for bad in [path[:-2] + ("AA" if not path.endswith("AA") else "BB"), "/u/nothing"]:
+        assert page("GET", bad)[0] == 404 and page("POST", bad)[0] == 404
+    call(admin, "DELETE", "admin/suppressions/" + member)
+    print("PASS one-click unsubscribe: headers on bulk sends to one recipient, a page that asks, a POST that blocks later bulk mail only")
+
+
 def threading_headers(admin, mailbox, alice):
     """Returns a send from a named key, for the delivery event checks."""
     for bad in [{"in_reply_to": ""}, {"in_reply_to": "<a@b>\r\nBcc: x@y.test"}, {"in_reply_to": "<a@b> <c@d>"},
@@ -662,6 +707,7 @@ def exercise(worker, sns_paths, ses, lock):
     attachments(a, alice, bob)
     sent_copies(a, mailbox, reader, alice)
     open_tracking(a, mailbox, reader, alice, orders)
+    unsubscribe_links(a, alice)
     threading_headers(a, mailbox, alice)
 
     fault("defer")

@@ -53,6 +53,10 @@ pub(super) struct Message<'a> {
     /// when the mailbox has it off.
     #[serde(default)]
     pub track_opens: Option<bool>,
+    /// A one-click unsubscribe link for bulk mail. One recipient only, so the
+    /// link names who leaves.
+    #[serde(default)]
+    pub unsubscribe: bool,
     /// From mail apps only. The API has no blind copies.
     #[serde(skip)]
     pub bcc: Vec<String>,
@@ -84,6 +88,7 @@ pub(super) struct Validated {
     files: Vec<Vec<u8>>,
     /// The send did not turn open tracking off.
     pub track: bool,
+    pub unsubscribe: bool,
 }
 
 /// Stops at `MAX` items, before a hostile list can use much memory.
@@ -231,6 +236,12 @@ impl Message<'_> {
         if (self.to.is_empty() && !app) || count == 0 || count > MAX_RECIPIENTS {
             return Err(INVALID);
         }
+        if self.unsubscribe && count != 1 {
+            return Err(Error(
+                StatusCode::BAD_REQUEST,
+                "unsubscribe_needs_one_recipient",
+            ));
+        }
         let recipients: Vec<String> = self
             .to
             .iter()
@@ -320,6 +331,7 @@ impl Message<'_> {
             content,
             files,
             track: self.track_opens != Some(false),
+            unsubscribe: self.unsubscribe,
         })
     }
 }
@@ -385,6 +397,7 @@ pub(super) async fn submit(State(app): State<App>, request: Request) -> Accepted
         content,
         files,
         track,
+        unsubscribe,
     } = message.validate(false)?;
     drop(bytes);
     let digest = digest(&recipients, &content, cc)?;
@@ -397,6 +410,7 @@ pub(super) async fn submit(State(app): State<App>, request: Request) -> Accepted
         content,
         files,
         track,
+        unsubscribe,
     };
     enqueue(g, key, digest, validated, "api", Some(&app)).await
 }
@@ -481,6 +495,7 @@ async fn queue(
         mut content,
         files,
         track,
+        unsubscribe,
     } = validated;
     let attached: usize = files.iter().map(Vec::len).sum();
     type Usage = (i32, i32, Option<i32>, bool, bool);
@@ -522,7 +537,7 @@ async fn queue(
         coalesce((SELECT CASE (SELECT provider FROM fay_platform_relay()) WHEN 'resend' THEN d.resend_state='verified'
             ELSE d.ses_state='verified' END FROM mailboxes m JOIN domains d USING(tenant_id,domain)
             WHERE m.tenant_id=$1 AND m.mailbox_id=$5),false),
-        EXISTS(SELECT 1 FROM suppressions WHERE tenant_id=$1
+        EXISTS(SELECT 1 FROM suppressions WHERE tenant_id=$1 AND (reason<>'unsubscribed' OR $6)
             AND address IN (SELECT lower(r) FROM unnest($2::text[]||$4::text[]) r)),
         fay_daily_limit($1),
         (SELECT coalesce(sum(attachment_bytes),0)::bigint FROM sends WHERE tenant_id=$1 AND attachment_bytes>0),
@@ -534,6 +549,7 @@ async fn queue(
     .bind(g.key)
     .bind(&bcc)
     .bind(mailbox)
+    .bind(unsubscribe)
     .fetch_one(&mut *g.tx)
     .await?;
     // A name set on the send key wins over one a mail app supplies.
@@ -603,10 +619,19 @@ async fn queue(
         }
         None => None,
     };
+    // Unsubscribe links point at this server, so they need its public URL.
+    let leave = match unsubscribe {
+        true => Some(
+            tracker
+                .and_then(|app| super::unsubscribe::url(app, id))
+                .ok_or(Error(StatusCode::CONFLICT, "unsubscribe_unavailable"))?,
+        ),
+        false => None,
+    };
     let id: Uuid = sqlx::query_scalar(
         "INSERT INTO sends(tenant_id,mailbox_id,key_id,idempotency_key,request_digest,recipients,content,cc,attachments,attachment_bytes,bcc,origin,
-            send_id,open_image)
-        VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) RETURNING send_id",
+            send_id,open_image,unsubscribe)
+        VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15) RETURNING send_id",
     )
     .bind(g.tenant)
     .bind(mailbox)
@@ -622,6 +647,7 @@ async fn queue(
     .bind(origin)
     .bind(id)
     .bind(tracked)
+    .bind(leave)
     .fetch_one(&mut *g.tx)
     .await?;
     Ok(json!({"id":id,"status":"queued","message_id":null}))
@@ -722,6 +748,7 @@ pub(super) async fn view(
         'attachments',CASE WHEN content IS NOT NULL THEN (SELECT coalesce(jsonb_agg(a.about-'sha256' ORDER BY a.n),'[]')
             FROM jsonb_array_elements(content->'attachments') WITH ORDINALITY a(about,n)) END,
         'track_opens',open_image IS NOT NULL,'opened_at',opened_at,'last_opened_at',last_opened_at,'opens',opens,
+        'unsubscribe',unsubscribe IS NOT NULL,
         'open_possibly_automatic',opened_at IS NOT NULL AND opened_at < coalesce((SELECT min(v.occurred_at) FROM send_events v
             WHERE v.tenant_id=s.tenant_id AND v.send_id=s.send_id AND v.kind='delivered'),data_at) + interval '30 seconds',
         'recipients',(SELECT jsonb_agg(jsonb_build_object('address',r.address,

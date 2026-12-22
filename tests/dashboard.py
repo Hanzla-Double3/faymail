@@ -11,6 +11,7 @@ import shutil
 import subprocess as sp
 import time
 import urllib.error
+import urllib.request
 
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec
@@ -518,6 +519,22 @@ def checks():
                 expect(page.get_by_role("heading", name="Sign in to FayMail")).to_be_visible()
                 assert page.context.cookies() == []
                 print("PASS unknown send, replay, revoked key and sign-out in the browser")
+                # The unsubscribe page, as a recipient sees it. It needs no session.
+                req = urllib.request.Request(base + "v1/send", method="POST", data=json.dumps(
+                    {"to": ["news@outside.test"], "subject": "News", "text": "Hi", "unsubscribe": True}).encode(),
+                    headers={"Authorization": "Bearer " + sender, "Content-Type": "application/json", "Idempotency-Key": "news-1"})
+                job = json.load(urllib.request.urlopen(req, timeout=10))["id"]
+                link = sql(f"SELECT unsubscribe FROM sends WHERE send_id='{job}'")
+                page.goto(link)
+                expect(page.get_by_role("heading", name="Unsubscribe")).to_be_visible()
+                view.show("unsubscribe")
+                view.show("unsubscribe", size=(390, 780))
+                page.get_by_role("button", name="Unsubscribe").click()
+                expect(page.get_by_role("heading", name="You are unsubscribed")).to_be_visible()
+                view.show("unsubscribed", size=(390, 780))
+                assert sql("SELECT reason FROM suppressions WHERE address='news@outside.test'") == "unsubscribed"
+                assert view.problems == [], view.problems
+                print("PASS the unsubscribe page asks first, works without scripts and blocks the address for bulk mail")
             except BaseException:
                 page.screenshot(path=(SHOTS or ".") + "/failure.png")
                 print("page problems:", view.problems)

@@ -234,6 +234,8 @@ struct Job {
     /// The open-tracking image, added to the relayed copy only.
     #[sqlx(default)]
     open_image: Option<String>,
+    #[sqlx(default)]
+    unsubscribe: Option<String>,
     /// Set when the platform relay sends it, for the SES tenant headers.
     #[sqlx(skip)]
     platform_tenant: Option<Uuid>,
@@ -316,6 +318,15 @@ fn mime(id: Uuid, job: &Job, relay: bool) -> Result<Vec<u8>> {
         ),
         _ => msg.header("X-SES-MESSAGE-TAGS", raw(format!("faymail={id}"))),
     };
+    // RFC 8058: mail apps show an unsubscribe button that posts to the link.
+    if let (true, Some(url)) = (relay, &job.unsubscribe) {
+        msg = msg
+            .header("List-Unsubscribe", raw(format!("<{url}>")))
+            .header(
+                "List-Unsubscribe-Post",
+                raw("List-Unsubscribe=One-Click".into()),
+            );
+    }
     // SES checks that the tenant may use this identity and configuration set.
     if let (true, Some(_), Some(name)) = (relay, job.platform_tenant, &job.ses_tenant) {
         msg = msg.header("X-SES-TENANT", raw(name.clone()));
@@ -387,10 +398,10 @@ impl Worker {
     ) -> Result<(Outcome, i32, Option<Vec<u8>>)> {
         let mut tx = begin(&self.pool, tenant).await?;
         let mut job: Job = sqlx::query_as(
-            "SELECT m.address,s.recipients,s.cc,s.bcc,s.content,s.attachments,s.open_image,extract(epoch FROM s.created_at)::bigint AS created,s.attempts,
+            "SELECT m.address,s.recipients,s.cc,s.bcc,s.content,s.attachments,s.open_image,s.unsubscribe,extract(epoch FROM s.created_at)::bigint AS created,s.attempts,
             m.active AND d.verified_at IS NOT NULL AS allowed,
             EXISTS(SELECT 1 FROM suppressions x WHERE x.tenant_id=s.tenant_id
-                AND x.address IN (SELECT lower(r) FROM unnest(s.recipients||s.bcc) r)) AS suppressed,
+                AND (x.reason<>'unsubscribed' OR s.unsubscribe IS NOT NULL) AND x.address IN (SELECT lower(r) FROM unnest(s.recipients||s.bcc) r)) AS suppressed,
             r.provider,r.version,r.configuration_set,p.version AS platform,p.configuration_set AS platform_set,
             t.ses_tenant,coalesce(d.ses_state='verified',false) AS ses_ready,
             p.provider AS platform_provider,coalesce(d.resend_state='verified',false) AS resend_ready,
@@ -740,6 +751,7 @@ mod tests {
             resend_ready: false,
             keep_sent: true,
             open_image: Some("https://x.test/o/tok.gif".into()),
+            unsubscribe: Some("https://x.test/u/tok".into()),
             platform_tenant: None,
         };
         let id = Uuid::new_v4();
@@ -753,6 +765,10 @@ mod tests {
         };
         assert!(html(true).contains("https://x.test/o/tok.gif"));
         assert!(!html(false).contains("/o/"));
+        let head = |relay| String::from_utf8(mime(id, &job, relay).unwrap()).unwrap();
+        assert!(head(true).contains("List-Unsubscribe: <https://x.test/u/tok>\r\n"));
+        assert!(head(true).contains("List-Unsubscribe-Post: List-Unsubscribe=One-Click\r\n"));
+        assert!(!head(false).contains("List-Unsubscribe"));
     }
 
     #[test]
@@ -801,6 +817,7 @@ mod tests {
             resend_ready: false,
             keep_sent: false,
             open_image: None,
+            unsubscribe: None,
             platform_tenant: None,
         };
         let id = Uuid::new_v4();
@@ -884,6 +901,7 @@ mod tests {
             resend_ready: false,
             keep_sent: false,
             open_image: None,
+            unsubscribe: None,
             platform_tenant: None,
         };
         let raw = mime(Uuid::new_v4(), &job, true).unwrap();
@@ -940,6 +958,7 @@ mod tests {
             resend_ready: false,
             keep_sent: false,
             open_image: None,
+            unsubscribe: None,
             platform_tenant: Some(tenant),
         };
         let id = Uuid::new_v4();
