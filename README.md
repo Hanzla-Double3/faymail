@@ -52,10 +52,10 @@ Pick FayMail when you want an API-first mail service on your own domain and serv
 - **Open tracking** — Optional per mailbox and off by default. Shows when a sent HTML message was opened, without storing IP addresses or devices. See [open tracking](docs/open-tracking.md).
 - **Notifications** — Signed webhooks or browser push announce new mail without revealing its content.
 - **Sign-in** — People sign in to the dashboard with an email and password, with optional two-step sign-in by emailed code and backup codes. Admins add other admins and mailbox users, whose password also opens mail apps. API keys are for programs.
-- **Tenant isolation** — PostgreSQL row-level security, separate read and send keys, storage limits and daily sending limits.
+- **Tenant isolation** — PostgreSQL row-level security, keys that open one mailbox for reading, sending or both, storage limits and daily sending limits.
 - **Storage** — Raw mail stays on local disk or in a private S3-compatible bucket.
 - **Mail apps, if you want them** — Turn on IMAP and SMTP submission next to the API, and connect Outlook, Apple Mail, Thunderbird or a phone to chosen mailboxes with their own mail-app passwords. Mail sent from an app follows the same limits, suppressions and delivery tracking as the API.
-- **AI assistants** — A built-in MCP server at `/mcp` lets ChatGPT, Claude or another assistant set up domains, create addresses, send and read mail with a scoped key. The dashboard's **Copy for AI** button gives an assistant your domains and DNS records without any keys.
+- **AI assistants** — A built-in MCP server at `/mcp` lets ChatGPT, Claude or another assistant set up domains, create addresses, and read and answer mail with a scoped key. One key can read and send for a single mailbox, and answers stay in their thread. The dashboard's **Copy for AI** button gives an assistant your domains and DNS records without any keys.
 - **Hosted mode** — Set `FAY_MODE=saas` for public pages with your own plan cards and footer links, ready for search engines if you want that, sign-up with a confirmed email and a password, trials, a free allowance or a pause with an upgrade link when a trial ends, monthly sending limits and an operator console with charts of sends, bounces, the queue and failures.
 - **Operations** — One script installs, upgrades, backs up and restores a server.
 

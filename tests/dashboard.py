@@ -27,7 +27,7 @@ from transport import ALICE, BOB, wait_for
 
 # Read now. The shared setup clears FayMail variables.
 SHOTS = os.environ.get("FAY_SHOTS")
-HTML = (b"From: Ada <ada@outside.test>\r\nReply-To: billing@outside.test\r\nSubject: Invoice <img src=x onerror=alert(1)>\r\nMIME-Version: 1.0\r\n"
+HTML = (b"From: Ada <ada@outside.test>\r\nReply-To: billing@outside.test\r\nMessage-ID: <invoice@outside.test>\r\nReferences: <order@outside.test>\r\nSubject: Invoice <img src=x onerror=alert(1)>\r\nMIME-Version: 1.0\r\n"
         b"Content-Type: multipart/mixed; boundary=B\r\n\r\n--B\r\nContent-Type: multipart/alternative; boundary=C\r\n\r\n"
         b"--C\r\nContent-Type: text/plain\r\n\r\nPlain version of the invoice.\r\n"
         b"--C\r\nContent-Type: text/html\r\n\r\n<h1>Invoice</h1><p onclick='x()'>Formatted <b>version</b></p>"
@@ -371,6 +371,9 @@ def browse(page, view, a, box, reader, sender, base):
     expect(page.get_by_text("old.eml")).to_be_visible()
     assert sql("SELECT encode(attachments[1],'escape')||'|'||(content->'attachments'->1->>'content_type') FROM sends") == \
         "line\n|application/octet-stream"
+    # The answer joins the thread of the message it answers.
+    assert sql("SELECT (content->>'in_reply_to')||'|'||(content->>'references') FROM sends") == \
+        'invoice@outside.test|["order@outside.test", "invoice@outside.test"]'
     view.show("sent-files")
     # A plain message has no Reply-To or files. Nothing absent shows as text.
     page.get_by_role("link", name="Compose", exact=True).click()
@@ -528,6 +531,22 @@ def scheduled_ui(page, view, tenant, a, box, sender):
     five = page.url.split("/")[-1]
     assert sql(f"SELECT to_char(send_at AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI') FROM sends WHERE send_id='{five}'") == f"{day} 09:30"
     cancel()
+
+    # One key for an assistant that answers mail: it opens the mailbox to read and to send.
+    view.go(f"#/admin/{tenant}/keys")
+    page.get_by_label("Access", exact=True).select_option(label="Read and send mail")
+    view.show("key-read-send")
+    page.set_viewport_size({"width": 390, "height": 780})
+    page.get_by_role("heading", name="Create a mailbox key").evaluate("e => e.scrollIntoView()")
+    view.show("key-read-send", size=(390, 780))
+    page.set_viewport_size({"width": 1280, "height": 820})
+    page.get_by_role("button", name="Create key", exact=True).click()
+    expect(page.get_by_text("Copy it now. It is not shown again.")).to_be_visible()
+    assert sql("SELECT count(*) FROM api_keys WHERE scope='mail:read_send'") == "1"
+    view.go(f"#/admin/{tenant}/overview")
+    view.go(f"#/admin/{tenant}/keys")
+    expect(page.get_by_role("cell", name="Read and send", exact=True)).to_be_visible()
+    view.go(f"#/admin/{tenant}/overview")
 
     # Revoking a key offers to cancel what it scheduled, ticked at first.
     leaked = call(a, "POST", "admin/keys", {"mailbox_id": box, "scope": "mail:send"})

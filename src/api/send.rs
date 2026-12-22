@@ -179,6 +179,20 @@ pub(super) fn message_id(value: &str) -> Option<&str> {
     .then_some(id)
 }
 
+/// The usable Message-IDs of a header, in order. A long thread keeps its latest.
+pub(super) fn message_ids(list: Option<mail_parser::TextList<'_>>) -> Vec<String> {
+    let Some(list) = list else {
+        return vec![];
+    };
+    let mut ids: Vec<String> = (0..list.len())
+        .filter_map(|i| list.get(i))
+        .filter_map(message_id)
+        .map(String::from)
+        .collect();
+    ids.drain(..ids.len().saturating_sub(MAX_REFERENCES));
+    ids
+}
+
 /// `type/subtype` without parameters. Containers need their own structure, so
 /// they cannot describe a file.
 pub(super) fn media_type(value: &str) -> bool {

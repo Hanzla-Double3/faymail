@@ -183,6 +183,9 @@ const SUSPENDED: Error = Error(StatusCode::FORBIDDEN, "account_suspended");
 const PAUSED: Error = Error(StatusCode::PAYMENT_REQUIRED, "account_paused");
 type Reply = Result<Json<Value>, Error>;
 
+/// The scope of a key that both reads and sends as its mailbox.
+const READ_SEND: &str = "mail:read_send";
+
 struct Grant {
     tx: Tx,
     tenant: Uuid,
@@ -209,8 +212,10 @@ impl Pause {
         match self {
             Pause::No => true,
             _ if always => true,
-            Pause::Reading if scope == "mail:read" => true,
-            Pause::Closed if scope == "mail:read" => false,
+            // A key that reads and sends follows the rule for what it is doing.
+            _ if scope == "mail:read" || (scope == READ_SEND && !path.starts_with("/v1/send")) => {
+                self == Pause::Reading
+            }
             _ => method == Method::GET,
         }
     }
@@ -339,7 +344,8 @@ impl Grant {
         if self.mailbox != Some(mailbox) {
             return Err(MISSING);
         }
-        if self.scope != scope && !(scope == "push:register" && self.push) {
+        let both = self.scope == READ_SEND && matches!(scope, "mail:read" | "mail:send");
+        if self.scope != scope && !both && !(scope == "push:register" && self.push) {
             return Err(DENIED);
         }
         Ok(())

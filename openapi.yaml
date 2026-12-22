@@ -14,8 +14,8 @@ servers:
     variables: {host: {default: mail.example.org}}
 security: [{key: []}]
 tags:
-  - {name: mail, description: "Receive mail. Needs a mail:read key."}
-  - {name: send, description: "Send mail. Needs a mail:send key."}
+  - {name: mail, description: "Receive mail. Needs a mail:read or mail:read_send key."}
+  - {name: send, description: "Send mail. Needs a mail:send or mail:read_send key."}
   - {name: push, description: "Browser push. Needs a mail:read key with push_register."}
   - {name: keys, description: Check a key or use it in a browser session.}
   - {name: accounts, description: "Dashboard sign-in with an email address and password. API keys stay for programs."}
@@ -84,7 +84,7 @@ paths:
     post:
       tags: [mcp]
       summary: Send one MCP JSON-RPC message
-      description: "Stateless: every request is answered in its own JSON response, and notifications get 202. Methods: initialize, ping, tools/list, tools/call. Admin keys get domain, mailbox and key tools; send keys send and check status; read keys list and read mail. Each tool calls the matching REST route with the same key, so the same limits apply. Browsers may call only from FAY_PUBLIC_URL."
+      description: "Stateless: every request is answered in its own JSON response, and notifications get 202. Methods: initialize, ping, tools/list, tools/call. Admin keys get domain, mailbox and key tools; send keys send and check status; read keys list and read mail; mail:read_send keys do both and can answer in the same thread. Each tool calls the matching REST route with the same key, so the same limits apply. Browsers may call only from FAY_PUBLIC_URL."
       requestBody:
         required: true
         content:
@@ -867,7 +867,7 @@ paths:
               required: [mailbox_id, scope]
               properties:
                 mailbox_id: {type: string, format: uuid}
-                scope: {enum: ["mail:read", "mail:send", "mail:imap"], description: "mail:imap is a mail-app password for this mailbox, for IMAP and, with can_send, SMTP submission. It opens no HTTP route or browser session. 409 imap_not_enabled when the server offers no IMAP. A send-only address takes only mail:send (409 send_only_mailbox)."}
+                scope: {enum: ["mail:read", "mail:send", "mail:read_send", "mail:imap"], description: "mail:read_send does what a mail:read key and a mail:send key do, for this one mailbox, such as for an assistant that answers mail. mail:imap is a mail-app password for this mailbox, for IMAP and, with can_send, SMTP submission. It opens no HTTP route or browser session. 409 imap_not_enabled when the server offers no IMAP. A send-only address takes only mail:send (409 send_only_mailbox)."}
                 push_register: {type: boolean, default: false, description: Only for mail:read.}
                 can_send: {type: boolean, default: true, description: "Only for mail:imap. Lets mail apps send with this password over SMTP submission. Passwords made before FayMail offered this cannot send."}
                 expires_in_seconds: {type: [integer, "null"], minimum: 1}
@@ -1757,6 +1757,11 @@ components:
         from: {type: [string, "null"]}
         subject: {type: [string, "null"]}
         message_id: {type: [string, "null"]}
+        references:
+          type: array
+          maxItems: 50
+          description: "Message-IDs of the thread before this message, oldest first. To answer, send this list as references and message_id as in_reply_to."
+          items: {type: string}
         received_at: {type: string, format: date-time}
         size_bytes: {type: integer}
         parse_warning: {type: boolean}

@@ -387,6 +387,19 @@ Mail apps can file mail into folders, and copies of what the API sends can be ke
 
 **Evidence** — The [IMAP suite](tests/imap.py), with local and S3 storage, lists the special-use folders, creates nested folders and refuses clashes and bad names, checks STATUS, LIST patterns and LSUB, copies with COPYUID and counts the storage, keeps copies out of the API and its events, moves with the date and flags kept and EXPUNGE in both sessions, appends with flags and a date, expunges inside one folder, refuses APPEND and COPY past the quota with nothing left behind, renames a folder with its children and contents, protects special folders, and returns storage when a folder is deleted. The [sending suite](tests/sending.py) checks that nothing is copied while copies are off, that an accepted send is copied once with Cc and HTML and no provider headers, stays out of the INBOX, and is skipped when storage is full. The IMAP suite also creates, renames and protects folders over the API with names mail apps read, moves a message with a new ID while an IMAP session gets its EXPUNGE, marks it read and unread, deletes only from Trash, moves in a full mailbox from the API and over IMAP, and empties Trash of mail older than 30 days. The [dashboard suite](tests/dashboard.py) opens folders from the sidebar with the open one marked, reads a message and marks it unread, moves it, deletes it to Trash and for good, creates, renames and deletes a folder, uses the menu on a phone-sized screen, and turns sent copies on and off. Unit tests cover the folder name rules, modified UTF-7, the new commands and dates, and uploads that end in a line break. Real mail clients are still to be tested.
 
+## Phase 36 · Assistants that answer mail · Complete locally
+
+An AI assistant can read a mailbox and answer in the same thread, with one key.
+
+- A key with the scope `mail:read_send` does what a read key and a send key do, for its one mailbox. It opens no settings and no other mailbox, and cannot register for push. Admins create it on the Keys page as **Read and send mail**, with `POST /v1/admin/keys`, or with the MCP tool `create_key`. A send-only address refuses it. While an account is paused it reads during the grace period and does not send.
+- Over MCP such a key has the reading and the sending tools. `send_email` takes `in_reply_to`, the id of a received message. The server reads that message with the caller's key, so a key can only answer mail it may read, and sets In-Reply-To and References. A send key does not see the field.
+- `GET /v1/mail/{id}` returns `references`, the thread before the message, so API clients can do the same. **Reply** in the dashboard now joins the thread too.
+- Migration 0034 allows the new scope.
+
+**Evidence** — The [MCP suite](tests/mcp.py) answers messages with a thread, without one, with only In-Reply-To and with 60 references; refuses a message without a Message-ID, an unknown one, another mailbox's and a send key; and repeats a request without sending twice. The [foundation suite](tests/foundation.py) checks the key's scope, the [hosted suite](tests/saas.py) a paused account, and the [dashboard suite](tests/dashboard.py) creates the key and answers a message in its thread.
+
+**Operational limits** — One key opens one mailbox, so an assistant for several mailboxes needs one connection each. Anyone can write to a mailbox, and an assistant can be tricked by what it reads: the server tells it to treat mail as data, but does not limit whom it writes to. Not yet tried with live assistant clients.
+
 ## Phase 35 · Operator overview · Complete locally
 
 How the whole server is doing, for the operator only.
