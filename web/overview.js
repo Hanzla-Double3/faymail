@@ -86,7 +86,7 @@ function plot({ title, series, time }, days) {
     const bar = Math.min(24, Math.max(slot - 2, slot * 0.6));
     mark = svg("rect", { class: "fill-hover invisible", y: TOP, width: slot, height: plotted });
     const every = Math.ceil(days.length / Math.max(1, Math.floor((width - left) / 72)));
-    const drawing = svg("svg", { width, height: HEIGHT, tabindex: "0", role: "img", class: "block touch-pan-y",
+    const drawing = svg("svg", { width, height: HEIGHT, tabindex: "0", role: "img", class: "block max-w-full touch-pan-y",
       "aria-label": `${title}, ${shown(days[0].day)} to ${shown(days.at(-1).day)}. Arrow keys read each day. The Table view lists every number.` },
       mark,
       ...[0, top / 2, top].flatMap((n) => [

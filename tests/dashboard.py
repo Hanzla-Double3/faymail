@@ -821,6 +821,17 @@ def operator_overview(page, view, tenant, a, box, base):
     page.get_by_role("button", name="Charts").click()
     view.show("operator-90")
     view.show("operator-90", size=(390, 780))
+    # A chart redraws a frame after the window narrows. Until then it must not overflow.
+    page.set_viewport_size({"width": 1280, "height": 820})
+    page.wait_for_timeout(200)
+    stale = page.evaluate("""() => {
+        const box = document.querySelector("svg[role=img]").parentElement;
+        box.style.width = "200px";
+        const wide = box.querySelector("svg").getBoundingClientRect().width;
+        box.style.width = "";
+        return wide;
+    }""")
+    assert stale <= 200, stale
     page.set_viewport_size({"width": 1280, "height": 820})
     page.get_by_label("From").fill(day)
     page.get_by_label("To", exact=True).fill(day)
