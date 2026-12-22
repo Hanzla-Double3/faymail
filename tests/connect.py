@@ -244,7 +244,11 @@ def signed_in(page, view, a, tenant):
         one = page.locator("li", has_text="one.test")
         expect(one.locator('[data-inbound="true"]')).to_have_count(0)
         expect(one.get_by_text("resend._domainkey")).to_be_visible()
-        assert one.evaluate("li => li.lastElementChild.textContent.startsWith('Move incoming mail')")
+        # The catch-all setting, when shown, stays last.
+        assert one.evaluate("""li => {
+            const last = li.lastElementChild, move = last.matches('[data-catch-all]') ? last.previousElementSibling : last;
+            return move.textContent.startsWith('Move incoming mail');
+        }""")
         page.locator("li", has_text="shop.test").scroll_into_view_if_needed()
         view.show("connect-offer")
         page.set_viewport_size({"width": 390, "height": 780})
