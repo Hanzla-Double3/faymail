@@ -869,7 +869,7 @@ paths:
     get:
       tags: [admin]
       summary: An import's progress
-      description: "`state` is copying, syncing, finishing, paused, done, failed or cancelled. `reason` explains a pause or the end: quota, provider_limit, login, imap_off, mailbox, expired. `folders` has counts of messages `imported`, `present` (already here) and `failed`. `error` says in plain words why the last try failed and `detail` holds the old server's own reply (both null when nothing failed). `failures` counts messages that could not be copied. `password_kept` is true while the app password is stored; `password_deleted_by` is when it will be deleted if the move is not finished."
+      description: "`kind` is imap or upload. `state` is uploading, reading, ready (uploads only), copying, syncing, finishing, paused, done, failed or cancelled. `reason` explains a pause or the end: quota, provider_limit, login, imap_off, mailbox, expired, file. For uploads, `upload` holds the file's name and size, `received_bytes`, the `missing` piece numbers while uploading, `keep_until` (when the file is deleted) and `deleted`. `folders` has counts of messages `imported`, `present` (already here) and `failed`. `error` says in plain words why the last try failed and `detail` holds the old server's own reply (both null when nothing failed). `failures` counts messages that could not be copied. `password_kept` is true while the app password is stored; `password_deleted_by` is when it will be deleted if the move is not finished."
       responses: *read
     delete:
       tags: [admin]
@@ -910,7 +910,7 @@ paths:
     post:
       tags: [admin]
       summary: Run the next pass now
-      description: Ends a wait for the provider's limits or for storage. An import paused for a refused password needs a new one instead.
+      description: Ends a wait for the provider's limits or for storage. An import paused for a refused password needs a new one instead. A failed upload starts again from where it stopped while its file is kept (409 upload_deleted after).
       responses: *read
   /v1/admin/imports/{id}/finish:
     post:
@@ -933,6 +933,68 @@ paths:
               required: [password]
               properties:
                 password: {type: string, writeOnly: true, maxLength: 1024}
+      responses: *read
+  /v1/admin/mailboxes/{id}/uploads:
+    post:
+      tags: [admin]
+      summary: Start uploading an export file
+      description: "Imports mail from an .mbox file, or a Google Takeout .zip or .tgz. The file is sent in pieces of `upload.chunk_bytes` (8 MiB) with PUT pieces/{n}, then complete. Starting again with the same name, size and first piece returns the unfinished upload, with its `missing` pieces. An upload left alone for 2 days is deleted. 201 with the import. 413 upload_too_large over FAY_IMPORT_UPLOAD_BYTES, 507 uploads_full when the server's room for uploads (FAY_IMPORT_UPLOADS_TOTAL_BYTES) is taken. 409 import_running, too_many_imports as for imports. Outlook .pst files are not read: export as .mbox or use an IMAP import."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [file_name, size_bytes, first_sha256]
+              properties:
+                file_name: {type: string}
+                size_bytes: {type: integer, minimum: 1}
+                first_sha256: {type: string, description: SHA-256 of the first piece in hex.}
+      responses: *read
+  /v1/admin/imports/{id}/pieces/{n}:
+    put:
+      tags: [admin]
+      summary: Send one piece of an upload
+      description: "The piece's bytes, numbered from 0. Every piece is `chunk_bytes` long but the last. `X-Content-SHA256` must hold its SHA-256 in hex (422 piece_damaged otherwise). Sending a piece again is harmless. 409 upload_not_receiving once complete."
+      parameters:
+        - {name: n, in: path, required: true, schema: {type: integer, minimum: 0}}
+        - {name: X-Content-SHA256, in: header, required: true, schema: {type: string}}
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema: {type: string, format: binary, maxLength: 8388608}
+      responses: *read
+  /v1/admin/imports/{id}/complete:
+    post:
+      tags: [admin]
+      summary: Finish uploading
+      description: "All pieces arrived (409 upload_incomplete otherwise). The file is read in the background to list its folders; the import is then `ready`. A file that cannot be read, or unpacks to more than 3 times its size, fails with reason file. The file is kept 7 days for Try again."
+      responses: *read
+  /v1/admin/imports/{id}/start:
+    post:
+      tags: [admin]
+      summary: Copy the chosen folders from an upload
+      description: "For a `ready` upload (409 upload_not_ready otherwise). Folders missing from `folders` keep their default choice. Imported mail creates no webhook or push events. The file is deleted when the copy is done, or after 30 days."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                folders:
+                  type: array
+                  items:
+                    type: object
+                    additionalProperties: false
+                    required: [source, selected]
+                    properties:
+                      source: {type: string}
+                      selected: {type: boolean}
+                use_packs: {type: boolean}
       responses: *read
   /v1/admin/callbacks:
     put:

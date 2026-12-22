@@ -9,6 +9,9 @@ use crate::{
     secrets::{self, Master},
     storage::Store,
 };
+mod upload;
+pub use upload::{copy_days, delete_upload, sweep_uploads};
+
 use anyhow::{Result, anyhow, ensure};
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
@@ -126,6 +129,7 @@ pub async fn run() -> Result<()> {
     crate::drain(tasks).await
 }
 
+#[derive(Clone)]
 struct Job {
     tenant: Uuid,
     import: Uuid,
@@ -184,12 +188,32 @@ struct Meta {
 }
 
 impl Worker {
+    /// Deletes ended uploads about once a minute while the worker is idle.
+    async fn sweep_now_and_then(&self) {
+        use std::sync::atomic::AtomicU64;
+        static LAST: AtomicU64 = AtomicU64::new(0);
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        if now.saturating_sub(LAST.load(Ordering::Relaxed)) < 60 {
+            return;
+        }
+        LAST.store(now, Ordering::Relaxed);
+        if let Err(e) = sweep_uploads(&self.pool, &self.store).await {
+            eprintln!("Import worker: deleting old uploads failed: {e}");
+        }
+    }
+
     async fn step(&self) -> Result<bool> {
         let claimed: Option<(Uuid, Uuid, Uuid)> =
             sqlx::query_as("SELECT tenant,import,lease FROM fay_claim_import()")
                 .fetch_optional(&self.pool)
                 .await?;
         let Some((tenant, import, lease)) = claimed else {
+            if self.upload_step().await? {
+                return Ok(true);
+            }
+            self.sweep_now_and_then().await;
             return Ok(false);
         };
         let mut tx = begin(&self.pool, tenant).await?;

@@ -25,6 +25,16 @@ const ENDED: Error = Error(StatusCode::CONFLICT, "import_ended");
 const UNAVAILABLE: Error = Error(StatusCode::CONFLICT, "import_preset_unavailable");
 const BUSY: Error = Error(StatusCode::TOO_MANY_REQUESTS, "import_checks_limited");
 const GONE: Error = Error(StatusCode::CONFLICT, "import_message_unavailable");
+const NOT_IMAP: Error = Error(StatusCode::CONFLICT, "import_is_upload");
+/// Imports that still run or wait for the person, of either kind.
+const RUNNING_STATES: &str =
+    "('uploading','reading','ready','copying','syncing','finishing','paused')";
+
+mod uploads;
+pub(super) use uploads::{
+    complete as upload_complete, create as upload_create, piece as upload_piece,
+    start as upload_start,
+};
 /// Time allowed for signing in and listing folders with their sizes.
 const CHECK: Duration = Duration::from_secs(150);
 /// Sign-in attempts against old servers per account and hour.
@@ -250,9 +260,9 @@ pub(super) async fn start(
     let room = room(&mut g, id).await?;
     let use_packs = req.use_packs && !room["packs"].is_null();
     let (tenant, key) = (g.tenant, g.key);
-    let running: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM imports WHERE tenant_id=$1 AND state IN ('copying','syncing','finishing','paused')",
-    )
+    let running: i64 = sqlx::query_scalar(&format!(
+        "SELECT count(*) FROM imports WHERE tenant_id=$1 AND state IN {RUNNING_STATES}"
+    ))
     .bind(tenant)
     .fetch_one(&mut *g.tx)
     .await?;
@@ -298,9 +308,9 @@ pub(super) async fn start(
         .bind(tenant)
         .execute(&mut *tx)
         .await?;
-    let running: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM imports WHERE tenant_id=$1 AND state IN ('copying','syncing','finishing','paused')",
-    )
+    let running: i64 = sqlx::query_scalar(&format!(
+        "SELECT count(*) FROM imports WHERE tenant_id=$1 AND state IN {RUNNING_STATES}"
+    ))
     .bind(tenant)
     .fetch_one(&mut *tx)
     .await?;
@@ -361,17 +371,26 @@ pub(super) async fn start(
 /// One import as the dashboard shows it. Never includes the password.
 async fn view(tx: &mut Tx, id: Uuid) -> Result<Value, Error> {
     let value: Option<Value> = sqlx::query_scalar(
-        "SELECT jsonb_build_object('import_id',i.import_id,'mailbox_id',i.mailbox_id,'state',i.state,'reason',i.reason,
+        "SELECT jsonb_build_object('import_id',i.import_id,'mailbox_id',i.mailbox_id,'kind',i.kind,'state',i.state,'reason',i.reason,
             'resume',i.resume,'error',i.error,'detail',i.detail,'preset',i.preset,'host',i.host,'port',i.port,'username',i.username,
             'use_packs',i.use_packs,'created_at',i.created_at,'first_pass_at',i.first_pass_at,
             'last_pass_at',i.last_pass_at,'finished_at',i.finished_at,'secret_deleted_at',i.secret_deleted_at,
-            'next_run_at',i.next_run_at,'password_kept',i.secret_deleted_at IS NULL AND i.state IN ('copying','syncing','finishing','paused'),
+            'next_run_at',i.next_run_at,'password_kept',i.kind='imap' AND i.secret_deleted_at IS NULL AND i.state IN ('copying','syncing','finishing','paused'),
             'password_deleted_by',CASE WHEN i.state='syncing' THEN i.first_pass_at+interval '14 days' END,
             'failures',(SELECT count(*) FROM import_failures x WHERE x.tenant_id=i.tenant_id AND x.import_id=i.import_id),
             'folders',coalesce((SELECT jsonb_agg(jsonb_build_object('source',f.source,'target',f.target,'special',f.special,
                 'selected',f.selected,'messages',f.messages,'bytes',f.bytes,'imported',f.imported,'present',f.present,
                 'failed',f.failed) ORDER BY f.position) FROM import_folders f
-                WHERE f.tenant_id=i.tenant_id AND f.import_id=i.import_id),'[]'::jsonb))
+                WHERE f.tenant_id=i.tenant_id AND f.import_id=i.import_id),'[]'::jsonb),
+            'upload',(SELECT jsonb_build_object('file_name',u.file_name,'size_bytes',u.size_bytes,'chunk_bytes',u.chunk_bytes,
+                'chunks',u.chunks,'format',u.format,'keep_until',u.keep_until,'deleted',u.deleted_at IS NOT NULL,
+                'messages',u.messages,'skipped_entries',u.skipped_entries,
+                'received_bytes',(SELECT coalesce(sum(p.size_bytes),0) FROM import_pieces p
+                    WHERE p.tenant_id=u.tenant_id AND p.import_id=u.import_id),
+                'missing',CASE WHEN i.state='uploading' THEN (SELECT coalesce(jsonb_agg(s.n ORDER BY s.n),'[]'::jsonb)
+                    FROM generate_series(0,u.chunks-1) s(n) WHERE NOT EXISTS (SELECT 1 FROM import_pieces p
+                    WHERE p.tenant_id=u.tenant_id AND p.import_id=u.import_id AND p.n=s.n)) END)
+                FROM import_uploads u WHERE u.tenant_id=i.tenant_id AND u.import_id=i.import_id))
         FROM imports i WHERE i.import_id=$1",
     )
     .bind(id)
@@ -415,6 +434,12 @@ pub(super) async fn get(
     Path(id): Path<Uuid>,
 ) -> Reply {
     let mut value = view(&mut g.tx, id).await?;
+    // An upload waiting for folders shows whether they fit, as a check does.
+    if value["state"] == "ready"
+        && let Some(mailbox) = value["mailbox_id"].as_str().and_then(|m| m.parse().ok())
+    {
+        value["storage"] = room(&mut g, mailbox).await.unwrap_or(Value::Null);
+    }
     let domain: String = sqlx::query_scalar(
         "SELECT m.domain FROM imports i JOIN mailboxes m USING (tenant_id,mailbox_id) WHERE i.tenant_id=$1 AND i.import_id=$2",
     )
@@ -476,7 +501,7 @@ pub(super) async fn failures(Admin(mut g): Admin, Path(id): Path<Uuid>) -> Reply
     view(&mut g.tx, id).await?;
     let mut rows: Vec<Value> = sqlx::query_scalar(
         "SELECT jsonb_build_object('failure_id',failure_id,'source',source,'uid',uid,'date',internal_date,
-            'subject',subject,'size_bytes',size_bytes,'kind',kind,'error',error,'detail',detail,'retry',retry)
+            'subject',subject,'size_bytes',size_bytes,'kind',kind,'error',error,'detail',detail,'retry',retry,'saved',saved)
         FROM import_failures WHERE tenant_id=$1 AND import_id=$2 ORDER BY source,uid LIMIT 1000",
     )
     .bind(g.tenant)
@@ -492,7 +517,7 @@ pub(super) async fn failures(Admin(mut g): Admin, Path(id): Path<Uuid>) -> Reply
     g.finish(json!({"failures":rows})).await
 }
 
-/// The state of an import that still holds its password, or `ENDED`.
+/// The state of an import that still runs or waits for the person, or `ENDED`.
 async fn active(tx: &mut Tx, tenant: Uuid, id: Uuid) -> Result<String, Error> {
     let state: String = sqlx::query_scalar(
         "SELECT state FROM imports WHERE tenant_id=$1 AND import_id=$2 FOR UPDATE",
@@ -503,12 +528,30 @@ async fn active(tx: &mut Tx, tenant: Uuid, id: Uuid) -> Result<String, Error> {
     .await?;
     if matches!(
         state.as_str(),
-        "copying" | "syncing" | "finishing" | "paused"
+        "uploading" | "reading" | "ready" | "copying" | "syncing" | "finishing" | "paused"
     ) {
         Ok(state)
     } else {
         Err(ENDED)
     }
+}
+
+async fn kind(tx: &mut Tx, tenant: Uuid, id: Uuid) -> Result<String, Error> {
+    Ok(
+        sqlx::query_scalar("SELECT kind FROM imports WHERE tenant_id=$1 AND import_id=$2")
+            .bind(tenant)
+            .bind(id)
+            .fetch_one(&mut **tx)
+            .await?,
+    )
+}
+
+/// An IMAP import that still holds its password, or an error.
+async fn active_imap(tx: &mut Tx, tenant: Uuid, id: Uuid) -> Result<String, Error> {
+    if kind(tx, tenant, id).await? != "imap" {
+        return Err(NOT_IMAP);
+    }
+    active(tx, tenant, id).await
 }
 
 #[derive(Deserialize, Default)]
@@ -522,7 +565,7 @@ pub(super) async fn retry(
     Path(id): Path<Uuid>,
     body: Option<Json<Retry>>,
 ) -> Reply {
-    active(&mut g.tx, g.tenant, id).await?;
+    active_imap(&mut g.tx, g.tenant, id).await?;
     let ids = body.and_then(|Json(b)| b.failure_ids);
     let marked = sqlx::query(
         "UPDATE import_failures SET retry=true WHERE tenant_id=$1 AND import_id=$2 AND kind='unreadable'
@@ -552,6 +595,27 @@ async fn soon(tx: &mut Tx, tenant: Uuid, id: Uuid) -> Result<(), Error> {
 }
 
 pub(super) async fn resume(Admin(mut g): Admin, Path(id): Path<Uuid>) -> Reply {
+    if kind(&mut g.tx, g.tenant, id).await? == "upload" {
+        let state: String =
+            sqlx::query_scalar("SELECT state FROM imports WHERE tenant_id=$1 AND import_id=$2")
+                .bind(g.tenant)
+                .bind(id)
+                .fetch_one(&mut *g.tx)
+                .await?;
+        if state == "failed" {
+            uploads::retry_file(&mut g, id).await?;
+        } else {
+            active(&mut g.tx, g.tenant, id).await?;
+            sqlx::query("UPDATE imports SET backoff=0 WHERE tenant_id=$1 AND import_id=$2")
+                .bind(g.tenant)
+                .bind(id)
+                .execute(&mut *g.tx)
+                .await?;
+            soon(&mut g.tx, g.tenant, id).await?;
+        }
+        let value = view(&mut g.tx, id).await?;
+        return g.finish(value).await;
+    }
     active(&mut g.tx, g.tenant, id).await?;
     // A pause for the provider's limits ends early only when asked. After
     // IMAP is turned back on, the same password works again.
@@ -572,7 +636,7 @@ pub(super) async fn resume(Admin(mut g): Admin, Path(id): Path<Uuid>) -> Reply {
 }
 
 pub(super) async fn finish(Admin(mut g): Admin, Path(id): Path<Uuid>) -> Reply {
-    let state = active(&mut g.tx, g.tenant, id).await?;
+    let state = active_imap(&mut g.tx, g.tenant, id).await?;
     sqlx::query(
         "UPDATE imports SET state=CASE WHEN state='paused' THEN 'paused' ELSE 'finishing' END,
             resume=CASE WHEN state='paused' THEN 'finishing' ELSE resume END,
@@ -588,7 +652,50 @@ pub(super) async fn finish(Admin(mut g): Admin, Path(id): Path<Uuid>) -> Reply {
     g.change("import.finishing", id.to_string(), value).await
 }
 
-pub(super) async fn cancel(Admin(mut g): Admin, Path(id): Path<Uuid>) -> Reply {
+pub(super) async fn cancel(
+    Admin(mut g): Admin,
+    State(app): State<App>,
+    Path(id): Path<Uuid>,
+) -> Reply {
+    if kind(&mut g.tx, g.tenant, id).await? == "upload" {
+        // A failed upload's kept file can be deleted too.
+        let state: String = sqlx::query_scalar(
+            "SELECT state FROM imports WHERE tenant_id=$1 AND import_id=$2 FOR UPDATE",
+        )
+        .bind(g.tenant)
+        .bind(id)
+        .fetch_one(&mut *g.tx)
+        .await?;
+        if state != "failed" {
+            active(&mut g.tx, g.tenant, id).await?;
+            sqlx::query(
+                "UPDATE imports SET state='cancelled',reason=NULL,finished_at=now(),lease_id=NULL,lease_expires_at=NULL
+                WHERE tenant_id=$1 AND import_id=$2",
+            )
+            .bind(g.tenant)
+            .bind(id)
+            .execute(&mut *g.tx)
+            .await?;
+        }
+        sqlx::query("INSERT INTO audit_events(tenant_id,actor,action,subject) VALUES($1,$2,'import.cancelled',$3)")
+            .bind(g.tenant)
+            .bind(g.key)
+            .bind(id.to_string())
+            .execute(&mut *g.tx)
+            .await?;
+        let tenant = g.tenant;
+        g.tx.commit().await?;
+        worker::delete_upload(&app.pool, &app.store, tenant, id)
+            .await
+            .map_err(|e| {
+                eprintln!("Upload not deleted yet: {e}");
+                Error(StatusCode::SERVICE_UNAVAILABLE, "storage_unavailable")
+            })?;
+        let mut tx = db::begin(&app.pool, tenant).await?;
+        let value = view(&mut tx, id).await?;
+        tx.commit().await?;
+        return Ok(Json(value));
+    }
     active(&mut g.tx, g.tenant, id).await?;
     sqlx::query(
         "UPDATE imports SET state='cancelled',reason=NULL,secret=NULL,secret_deleted_at=now(),finished_at=now(),
@@ -621,7 +728,7 @@ pub(super) async fn password(
     Path(id): Path<Uuid>,
     Json(req): Json<Password>,
 ) -> Result<Response, Error> {
-    active(&mut g.tx, g.tenant, id).await?;
+    active_imap(&mut g.tx, g.tenant, id).await?;
     let (preset, host, port, username): (String, String, i32, String) = sqlx::query_as(
         "SELECT preset,host,port,username FROM imports WHERE tenant_id=$1 AND import_id=$2",
     )
@@ -687,6 +794,22 @@ pub(super) async fn message(
     State(app): State<App>,
     Path((id, failure)): Path<(Uuid, Uuid)>,
 ) -> Result<Response, Error> {
+    if kind(&mut g.tx, g.tenant, id).await? == "upload" {
+        let (saved, uid): (bool, i64) = sqlx::query_as(
+            "SELECT saved,uid FROM import_failures WHERE tenant_id=$1 AND import_id=$2 AND failure_id=$3",
+        )
+        .bind(g.tenant)
+        .bind(id)
+        .bind(failure)
+        .fetch_one(&mut *g.tx)
+        .await?;
+        let tenant = g.tenant;
+        g.tx.commit().await?;
+        if !saved {
+            return Err(GONE);
+        }
+        return uploads::saved_message(&app, tenant, id, failure, uid).await;
+    }
     active(&mut g.tx, g.tenant, id).await?;
     let (host, port, username): (String, i32, String) = sqlx::query_as(
         "SELECT host,port,username FROM imports WHERE tenant_id=$1 AND import_id=$2",
@@ -791,7 +914,20 @@ async fn notify(app: &App) -> Result<(), sqlx::Error> {
             .await?;
     let url = app.site.public_url.as_deref().unwrap_or_default();
     for (tenant, import, mailbox, owner, event) in due {
-        let (subject, text) = notice(&app.site.name, url, &mailbox, &event);
+        let mut tx = db::begin(&app.pool, tenant).await?;
+        let upload: bool = sqlx::query_scalar(
+            "SELECT kind='upload' FROM imports WHERE tenant_id=$1 AND import_id=$2",
+        )
+        .bind(tenant)
+        .bind(import)
+        .fetch_one(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        let (subject, text) = if upload {
+            upload_notice(&app.site.name, url, &mailbox, &event)
+        } else {
+            notice(&app.site.name, url, &mailbox, &event)
+        };
         if let Err(Error(code, e)) = send::system(
             app,
             &owner,
@@ -812,6 +948,37 @@ async fn notify(app: &App) -> Result<(), sqlx::Error> {
             .await?;
     }
     Ok(())
+}
+
+/// The same notices for an uploaded export file, which has no password.
+fn upload_notice(site: &str, url: &str, mailbox: &str, event: &str) -> (String, String) {
+    let link = if url.is_empty() {
+        String::new()
+    } else {
+        format!("\n\nOpen {site}: {url}\n")
+    };
+    match event {
+        "copied" => (
+            format!("Your uploaded mail is in {mailbox}"),
+            format!(
+                "{site} finished copying the mail from your uploaded file into {mailbox}, and deleted the file.{link}"
+            ),
+        ),
+        "paused:quota" => (
+            format!("Import into {mailbox} paused: storage is full"),
+            format!(
+                "Copying your uploaded file into {mailbox} paused because there is no more room. Free some space or raise the limit, \
+                and it carries on by itself.{link}"
+            ),
+        ),
+        _ => (
+            format!("Import into {mailbox} stopped"),
+            format!(
+                "{site} could not finish copying your uploaded file into {mailbox}. Mail copied so far stays. \
+                The mailbox's page says why, and how long the file is kept for Try again.{link}"
+            ),
+        ),
+    }
 }
 
 fn notice(site: &str, url: &str, mailbox: &str, event: &str) -> (String, String) {

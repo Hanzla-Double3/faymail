@@ -51,6 +51,8 @@ Add `FAY_ACCESS=api,imap` to `.env`, open ports 993, 465 and 587, and run `./dep
 
 Add `FAY_IMPORTS=on` to `.env` and run `./deploy up`. This starts the `import-worker` service, which copies mail from other providers over IMAP with TLS. Admins then find **Start an import** on each receiving mailbox's page. `FAY_IMPORTS_PER_ACCOUNT` (3) limits running imports per account and `FAY_IMPORT_WORKERS` (4) how many the worker runs at once; at most two connect to one provider host at a time. App passwords are sealed with the master key and deleted when an import ends, or after 30 days at the latest. In hosted mode imports also need **Importing mail** turned on in the platform settings; it starts off. Imported mail counts toward storage and sends no webhooks.
 
+The same page also takes an uploaded export file: a Google Takeout `.zip` or `.tgz`, a `.zip` of `.mbox` files, or one `.mbox`. The browser sends it in 8 MiB pieces, so a proxy in front of the API must accept request bodies of at least 9 MB (the bundled Caddy allows 18 MB). Pieces are kept in the configured storage under `imports/` and read back by the import worker; nothing is unpacked to disk. `FAY_IMPORT_UPLOAD_BYTES` (20 GiB) limits one file and `FAY_IMPORT_UPLOADS_TOTAL_BYTES` (50 GiB) all uploads not yet deleted across accounts. A file is deleted when its copy finishes or is cancelled, 7 days after a failure, 2 days after its last piece if the upload is abandoned, and 30 days after copying starts at the latest; `maintain cleanup` and the worker both sweep them.
+
 ### Run it as a hosted service
 
 Add these to `.env` and run `./deploy up`:

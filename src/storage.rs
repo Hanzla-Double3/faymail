@@ -15,9 +15,46 @@ pub struct Object {
     pub mailbox: Uuid,
     pub id: Uuid,
 }
-impl Object {
+/// Anything stored: a message, or a piece of an uploaded export file.
+pub trait Key {
+    fn key(&self) -> String;
+    fn content_type(&self) -> &'static str {
+        "message/rfc822"
+    }
+}
+impl Key for Object {
     fn key(&self) -> String {
         format!("mail/{}/{}/{}.eml", self.tenant, self.mailbox, self.id)
+    }
+}
+
+/// One piece of an uploaded export file, numbered from 0.
+pub struct Piece {
+    pub tenant: Uuid,
+    pub import: Uuid,
+    pub n: i32,
+}
+impl Key for Piece {
+    fn key(&self) -> String {
+        format!("imports/{}/{}/{}", self.tenant, self.import, self.n)
+    }
+    fn content_type(&self) -> &'static str {
+        "application/octet-stream"
+    }
+}
+
+/// A message from an upload that could not be imported, kept for Download.
+pub struct Failed {
+    pub tenant: Uuid,
+    pub import: Uuid,
+    pub failure: Uuid,
+}
+impl Key for Failed {
+    fn key(&self) -> String {
+        format!(
+            "imports/{}/{}/failed/{}.eml",
+            self.tenant, self.import, self.failure
+        )
     }
 }
 
@@ -92,7 +129,7 @@ impl Store {
             _ => bail!("FAY_STORAGE must be local or s3"),
         }
     }
-    pub async fn put(&self, obj: &Object, raw: Vec<u8>) -> Result<()> {
+    pub async fn put(&self, obj: &impl Key, raw: Vec<u8>) -> Result<()> {
         match self {
             Self::Local(root) => {
                 let path = root.join(obj.key());
@@ -110,19 +147,19 @@ impl Store {
             }
             Self::S3(bucket) => {
                 bucket
-                    .put_object_with_content_type(obj.key(), &raw, "message/rfc822")
+                    .put_object_with_content_type(obj.key(), &raw, obj.content_type())
                     .await?;
             }
         }
         Ok(())
     }
-    pub async fn get(&self, obj: &Object) -> Result<Vec<u8>> {
+    pub async fn get(&self, obj: &impl Key) -> Result<Vec<u8>> {
         Ok(match self {
             Self::Local(root) => fs::read(root.join(obj.key())).await?,
             Self::S3(bucket) => bucket.get_object(obj.key()).await?.to_vec(),
         })
     }
-    pub async fn delete(&self, obj: &Object) -> Result<()> {
+    pub async fn delete(&self, obj: &impl Key) -> Result<()> {
         match self {
             Self::Local(root) => match fs::remove_file(root.join(obj.key())).await {
                 Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),

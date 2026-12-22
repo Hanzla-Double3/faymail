@@ -38,6 +38,9 @@ aes-gcm = "0.11"
 p256 = { version = "0.14", features = ["ecdh", "ecdsa"] }
 argon2 = { version = "0.5", features = ["std"] }
 rustls-native-certs = "0.8"
+flate2 = "1.1.11"
+tar = "0.4.47"
+zip = { version = "9.10.0", default-features = false, features = ["deflate-flate2"] }
 
 [profile.dev]
 debug = 0

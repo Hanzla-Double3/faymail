@@ -1,14 +1,20 @@
 """Importing mail from another provider over IMAP, against a fake server with
 a Gmail-style layout and against FayMail's own IMAP server."""
+import base64
+import hashlib
+import io
 import json
 import os
+import random
 import shutil
 import signal
 import socket
 import subprocess as sp
+import tarfile
 import time
 import urllib.error
 import urllib.request
+import zipfile
 from pathlib import Path
 
 import fake_imap
@@ -343,6 +349,205 @@ def from_faymail(admin):
     assert subjects(read, folders(read)["Clients/Acme"]["id"]) == ["Acme contract"]
     call(admin, "POST", f"admin/imports/{imp}/finish")
     print("PASS imports from a real IMAP server (FayMail's own), with nested folders")
+    return two
+
+
+CHUNK = 8 * 1024 * 1024
+
+
+def put_piece(key, imp, n, data, digest=None, status=200):
+    req = urllib.request.Request(
+        f"http://127.0.0.1:{os.environ['FAY_API_PORT']}/v1/admin/imports/{imp}/pieces/{n}", method="PUT", data=data,
+        headers={"Authorization": "Bearer " + key, "Content-Type": "application/octet-stream",
+                 "X-Content-SHA256": digest or hashlib.sha256(data).hexdigest()})
+    try:
+        res = urllib.request.urlopen(req, timeout=60)
+    except urllib.error.HTTPError as e:
+        res = e
+    assert res.status == status, (n, res.status, status)
+
+
+def begin_upload(key, box, data, name, status=201):
+    return call(key, "POST", f"admin/mailboxes/{box}/uploads",
+                {"file_name": name, "size_bytes": len(data), "first_sha256": hashlib.sha256(data[:CHUNK]).hexdigest()}, status)
+
+
+def upload(key, box, data, name, skip=()):
+    """Sends the file's missing pieces, all but `skip`; completes when none were skipped."""
+    imp = begin_upload(key, box, data, name)
+    for n in imp["upload"]["missing"]:
+        if n not in skip:
+            put_piece(key, imp["import_id"], n, data[n * CHUNK:(n + 1) * CHUNK])
+    if not skip:
+        call(key, "POST", f"admin/imports/{imp['import_id']}/complete")
+    return imp["import_id"]
+
+
+def mbox_entry(subject, mid, labels=None, status=None, body="Hello", size=0):
+    raw = message(subject, mid, body=body, size=size).replace(b"\r\n", b"\n")
+    extra = b""
+    if labels is not None:
+        extra += f"X-Gmail-Labels: {labels}\n".encode()
+    if status is not None:
+        extra += f"X-Status: {status}\n".encode()
+    return b"From MAILER-DAEMON Tue Feb  3 10:00:00 2026\n" + extra + raw + b"\n"
+
+
+def takeout():
+    """A Google Takeout archive: one mbox, labels in X-Gmail-Labels."""
+    mbox = b"".join([
+        mbox_entry("Plan for March", "u1@source.test", "Inbox,Opened"),
+        mbox_entry("Unread hello", "u2@source.test", "Inbox,Unread,Category Updates"),
+        mbox_entry("Starred contract", "u3@source.test", '"Clients/Acme",Starred,Opened'),
+        mbox_entry("Sent reply", "u4@source.test", "Sent,Opened"),
+        mbox_entry("Archived receipt", "u5@source.test", "Archived,Opened"),
+        mbox_entry("Spam offer", "u6@source.test", "Spam,Unread"),
+        mbox_entry("Binned", "u7@source.test", "Trash,Opened"),
+        mbox_entry("From inside", "u8@source.test", "Inbox,Opened", body="Line one\n\n>From here it goes on\n>>From quoted"),
+        mbox_entry("Huge upload", "u9@source.test", "Inbox,Opened", size=30000),
+    ])
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("Takeout/Mail/All mail Including Spam and Trash.mbox", mbox)
+        z.writestr("Takeout/archive_browser.html", "<html></html>")
+    return out.getvalue()
+
+
+def big_tgz(count):
+    """A Thunderbird-style tar.gz: folders from paths, about 3 pieces."""
+    rng = random.Random(7)
+    parts = [mbox_entry(f"Bulk {n:04}", f"bulk{n}@source.test", status="A" if n % 2 else None,
+                        body=base64.b64encode(rng.randbytes(6000)).decode()) for n in range(count)]
+    data = b"".join(parts)
+    out = io.BytesIO()
+    with tarfile.open(fileobj=out, mode="w:gz") as tar:
+        info = tarfile.TarInfo("export/Projects.mbox")
+        info.size = len(data)
+        tar.addfile(info, io.BytesIO(data))
+    return out.getvalue()
+
+
+def bomb():
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("Takeout/Mail/All mail.mbox", b"From x\n" + b"\0" * (60 * 1024 * 1024))
+    return out.getvalue()
+
+
+def stored_pieces(imp):
+    root = Path(".local/objects/imports")
+    return sorted(str(p.relative_to(root)) for p in root.rglob("*") if p.is_file() and imp in str(p)) if root.exists() else None
+
+
+def uploads(two):
+    """Uploaded export files: pieces, reading, choosing, copying, failures."""
+    sql(f"UPDATE tenants SET quota_bytes=200000000 WHERE tenant_id='{call(two, 'GET', 'me')['tenant_id']}'")
+    box = call(two, "POST", "admin/mailboxes", {"address": "gina@two.test"})["mailbox_id"]
+    read = call(two, "POST", "admin/keys", {"mailbox_id": box, "scope": "mail:read"})["token"]
+    data = takeout()
+    first = begin_upload(two, box, data, "takeout-001.zip")
+    imp = first["import_id"]
+    assert first["kind"] == "upload" and first["state"] == "uploading" and first["upload"]["missing"] == [0], first
+    begin_upload(two, call(two, "POST", "admin/mailboxes", {"address": "hal@two.test"})["mailbox_id"], data, "x.zip")
+    put_piece(two, imp, 0, data, digest="00" * 32, status=422)
+    put_piece(two, imp, 0, data[:-1], status=400)
+    call(two, "POST", f"admin/imports/{imp}/complete", None, 409)
+    put_piece(two, imp, 0, data)
+    put_piece(two, imp, 0, data)
+    call(two, "POST", f"admin/imports/{imp}/complete")
+    put_piece(two, imp, 0, data, status=409)
+    ready = until(lambda: (s := call(two, "GET", f"admin/imports/{imp}"))["state"] == "ready" and s, "upload read")
+    by = {f["name"]: f for f in ready["folders"]}
+    assert set(by) == {"INBOX", "Clients/Acme", "Sent", "(No label)", "Spam", "Trash"}, set(by)
+    assert by["INBOX"]["messages"] == 4 and not by["Spam"]["selected"] and not by["Trash"]["selected"], by
+    assert by["(No label)"]["target_name"] == "Archive" and ready["upload"]["format"] == "zip", by
+    call(two, "POST", f"admin/imports/{imp}/finish", None, 409)
+    call(two, "PUT", f"admin/imports/{imp}/password", {"password": "x"}, 409)
+    call(two, "POST", f"admin/imports/{imp}/start", {"folders": [{"source": by["Trash"]["source"], "selected": True}]})
+    done = until(lambda: (s := call(two, "GET", f"admin/imports/{imp}"))["state"] == "done" and s, "upload copied")
+    assert subjects(read) == ["From inside", "Plan for March", "Unread hello"], subjects(read)
+    named = folders(read)
+    assert subjects(read, named["Clients/Acme"]["id"]) == ["Starred contract"]
+    assert subjects(read, named["Sent"]["id"]) == ["Sent reply"]
+    assert subjects(read, named["Archive"]["id"]) == ["Archived receipt"]
+    assert subjects(read, named["Trash"]["id"]) == ["Binned"] and subjects(read, named["Junk"]["id"]) == []
+    flags = sql(f"SELECT string_agg(flags::text,',' ORDER BY message_id) FROM mail WHERE mailbox_id='{box}' "
+                "AND (message_id LIKE '%u2@source.test%' OR message_id LIKE '%u3@source.test%')")
+    assert flags == "0,5", flags
+    inside = [m for m in call(read, "GET", "mail")["emails"] if m["subject"] == "From inside"][0]
+    text = call(read, "GET", f"mail/{inside['id']}")["text"]
+    assert "\nFrom here it goes on" in text and "\n>From quoted" in text and ">>From" not in text, text
+    assert sql(f"SELECT count(*) FROM mail_events WHERE mailbox_id='{box}'") == "0"
+    failures = call(two, "GET", f"admin/imports/{imp}/failures")["failures"]
+    assert [(f["subject"], f["kind"], f["saved"]) for f in failures] == [("Huge upload", "too_large", True)], failures
+    got, headers = raw(two, f"admin/imports/{imp}/failures/{failures[0]['failure_id']}/message")
+    assert b"Subject: Huge upload" in got and len(got) > 30000 and headers["Content-Type"] == "message/rfc822"
+    assert not done["upload"]["deleted"] and done["upload"]["keep_until"], done["upload"]
+    if os.environ.get("FAY_STORAGE") != "s3":
+        assert stored_pieces(imp) == [f"{call(two, 'GET', 'me')['tenant_id']}/{imp}/failed/{failures[0]['failure_id']}.eml"], stored_pieces(imp)
+    print("PASS a Takeout upload: pieces checked, labels become folders, flags, mboxrd, too-large kept for Download")
+
+    again = upload(two, box, data, "takeout-again.zip")
+    until(lambda: call(two, "GET", f"admin/imports/{again}")["state"] == "ready", "second read")
+    call(two, "POST", f"admin/imports/{again}/start", {})
+    second = until(lambda: (s := call(two, "GET", f"admin/imports/{again}"))["state"] == "done" and s, "second copy")
+    assert sum(f["imported"] for f in second["folders"]) == 0 and sum(f["present"] for f in second["folders"]) == 6, second
+    print("PASS uploading the same export again copies nothing twice")
+
+    big = big_tgz(3000)
+    assert len(big) > 2 * CHUNK, len(big)
+    imp = upload(two, box, big, "thunderbird.tgz", skip={1})
+    resumed = begin_upload(two, box, big, "thunderbird.tgz", status=200)
+    assert resumed["import_id"] == imp and resumed["upload"]["missing"] == [1], resumed["upload"]
+    assert resumed["upload"]["received_bytes"] == len(big) - CHUNK
+    put_piece(two, imp, 1, big[CHUNK:2 * CHUNK])
+    call(two, "POST", f"admin/imports/{imp}/complete")
+    ready = until(lambda: (s := call(two, "GET", f"admin/imports/{imp}"))["state"] == "ready" and s, "tgz read", 120)
+    assert [(f["name"], f["messages"]) for f in ready["folders"]] == [("Projects", 3000)], ready["folders"]
+    call(two, "POST", f"admin/imports/{imp}/start", {})
+    until(lambda: call(two, "GET", f"admin/imports/{imp}")["folders"][0]["imported"] >= 40, "some copied", 120)
+    PROCS["worker"].send_signal(signal.SIGKILL)
+    PROCS["worker"].wait()
+    sql(f"UPDATE imports SET lease_expires_at=now() WHERE import_id='{imp}'")
+    worker()
+    # The pieces are deleted just after the import is marked done.
+    done = until(lambda: (s := call(two, "GET", f"admin/imports/{imp}"))["state"] == "done" and s["upload"]["deleted"] and s,
+                 "resumed upload", 300)
+    projects = folders(read)["Projects"]
+    assert projects["messages"] == 3000, projects
+    assert done["folders"][0]["imported"] + done["folders"][0]["present"] == 3000, done["folders"]
+    assert done["upload"]["deleted"] and stored_pieces(imp) in (None, []), done["upload"]
+    print("PASS a 3-piece .tgz resumes a broken upload and a killed worker, with no gaps or copies, and is deleted when done")
+
+    imp = upload(two, box, bomb(), "bomb.zip")
+    failed = until(lambda: (s := call(two, "GET", f"admin/imports/{imp}"))["state"] == "failed" and s, "bomb refused")
+    assert failed["reason"] == "file" and "unpacks to more" in failed["error"], failed
+    kept = sql(f"SELECT keep_until>now()+interval '6 days' FROM import_uploads WHERE import_id='{imp}'")
+    assert kept == "t" and not failed["upload"]["deleted"]
+    call(two, "POST", f"admin/imports/{imp}/resume")
+    until(lambda: call(two, "GET", f"admin/imports/{imp}")["state"] == "failed", "bomb refused again")
+    gone = call(two, "DELETE", f"admin/imports/{imp}")
+    assert gone["upload"]["deleted"] and gone["state"] == "failed", gone
+    call(two, "POST", f"admin/imports/{imp}/resume", None, 409)
+    imp = upload(two, box, b"PK-not really an archive, just text\n" * 10, "notes.txt")
+    failed = until(lambda: (s := call(two, "GET", f"admin/imports/{imp}"))["state"] == "failed" and s, "not mail")
+    assert "Outlook: export as .mbox" in failed["error"], failed["error"]
+    call(two, "DELETE", f"admin/imports/{imp}")
+    print("PASS a zip bomb and a file that is not mail fail in plain words; the file is kept for Try again, then deleted")
+
+    over = {"file_name": "huge.mbox", "size_bytes": 65 * 1024 * 1024, "first_sha256": "00" * 32}
+    call(two, "POST", f"admin/mailboxes/{box}/uploads", over, 413)
+    hold = {"file_name": "hold.mbox", "size_bytes": 60 * 1024 * 1024, "first_sha256": "11" * 32}
+    held = call(two, "POST", f"admin/mailboxes/{box}/uploads", hold, 201)["import_id"]
+    other = call(two, "POST", "admin/mailboxes", {"address": "ivy@two.test"})["mailbox_id"]
+    small = {"file_name": "small.mbox", "size_bytes": 30 * 1024 * 1024, "first_sha256": "22" * 32}
+    call(two, "POST", f"admin/mailboxes/{other}/uploads", small, 507)
+    sql(f"UPDATE import_uploads SET keep_until=now()-interval '1 second' WHERE import_id='{held}'")
+    cli("cleanup")
+    left = call(two, "GET", f"admin/imports/{held}")
+    assert left["state"] == "cancelled" and left["reason"] == "expired" and left["upload"]["deleted"], left
+    call(two, "POST", f"admin/mailboxes/{other}/uploads", small, 201)
+    print("PASS the per-file limit, the server's cap on pending uploads, and the sweep of uploads left alone")
 
 
 def certificates():
@@ -399,10 +604,10 @@ def browser(admin):
             view.show("import-start")
             view.show("import-start", size=(390, 844))
             page.set_viewport_size({"width": 1280, "height": 900})
-            page.get_by_label("Provider").select_option("other")
-            page.get_by_label("IMAP server").fill("localhost")
-            page.get_by_label("Port").fill(str(fake.server_address[1]))
-            page.get_by_label("Username").fill("frank@source.test")
+            page.get_by_label("Provider", exact=True).select_option("other")
+            page.get_by_label("IMAP server", exact=True).fill("localhost")
+            page.get_by_label("Port", exact=True).fill(str(fake.server_address[1]))
+            page.get_by_label("Username", exact=True).fill("frank@source.test")
             page.get_by_label("App password", exact=True).fill("my normal password")
             page.get_by_role("button", name="Check").click()
             expect(page.get_by_role("alert")).to_contain_text("did not accept the address and app password")
@@ -432,7 +637,7 @@ def browser(admin):
             account.password = "rotated password"
             expect(page.get_by_text("refused the app password three times")).to_be_visible(timeout=60000)
             view.show("import-paused", size=(1280, 900))
-            page.get_by_label("New app password").fill("rotated password")
+            page.get_by_label("New app password", exact=True).fill("rotated password")
             page.get_by_role("button", name="Save and try again").click()
             expect(page.get_by_text("Keeping in step")).to_be_visible(timeout=30000)
             page.get_by_role("button", name="Finish move").click()
@@ -445,12 +650,93 @@ def browser(admin):
             view.show("import-card-done", size=(1280, 900))
             assert view.problems == [], view.problems
             print("PASS the dashboard starts, follows, unblocks and finishes an import")
+            upload_flow(page, view, mailbox_page)
+            assert view.problems == [], view.problems
+            print("PASS the dashboard uploads an export in pieces, lists its folders, copies it and explains a bad file")
         except BaseException:
             page.screenshot(path=(shots or ".") + "/import-failure.png")
             print("page problems:", view.problems)
             raise
         finally:
             chrome.close()
+
+
+def upload_flow(page, view, mailbox_page):
+    """Uploading from the dashboard: sending (held part way), choosing, done, a bad file."""
+    import re
+    from playwright.sync_api import expect
+    Path("thunderbird.tgz").write_bytes(big_tgz(3000))
+    Path("takeout-20261220.zip").write_bytes(takeout())
+    Path("notes.txt").write_bytes(b"Just some notes, not an export.\n" * 20)
+
+    def begin():
+        view.go(mailbox_page)
+        page.get_by_role("link", name="Start an import").click()
+        page.get_by_label("Upload an export file").check()
+        expect(page.get_by_label("Export file", exact=True)).to_be_visible()
+
+    begin()
+    expect(page.get_by_text("Outlook: export as .mbox")).to_be_visible()
+    view.show("upload-start", size=(1280, 900))
+    view.show("upload-start", size=(390, 844))
+    page.set_viewport_size({"width": 1280, "height": 900})
+    held, passed = [], []
+
+    def hold(route):
+        if passed:
+            held.append(route)
+        else:
+            passed.append(route)
+            route.continue_()
+    page.route("**/pieces/**", hold)
+    page.get_by_label("Export file", exact=True).set_input_files("thunderbird.tgz")
+    page.get_by_role("button", name="Upload", exact=True).click()
+    expect(page.get_by_role("heading", name="Uploading thunderbird.tgz")).to_be_visible()
+    expect(page.get_by_text(re.compile(r"^8\.0 MB of \d+ MB$"))).to_be_visible(timeout=30000)
+    view.show("upload-sending", size=(1280, 900))
+    view.show("upload-sending", size=(390, 844))
+    page.set_viewport_size({"width": 1280, "height": 900})
+    page.get_by_role("button", name="Cancel upload").click()
+    page.get_by_role("dialog").get_by_role("button", name="Cancel upload").click()
+    expect(page.get_by_text("The uploaded file was deleted.").first).to_be_visible()
+    page.unroute("**/pieces/**")
+    for route in held:
+        try:
+            route.abort()
+        except Exception:
+            pass  # Removing the route already let it through.
+
+    begin()
+    page.get_by_label("Export file", exact=True).set_input_files("takeout-20261220.zip")
+    page.get_by_role("button", name="Upload", exact=True).click()
+    expect(page.get_by_role("heading", name="Choose folders")).to_be_visible(timeout=60000)
+    expect(page.get_by_label("Copy Spam", exact=True)).not_to_be_checked()
+    expect(page.get_by_text("No label (archived)")).to_be_visible()
+    view.show("upload-preview", size=(1280, 900))
+    view.show("upload-preview", size=(390, 844))
+    page.set_viewport_size({"width": 1280, "height": 900})
+    page.get_by_role("button", name="Start import").click()
+    expect(page.get_by_text("The uploaded file was deleted.")).to_be_visible(timeout=60000)
+    page.get_by_role("button", name=re.compile("could not be copied")).click()
+    expect(page.get_by_role("cell", name="Huge upload")).to_be_visible()
+    expect(page.get_by_role("button", name="Download")).to_be_visible()
+    view.show("upload-done", size=(1280, 900))
+    view.show("upload-done", size=(390, 844))
+    page.set_viewport_size({"width": 1280, "height": 900})
+
+    begin()
+    page.get_by_label("Export file", exact=True).set_input_files("notes.txt")
+    page.get_by_role("button", name="Upload", exact=True).click()
+    expect(page.get_by_text("Upload kept until")).to_be_visible(timeout=60000)
+    expect(page.get_by_role("button", name="Try again")).to_be_visible()
+    view.show("upload-failed", size=(1280, 900))
+    page.get_by_role("button", name="Delete the file").click()
+    page.get_by_role("dialog").get_by_role("button", name="Delete the file").click()
+    expect(page.get_by_text("The uploaded file was deleted.")).to_be_visible()
+    view.go(mailbox_page)
+    expect(page.get_by_role("cell", name="takeout-20261220.zip")).to_be_visible()
+    page.get_by_role("cell", name="takeout-20261220.zip").scroll_into_view_if_needed()
+    view.show("upload-card", size=(1280, 900))
 
 
 def checks():
@@ -476,6 +762,7 @@ def checks():
         "FAY_IMPORTS": "on", "FAY_TEST_IMPORT_PRIVATE_HOSTS": ",".join(listed), "FAY_TEST_IMPORT_CA": "ca.pem",
         "FAY_IMPORT_SYNC_SECONDS": "1", "FAY_IMPORT_BACKOFF_SECONDS": "1", "FAY_IMPORT_MAX_MESSAGE_BYTES": "20000",
         "FAY_IMPORT_WORKERS": "2", "FAY_IMPORT_CHECKS_PER_HOUR": "200",
+        "FAY_IMPORT_UPLOAD_BYTES": str(64 * 1024 * 1024), "FAY_IMPORT_UPLOADS_TOTAL_BYTES": str(80 * 1024 * 1024),
     })
     cli("migrate")
     tls_env = dict(os.environ, FAY_IMAP_ADDR=f"127.0.0.1:{os.environ['TLS_PORT']}",
@@ -488,7 +775,8 @@ def checks():
         admin = exercise(fake, plain, starttls, stranger)
         interrupted(admin)
         quota(admin)
-        from_faymail(admin)
+        two = from_faymail(admin)
+        uploads(two)
         browser(admin)
     finally:
         lab("down")
