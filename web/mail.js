@@ -457,7 +457,7 @@ function schedule(mail, label) {
         hint: `In your time zone${zoneName ? `, ${zoneName.replaceAll("_", " ")}` : ""}. Up to 30 days ahead. You can cancel it in the send log until then.`,
         oninput: (e) => { mail.send_at = e.target.value || " "; tell(); } }),
       when,
-      h("button", { type: "button", class: "btn", onclick: () => { mail.send_at = ""; draw(); open.focus(); } }, "Send now instead")));
+      h("button", { type: "button", class: "btn", onclick: () => { mail.send_at = ""; draw(); open.focus(); } }, "Don't schedule")));
     tell();
   };
   return { slot, open, draw };

@@ -508,7 +508,7 @@ def scheduled_ui(page, view, tenant, a, box, sender):
     page.get_by_role("button", name="Send later").click()
     expect(page.get_by_text("In your time zone, Asia/Karachi")).to_be_visible()
     expect(page.get_by_text(re.compile("9:00.*GMT\\+5"))).to_be_visible()
-    page.get_by_role("button", name="Send now instead").click()
+    page.get_by_role("button", name="Don't schedule").click()
     expect(page.get_by_role("button", name="Send", exact=True)).to_be_visible()
     page.get_by_role("button", name="Send later").click()
     day = (datetime.now(ZoneInfo("Asia/Karachi")) + timedelta(days=4)).date().isoformat()
@@ -520,10 +520,10 @@ def scheduled_ui(page, view, tenant, a, box, sender):
     expect(page.get_by_label("Send at")).to_have_value(f"{day}T14:30")
     for size in ((1280, 820), (390, 780)):
         page.set_viewport_size({"width": size[0], "height": size[1]})
-        page.get_by_role("button", name="Schedule").evaluate("e => e.scrollIntoView({ block: 'end' })")
+        page.get_by_role("button", name="Schedule", exact=True).evaluate("e => e.scrollIntoView({ block: 'end' })")
         view.show("later-on", size=size)
     page.set_viewport_size({"width": 1280, "height": 820})
-    page.get_by_role("button", name="Schedule").click()
+    page.get_by_role("button", name="Schedule", exact=True).click()
     expect(page.get_by_text("This message will be sent")).to_be_visible()
     five = page.url.split("/")[-1]
     assert sql(f"SELECT to_char(send_at AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI') FROM sends WHERE send_id='{five}'") == f"{day} 09:30"
