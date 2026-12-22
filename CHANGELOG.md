@@ -2,6 +2,10 @@
 
 Each release's notes are on its [GitHub release](https://github.com/Hanzla-Double3/faymail/releases). This file records what those pages cannot.
 
+## 0.1.24
+
+Open tracking ([Phase 29](PHASES.md)), off for every mailbox until an admin turns it on. Adds migration 0029 and the public image route `/o/{token}`, which a proxy in front of the API must pass through. Tracking needs `FAY_PUBLIC_URL`. See [open tracking](docs/open-tracking.md).
+
 ## 0.1.23
 
 Importing mail from an uploaded export file ([Phase 28](PHASES.md)): a Google Takeout `.zip` or `.tgz`, a `.zip` of `.mbox` files, or one `.mbox`. Adds migration 0028 and the settings `FAY_IMPORT_UPLOAD_BYTES` and `FAY_IMPORT_UPLOADS_TOTAL_BYTES`. A proxy in front of the API must accept 9 MB request bodies for the upload pieces. Imports stay off unless turned on as for 0.1.22.
