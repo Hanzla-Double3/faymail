@@ -7,6 +7,7 @@ mod mcp;
 mod notifications;
 mod people;
 mod platform;
+mod resend_sync;
 mod send;
 mod ses_sync;
 mod session;
@@ -44,6 +45,10 @@ struct App {
     site: Arc<Site>,
     /// Platform sending through the operator's SES, when configured.
     platform: Arc<Option<crate::platform_ses::Config>>,
+    /// Platform sending through the operator's Resend, when chosen instead.
+    resend: Arc<Option<crate::platform_resend::Config>>,
+    /// The signing key of the platform Resend webhook.
+    resend_hook: Arc<Option<Vec<u8>>>,
     /// This router itself, for the MCP tools to call REST routes.
     api: Arc<std::sync::OnceLock<Router>>,
 }
@@ -409,6 +414,7 @@ async fn access(mut g: Grant, Path(id): Path<Uuid>, Json(req): Json<Access>) -> 
 
 pub async fn run() -> anyhow::Result<()> {
     let master = crate::secrets::master()?;
+    let resend = crate::platform_resend::Config::configured()?;
     let state = App {
         pool: db::runtime().await?,
         store: Arc::new(crate::storage::Store::configured()?),
@@ -418,6 +424,11 @@ pub async fn run() -> anyhow::Result<()> {
         sns: Arc::new(callbacks::Sns::new()?),
         site: Arc::new(Site::configured()?),
         platform: Arc::new(crate::platform_ses::Config::configured()?),
+        resend: Arc::new(resend.clone()),
+        resend_hook: Arc::new(match &resend {
+            Some(config) => config.webhook_key()?,
+            None => None,
+        }),
         api: Arc::default(),
     };
     let api = state.api.clone();
@@ -437,6 +448,25 @@ pub async fn run() -> anyhow::Result<()> {
                 "Platform SES has no FAY_PLATFORM_SES_KEYS_FILE, so new domains cannot send through it"
             ),
         }
+    }
+    if let Some(config) = state.resend.as_ref().clone() {
+        let client = config.client()?;
+        let holds: bool = sqlx::query_scalar(
+            "SELECT s->>'hold_bounce_percent' IS NOT NULL OR s->>'hold_complaint_percent' IS NOT NULL FROM fay_platform_settings() s",
+        )
+        .fetch_one(&state.pool)
+        .await?;
+        if !holds {
+            eprintln!(
+                "Platform Resend runs without bounce or complaint holds. Set one on Platform settings: Resend counts every tenant against your account"
+            );
+        }
+        if state.resend_hook.is_none() {
+            eprintln!(
+                "Platform Resend has no FAY_PLATFORM_RESEND_WEBHOOK_SECRET_FILE, so delivery reports and bounces are not recorded"
+            );
+        }
+        tokio::spawn(resend_sync::run(state.clone(), config, client));
     }
     let router = Router::new()
         .route("/healthz", get(healthz))
@@ -559,6 +589,10 @@ pub async fn run() -> anyhow::Result<()> {
         .route(
             "/v1/callbacks/ses-platform",
             post(callbacks::ses_platform).layer(DefaultBodyLimit::max(524288)),
+        )
+        .route(
+            "/v1/callbacks/resend-platform",
+            post(callbacks::resend_platform).layer(DefaultBodyLimit::max(524288)),
         )
         .layer(DefaultBodyLimit::max(16384))
         .layer(axum::middleware::map_response(

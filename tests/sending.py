@@ -237,6 +237,82 @@ def fake_ses():
         server.shutdown()
 
 
+@contextmanager
+def fake_resend():
+    """The Resend Domains API calls FayMail makes for platform sending, kept in memory."""
+    state = {"domains": {}, "calls": [], "auth": set(), "agents": set(), "refuse": set(), "throttle": 0, "throttled": 0}
+    lock = threading.Lock()
+
+    def records(name, region):
+        return [{"record": "DKIM", "name": "resend._domainkey", "type": "TXT", "ttl": "Auto", "status": "not_started",
+                 "value": "p=" + name.split(".")[0].upper()},
+                {"record": "SPF", "name": "send", "type": "MX", "ttl": "Auto", "status": "not_started",
+                 "value": f"feedback-smtp.{region}.amazonses.com", "priority": 10},
+                {"record": "SPF", "name": "send", "type": "TXT", "ttl": "Auto", "status": "not_started",
+                 "value": "v=spf1 include:amazonses.com ~all"}]
+
+    class Api(socketserver.StreamRequestHandler):
+        def answer(self, code, body=None, extra=""):
+            data = json.dumps(body if body is not None else {}).encode()
+            head = f"HTTP/1.1 {code} X\r\nContent-Type: application/json\r\nContent-Length: {len(data)}\r\n{extra}"
+            self.wfile.write(head.encode() + b"Connection: close\r\n\r\n" + data)
+
+        def handle(self):
+            method, path, _ = self.rfile.readline().decode().split(" ", 2)
+            headers = {}
+            while (line := self.rfile.readline().decode().strip()):
+                name, value = line.split(":", 1)
+                headers[name.lower()] = value.strip()
+            raw = self.rfile.read(int(headers.get("content-length", 0)))
+            body = json.loads(raw) if raw else {}
+            with lock:
+                state["calls"].append((method, path))
+                state["auth"].add(headers.get("authorization"))
+                state["agents"].add(headers.get("user-agent", "").split("/")[0])
+                self.route(method, path, body)
+
+        def route(self, method, path, body):
+            domains = state["domains"]
+            if state["throttle"]:
+                state["throttle"] -= 1
+                state["throttled"] += 1
+                return self.answer(429, {"name": "rate_limit_exceeded", "message": "Too many requests."}, "retry-after: 1\r\n")
+            if (method, path) == ("POST", "/domains"):
+                name = body["name"]
+                assert body["region"] == "eu-west-1" and body["open_tracking"] is False, body
+                if name in state["refuse"]:
+                    return self.answer(403, {"name": "validation_error", "message": "You have reached the domains included in your plan."})
+                if any(d["name"] == name for d in domains.values()):
+                    return self.answer(403, {"name": "validation_error", "message": f"The `{name}` domain has been registered already."})
+                found = {"id": str(uuid.uuid4()), "name": name, "status": "not_started", "records": records(name, body["region"])}
+                domains[found["id"]] = found
+                return self.answer(201, found)
+            if (method, path) == ("GET", "/domains"):
+                return self.answer(200, {"data": [{"id": d["id"], "name": d["name"]} for d in domains.values()]})
+            parts = path.strip("/").split("/")
+            if parts[0] == "domains" and len(parts) >= 2:
+                found = domains.get(parts[1])
+                if not found:
+                    return self.answer(404, {"name": "not_found", "message": "Domain not found"})
+                if method == "DELETE":
+                    del domains[parts[1]]
+                    return self.answer(200, {"object": "domain", "id": parts[1], "deleted": True})
+                if method == "POST" and parts[2:] == ["verify"]:
+                    if found["status"] != "verified":
+                        found["status"] = "pending"
+                    return self.answer(200, {"object": "domain", "id": parts[1]})
+                return self.answer(200, found)
+            self.answer(404, {"name": "not_found", "message": "The requested endpoint does not exist."})
+
+    class Server(socketserver.ThreadingTCPServer):
+        daemon_threads = True
+
+    with Server(("127.0.0.1", 0), Api) as server:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        yield f"http://127.0.0.1:{server.server_address[1]}", state, lock
+        server.shutdown()
+
+
 def now():
     return datetime.now(timezone.utc).isoformat()
 
@@ -669,6 +745,7 @@ def exercise(worker, sns_paths, ses, lock):
     batches(b, bob, reader)
 
     platform(ses, lock)
+    return alice, early
 
 
 def batch(admin, key, status=202, idem="batch", messages=None, raw=None):
@@ -813,6 +890,122 @@ def platform(ses, lock):
     print("PASS an identity outside FayMail is never used or removed; deleted domains and accounts leave SES")
 
 
+def platform_hook(secret, kind, job, to=USER, status=200, key=None, **data):
+    body = json.dumps({"type": "email." + kind, "created_at": now(), "data": {
+        "email_id": "provider-id", "message_id": f"<{job}@four.test>", "to": [to], **data}}).encode()
+    msg, stamp = os.urandom(8).hex(), str(int(time.time()))
+    mac = hmac.new(key or base64.b64decode(secret.removeprefix("whsec_")), f"{msg}.{stamp}.".encode() + body, hashlib.sha256)
+    headers = {"svix-id": msg, "svix-timestamp": stamp, "svix-signature": "v1," + base64.b64encode(mac.digest()).decode()}
+    return request("callbacks/resend-platform", body, headers, status)
+
+
+def resend_platform(rs, lock, secret, other_job):
+    """With FAY_PLATFORM_PROVIDER=resend, platform tenants send through the operator's Resend account."""
+    admin = json.loads(cli("tenant-create", "four.test", "5000000"))["token"]
+    tenant = call(admin, "GET", "me")["tenant_id"]
+    box = "6f1c2c1e-0000-4000-8000-000000000044"
+    sql(f"""INSERT INTO domains(tenant_id,domain,challenge,verified_at) VALUES('{tenant}','four.test','x',now());
+        INSERT INTO mailboxes(tenant_id,mailbox_id,domain,address) VALUES('{tenant}','{box}','four.test','news@four.test')""")
+    key = call(admin, "POST", "admin/keys", {"mailbox_id": box, "scope": "mail:send"})["token"]
+    state = lambda domain: sql(f"SELECT resend_state FROM domains WHERE domain='{domain}'")
+    wait_for(lambda: state("four.test") == "pending")
+    with lock:
+        [found] = [d for d in rs["domains"].values() if d["name"] == "four.test"]
+        assert found["status"] == "pending", found  # FayMail asked Resend to look for the records
+        assert rs["auth"] == {"Bearer re_platform_full"} and rs["agents"] == {"FayMail"}, (rs["auth"], rs["agents"])
+    [domain] = call(admin, "GET", "admin")["domains"]
+    assert domain["resend_id"] == found["id"] and domain["ses_state"] is None, domain
+    assert domain["resend_records"] == [
+        {"type": "TXT", "name": "resend._domainkey.four.test", "value": "p=FOUR", "priority": None},
+        {"type": "MX", "name": "send.four.test", "value": "feedback-smtp.eu-west-1.amazonses.com", "priority": 10},
+        {"type": "TXT", "name": "send.four.test", "value": "v=spf1 include:amazonses.com ~all", "priority": None}], domain
+    submit(key, "platform", 409, "sending_domain_pending")
+    with lock:
+        found["status"] = "verified"
+    sql("UPDATE domains SET resend_checked_at=now()-interval '1 hour' WHERE domain='four.test'")
+    wait_for(lambda: state("four.test") == "verified")
+    job = submit(key, "platform")
+    settled(key, job, "accepted")
+    [copy] = received(job)
+    assert (copy["host"], copy["login"]) == ("smtp.resend.com", ["resend", "re_platform_send"]), copy
+    assert f"<{job}@four.test>" in copy["raw"] and "X-SES-" not in copy["raw"], copy["raw"]
+    print("PASS platform Resend domain, its records, readiness and the platform relay with the sending key")
+
+    platform_hook(secret, "delivered", job, key=b"wrong key 123456", status=401)
+    assert platform_hook(secret, "delivered", job)["matched"]
+    assert call(key, "GET", "send/" + job)["recipients"][0]["delivery"] == "delivered"
+    # A tenant with its own provider is not reached through the platform webhook.
+    assert not platform_hook(secret, "delivered", other_job)["matched"]
+    assert platform_hook(secret, "bounced", job, bounce={"type": "Permanent", "message": "No such user"})["matched"]
+    assert sql(f"SELECT reason FROM suppressions WHERE tenant_id='{tenant}' AND address='{USER}'") == "bounced"
+    sql(f"DELETE FROM suppressions WHERE tenant_id='{tenant}'")
+    print("PASS platform Resend events are signed, found by Message-ID and kept to platform tenants")
+
+    with lock:
+        rs["throttle"] = 2
+    sql(f"INSERT INTO domains(tenant_id,domain,challenge,verified_at) VALUES('{tenant}','slow.test','x',now())")
+    wait_for(lambda: state("slow.test") == "pending")
+    with lock:
+        assert rs["throttled"] == 2, rs["throttled"]
+    print("PASS Resend's 429 pauses the domain sync, which carries on after Retry-After")
+
+    platform_key = json.loads(cli("platform-key"))["token"]
+    def configure(body, status=200):
+        req = urllib.request.Request(f"http://127.0.0.1:{os.environ['FAY_API_PORT']}/v1/platform/settings", method="PUT",
+            data=json.dumps(body).encode(), headers={"Authorization": "Bearer " + platform_key, "Content-Type": "application/json"})
+        try:
+            res = urllib.request.urlopen(req, timeout=10)
+        except urllib.error.HTTPError as e:
+            res = e
+        assert res.status == status, (res.status, res.read())
+        return json.loads(res.read())
+    sql("UPDATE platform_settings SET hold_bounce_percent=NULL, hold_complaint_percent=NULL")
+    assert configure({"trial_days": 10}, 409)["error"] == "holds_required_with_resend"
+    configure({"hold_bounce_percent": 5})
+    assert configure({"hold_bounce_percent": None}, 409)["error"] == "holds_required_with_resend"
+    configure({"hold_complaint_percent": 0.1, "hold_bounce_percent": None})
+    print("PASS on Resend, platform settings cannot leave both sending holds off")
+    sql("UPDATE platform_settings SET alert_email='ops@ops.test'")
+    with lock:
+        rs["refuse"].add("full.test")
+    sql(f"INSERT INTO domains(tenant_id,domain,challenge,verified_at) VALUES('{tenant}','full.test','x',now())")
+    wait_for(lambda: state("full.test") == "refused")
+    alerts = lambda: sql("SELECT count(*) FROM sends WHERE recipients=ARRAY['ops@ops.test']")
+    wait_for(lambda: alerts() == "1")
+    # The text leaves the database once the provider has it, so read the copy it received.
+    alert = sql("SELECT send_id FROM sends WHERE recipients=ARRAY['ops@ops.test']")
+    wait_for(lambda: received(alert))
+    text = received(alert)[0]["raw"].replace("=\r\n", "").replace("\r\n", " ")
+    assert "full.test" in text and "domain limit" in text and "domains included in your plan" in text, text
+    [refused] = [d for d in call(admin, "GET", "admin")["domains"] if d["domain"] == "full.test"]
+    assert refused["resend_records"] is None and refused["resend_id"] is None, refused
+    # Retried hourly without telling the operator again.
+    sql("UPDATE domains SET resend_checked_at=now()-interval '2 hours' WHERE domain='full.test'")
+    wait_for(lambda: sql("SELECT resend_checked_at>now()-interval '1 minute' FROM domains WHERE domain='full.test'") == "t")
+    assert state("full.test") == "refused" and alerts() == "1"
+    with lock:
+        rs["refuse"].clear()
+    sql("UPDATE domains SET resend_checked_at=now()-interval '2 hours' WHERE domain='full.test'")
+    wait_for(lambda: state("full.test") == "pending")
+    print("PASS a domain Resend refuses waits, tells the operator once and is added once there is room")
+
+    with lock:
+        taken = {"id": str(uuid.uuid4()), "name": "taken.test", "status": "verified", "records": []}
+        crashed = {"id": str(uuid.uuid4()), "name": "crash.test", "status": "not_started", "records": []}
+        rs["domains"].update({taken["id"]: taken, crashed["id"]: crashed})
+    sql(f"""INSERT INTO domains(tenant_id,domain,challenge,verified_at,resend_state) VALUES
+        ('{tenant}','taken.test','x',now(),NULL), ('{tenant}','crash.test','x',now(),'creating')""")
+    wait_for(lambda: (state("taken.test"), state("crash.test")) == ("conflict", "pending"))
+    assert sql("SELECT resend_id FROM domains WHERE domain='crash.test'") == crashed["id"]
+    sql("DELETE FROM domains WHERE domain IN ('taken.test','slow.test','crash.test')")
+    wait_for(lambda: sql("SELECT count(*) FROM resend_cleanup") == "0")
+    with lock:
+        names = {d["name"] for d in rs["domains"].values()}
+        assert "taken.test" in names and not {"slow.test", "crash.test"} & names, names
+        assert ("DELETE", f"/domains/{taken['id']}") not in rs["calls"]
+    print("PASS a Resend domain outside FayMail is never used or removed; an unrecorded create is adopted; deleted domains leave Resend")
+
+
 class Worker:
     def start(self):
         self.proc = sp.Popen([BIN, "send-worker"])
@@ -828,7 +1021,8 @@ def checks():
     certificates()
     shutil.copy(ROOT / "tests/provider.py", LAB)
     accounts = [["smtp.resend.com", "resend", "key-one"], ["smtp.resend.com", "resend", "key-two"],
-                [SES, "AKIASYNTHETIC", "ses/pass+1="], [SES, "AKIAPLATFORM", "platform/pass+1="]]
+                [SES, "AKIASYNTHETIC", "ses/pass+1="], [SES, "AKIAPLATFORM", "platform/pass+1="],
+                ["smtp.resend.com", "resend", "re_platform_send"]]
     (LAB / "accounts.json").write_text(json.dumps(accounts))
     fault()
     Path("override.json").write_text(json.dumps({
@@ -849,7 +1043,7 @@ def checks():
                       FAY_PLATFORM_SES_KEYS_FILE=str(Path("platform-keys.json").resolve()))
     cli("migrate")
     worker = Worker()
-    with fake_sns() as (proxy, paths), fake_ses() as (endpoint, ses, lock):
+    with fake_sns() as (proxy, paths), fake_ses() as (endpoint, ses, lock), fake_resend() as (resend_api, rs, rlock):
         env = dict(os.environ, HTTPS_PROXY=proxy, SSL_CERT_FILE=str((LAB / "ca.pem").resolve()),
                    FAY_PLATFORM_SES_ENDPOINT=endpoint, FAY_SES_SYNC_SECONDS="1", FAY_SES_STATUS_SECONDS="1")
         api = sp.Popen([BIN, "api"], env=env)
@@ -862,7 +1056,33 @@ def checks():
                 except urllib.error.URLError:
                     return False
             wait_for(up)
-            exercise(worker, paths, ses, lock)
+            alice, other_job = exercise(worker, paths, ses, lock)
+            api.terminate()
+            api.wait()
+            # The same server moves its platform sending to Resend.
+            for name in [n for n in os.environ if n.startswith("FAY_PLATFORM_SES_")]:
+                del os.environ[name]
+            secret = "whsec_" + base64.b64encode(os.urandom(24)).decode()
+            for name, value in [("resend-full", "re_platform_full"), ("resend-send", "re_platform_send"), ("resend-hook", secret)]:
+                Path(name).write_text(value + "\n")
+                Path(name).chmod(0o600)
+            os.environ.update(FAY_PLATFORM_PROVIDER="resend", FAY_PLATFORM_RESEND_REGION="eu-west-1",
+                              FAY_PLATFORM_RESEND_KEY_FILE=str(Path("resend-full").resolve()),
+                              FAY_PLATFORM_RESEND_SMTP_FILE=str(Path("resend-send").resolve()),
+                              FAY_PLATFORM_RESEND_WEBHOOK_SECRET_FILE=str(Path("resend-hook").resolve()))
+            Path("resend-full").chmod(0o644)
+            refused = sp.run([BIN, "api"], capture_output=True, text=True, timeout=30)
+            assert refused.returncode and "chmod 600" in refused.stderr, refused.stderr
+            Path("resend-full").chmod(0o600)
+            mixed = sp.run([BIN, "api"], env={**os.environ, "FAY_PLATFORM_SES_REGION": "us-west-2"}, capture_output=True, text=True, timeout=30)
+            assert mixed.returncode and "remove FAY_PLATFORM_SES_REGION" in mixed.stderr, mixed.stderr
+            print("PASS the Resend key file must be private, and one platform provider is set at a time")
+            relay("apply")
+            assert sql("SELECT provider||','||region||','||coalesce(configuration_set,'-') FROM platform_relay") == "resend,eu-west-1,-"
+            api = sp.Popen([BIN, "api"], env=dict(os.environ, FAY_PLATFORM_RESEND_ENDPOINT=resend_api,
+                                                  FAY_RESEND_SYNC_SECONDS="1", FAY_SYSTEM_SEND_KEY=alice))
+            wait_for(up)
+            resend_platform(rs, rlock, secret, other_job)
         except BaseException:
             sp.run(["./relay", "logs", "--tail", "60"])
             raise

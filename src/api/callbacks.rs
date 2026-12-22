@@ -549,6 +549,30 @@ pub(super) async fn ses_platform(State(app): State<App>, body: Bytes) -> Reply {
     Ok(Json(json!({"received":true,"matched":false})))
 }
 
+/// Events from the platform Resend webhook, for every tenant on platform
+/// sending. The send named by our Message-ID chooses the tenant.
+pub(super) async fn resend_platform(
+    State(app): State<App>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Reply {
+    let key = (*app.resend_hook).as_ref().ok_or(MISSING)?;
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64);
+    let id = check_resend(key, &headers, &body, now).ok_or(FORGED)?;
+    if let Some(event) = resend_event(id, &body) {
+        let tenant: Option<Uuid> = sqlx::query_scalar("SELECT fay_platform_send_tenant($1)")
+            .bind(event.send)
+            .fetch_one(&app.pool)
+            .await?;
+        if let Some(tenant) = tenant {
+            return record(&app, tenant, "resend", event).await;
+        }
+    }
+    Ok(Json(json!({"received":true,"matched":false})))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

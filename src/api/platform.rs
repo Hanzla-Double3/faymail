@@ -335,6 +335,21 @@ pub(super) async fn configure(
     if !req.valid() {
         return Err(INVALID);
     }
+    // Resend counts every tenant against one account, so holds must stay on.
+    if app.resend.is_some() {
+        let current: Value = sqlx::query_scalar("SELECT fay_platform_settings()")
+            .fetch_one(&app.pool)
+            .await?;
+        let after = |change: &Option<Option<f64>>, name: &str| match change {
+            Some(value) => value.is_some(),
+            None => !current[name].is_null(),
+        };
+        if !after(&req.hold_bounce_percent, "hold_bounce_percent")
+            && !after(&req.hold_complaint_percent, "hold_complaint_percent")
+        {
+            return Err(Error(StatusCode::CONFLICT, "holds_required_with_resend"));
+        }
+    }
     let changes = serde_json::to_value(&req).map_err(|_| INVALID)?;
     let value: Value = sqlx::query_scalar("SELECT fay_platform_configure($1)")
         .bind(changes)
@@ -474,7 +489,7 @@ pub(super) async fn sending(
     .fetch_one(&mut *tx)
     .await?;
     tx.commit().await?;
-    value["platform_sending"] = json!(app.platform.is_some());
+    value["platform_sending"] = json!(app.platform.is_some() || app.resend.is_some());
     Ok(Json(value))
 }
 
@@ -526,7 +541,10 @@ pub(super) async fn callbacks(
 /// What the server runs on, without secrets.
 pub(super) async fn server(State(app): State<App>, _: Platform) -> Reply {
     let storage = std::env::var("FAY_STORAGE").unwrap_or_else(|_| "local".into());
-    let sending = (*app.platform).as_ref().map(|p| p.describe());
+    let sending = (*app.platform)
+        .as_ref()
+        .map(|p| p.describe())
+        .or_else(|| (*app.resend).as_ref().map(|r| r.describe()));
     Ok(Json(json!({
         "mode": if app.site.saas {"saas"} else {"self-hosted"},
         "storage": {"backend": storage, "bucket": std::env::var("S3_BUCKET").ok().filter(|_| storage == "s3")},

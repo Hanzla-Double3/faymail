@@ -1,5 +1,5 @@
 //! Render the private outbound Maddy configuration. Operator only.
-use crate::{db, platform_ses, secrets, valid_address};
+use crate::{db, platform_resend, platform_ses, secrets, valid_address};
 use anyhow::{Result, ensure};
 use serde::Deserialize;
 use std::{
@@ -16,9 +16,9 @@ use uuid::Uuid;
 const DIR: &str = ".local/relay";
 
 #[derive(Deserialize)]
-struct Login {
-    username: String,
-    password: String,
+pub struct Login {
+    pub username: String,
+    pub password: String,
 }
 
 pub fn context(tenant: Uuid, provider: &str, region: Option<&str>) -> String {
@@ -132,9 +132,12 @@ pub async fn render() -> Result<()> {
         config.write_str(&block(&id, &socket(tenant, version), &host, &login))?;
         count += 1;
     }
-    // Tenants without a relay of their own send through the operator's SES.
-    let platform = match platform_ses::Config::configured()? {
-        Some(cfg) => {
+    // Tenants without a relay of their own send through the operator's SES or Resend.
+    let platform = match (
+        platform_ses::Config::configured()?,
+        platform_resend::Config::configured()?,
+    ) {
+        (Some(cfg), _) => {
             let login = cfg.login()?;
             let version = platform_ses::version(&cfg.region, &login);
             let host = format!("email-smtp.{}.amazonaws.com", cfg.region);
@@ -143,9 +146,20 @@ pub async fn render() -> Result<()> {
                 password: login.password,
             };
             config.write_str(&block("platform", &platform_socket(version), &host, &login))?;
-            Some((version, cfg))
+            Some((version, "ses", cfg.region, Some(cfg.configuration_set)))
         }
-        None => None,
+        (None, Some(cfg)) => {
+            let login = cfg.login()?;
+            let version = platform_resend::version(&login);
+            config.write_str(&block(
+                "platform",
+                &platform_socket(version),
+                "smtp.resend.com",
+                &login,
+            ))?;
+            Some((version, "resend", cfg.region, None))
+        }
+        (None, None) => None,
     };
     ensure!(count > 0 || platform.is_some(), "no usable relay settings");
     for dir in ["sockets", "state", "run"] {
@@ -163,15 +177,16 @@ pub async fn render() -> Result<()> {
     tmp.persist(Path::new(DIR).join("candidate.conf"))?;
     // Workers wait for the new socket, as they do for a tenant's new credentials.
     match &platform {
-        Some((version, cfg)) => {
+        Some((version, provider, region, set)) => {
             sqlx::query(
-                "INSERT INTO platform_relay(version,region,configuration_set) VALUES($1,$2,$3)
-                ON CONFLICT (singleton) DO UPDATE SET version=$1,region=$2,configuration_set=$3,
+                "INSERT INTO platform_relay(version,region,configuration_set,provider) VALUES($1,$2,$3,$4)
+                ON CONFLICT (singleton) DO UPDATE SET version=$1,region=$2,configuration_set=$3,provider=$4,
                 updated_at=clock_timestamp()",
             )
             .bind(version)
-            .bind(&cfg.region)
-            .bind(&cfg.configuration_set)
+            .bind(region)
+            .bind(set)
+            .bind(provider)
             .execute(&pool)
             .await?;
             println!("Rendered {count} tenant relays and the platform relay");

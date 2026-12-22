@@ -393,7 +393,7 @@ paths:
     get:
       tags: [admin]
       summary: Get all tenant settings, usage and recent activity
-      description: "With platform sending, each domain has `ses_state` (null, pending, verified or conflict) and `ses_dkim`, the tokens of its three DKIM CNAME records: `TOKEN._domainkey.DOMAIN` pointing to `TOKEN.dkim.amazonses.com`. `members` lists who signs in to this tenant with a password, one entry per person (`identity_id`, `email`, `recovery_email`, `admin`, `mailbox_id`, `password_set`, `last_sign_in_at`, `key_ids`); their keys are not in `keys`. `people` is the same per key, kept for older dashboards. `relay_active` is null without an own provider, false until `./relay apply` starts the saved settings, then true."
+      description: "With platform sending, each domain has `ses_state` (null, pending, verified or conflict) and `ses_dkim`, the tokens of its three DKIM CNAME records: `TOKEN._domainkey.DOMAIN` pointing to `TOKEN.dkim.amazonses.com`. When the operator uses Resend instead, `resend_state` (null, creating, pending, verified, failed, conflict or refused) and `resend_records` take their place: `[{type, name, value, priority}]` with full names. `refused` means Resend would not add the domain, usually its plan's domain limit; the operator is told and it is tried again hourly. `members` lists who signs in to this tenant with a password, one entry per person (`identity_id`, `email`, `recovery_email`, `admin`, `mailbox_id`, `password_set`, `last_sign_in_at`, `key_ids`); their keys are not in `keys`. `people` is the same per key, kept for older dashboards. `relay_active` is null without an own provider, false until `./relay apply` starts the saved settings, then true."
       responses: *read
   /v1/admin/people:
     post:
@@ -1124,6 +1124,13 @@ paths:
       tags: [callbacks]
       summary: Receive a signed SNS message about platform sending
       description: "Events from the platform relay's configuration set, signed by the topic in FAY_PLATFORM_SES_TOPIC_ARN. The worker tags each message with its tenant, and events only match that tenant's sends. 404 when platform sending has no topic."
+      security: []
+      responses: *read
+  /v1/callbacks/resend-platform:
+    post:
+      tags: [callbacks]
+      summary: Receive a signed Resend event about platform sending
+      description: "With FAY_PLATFORM_PROVIDER=resend: events from the operator's Resend webhook, Svix-signed with the secret in FAY_PLATFORM_RESEND_WEBHOOK_SECRET_FILE (401 when the signature is wrong or older than five minutes). The Message-ID FayMail set names the send, which chooses the tenant; only sends of tenants on platform sending match. 404 when no secret is configured."
       security: []
       responses: *read
 

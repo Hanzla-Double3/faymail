@@ -70,6 +70,7 @@ const ERRORS = {
   system_mail_unavailable: "This server cannot send email right now. Try again later.",
   too_many_links: "Too many links were requested. Try again in an hour.",
   wrong_password: "Wrong email or password.",
+  holds_required_with_resend: "You send through Resend, so set a bounce or complaint hold before saving.",
   not_your_password: "That is not your password.",
   passwords_differ: "The passwords don't match.",
   account_locked: "Too many wrong passwords. This sign-in is locked for 15 minutes. You can reset the password meanwhile.",
@@ -270,7 +271,7 @@ export const statusName = (code) => STATUS[code]?.[0] ?? code;
 export const status = (code) => badge(...(STATUS[code] ?? [code, ""]));
 
 const REASONS = {
-  provider_deferred: "The provider asked to try later", provider_rejected: "The provider refused the message",
+  provider_deferred: "The provider asked to try later", provider_rate_limited: "The provider is limiting how fast mail goes out; it will be tried again", provider_rejected: "The provider refused the message",
   relay_unavailable: "The relay could not be reached", relay_not_deployed: "Waiting for an operator to activate the provider settings",
   relay_not_configured: "No sending provider is configured", relay_authentication_failed: "The provider refused the saved credentials",
   relay_changed: "Provider settings changed during sending", worker_interrupted: "The worker stopped and will try again",

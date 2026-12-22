@@ -40,6 +40,9 @@ pub fn valid_set(name: &str) -> bool {
 impl Config {
     /// None when FAY_PLATFORM_SES_REGION is not set.
     pub fn configured() -> Result<Option<Self>> {
+        if crate::platform_resend::chosen()? != "ses" {
+            return Ok(None);
+        }
         let Some(region) = var("FAY_PLATFORM_SES_REGION") else {
             return Ok(None);
         };
