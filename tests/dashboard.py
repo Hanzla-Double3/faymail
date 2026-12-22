@@ -327,7 +327,8 @@ def browse(page, view, a, box, reader, sender, base):
     page.get_by_role("button", name="Turn off open tracking").click()
     expect(page.get_by_role("button", name="Turn on open tracking")).to_be_visible()
     view.go(f"#/admin/{tenant}/activity")
-    expect(page.get_by_text("Open tracking turned off")).to_be_visible()
+    # The toast says the same words, so look in the table.
+    expect(page.get_by_role("cell", name="Open tracking turned off")).to_be_visible()
     view.go(f"#/mail/{box}/inbox")
     page.get_by_role("link", name=re.compile("Invoice")).click()
     expect(page.get_by_text("Plain version")).to_be_visible()
