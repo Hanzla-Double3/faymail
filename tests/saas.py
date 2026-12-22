@@ -1229,12 +1229,19 @@ def signup_invites():
         return body, sorted(k for k in res.headers.keys() if k != "Date")
 
     clients = iter(range(1, 250))
-    system = json.loads(cli("tenant-create", "System 38", "1000000"))["token"]
-    Path("answer").write_text(json.dumps(call(system, "POST", "admin/domains", {"domain": "system38.test"})["value"]) + "\n")
-    call(system, "POST", "admin/domains/system38.test/verify")
-    box = call(system, "POST", "admin/mailboxes", {"address": "hi@system38.test"})["mailbox_id"]
-    call(system, "PUT", "admin/relay", {"provider": "resend", "password": "synthetic"})
-    sender = call(system, "POST", "admin/keys", {"mailbox_id": box, "scope": "mail:send"})["token"]
+    proc = start()
+    try:
+        # The stand-in for dig knows other domains only.
+        Path("dig").write_text("#!/bin/sh\ncat answer\n")
+        system = json.loads(cli("tenant-create", "System 38", "1000000"))["token"]
+        Path("answer").write_text(json.dumps(call(system, "POST", "admin/domains", {"domain": "system38.test"})["value"]) + "\n")
+        call(system, "POST", "admin/domains/system38.test/verify")
+        box = call(system, "POST", "admin/mailboxes", {"address": "hi@system38.test"})["mailbox_id"]
+        call(system, "PUT", "admin/relay", {"provider": "resend", "password": "synthetic"})
+        sender = call(system, "POST", "admin/keys", {"mailbox_id": box, "scope": "mail:send"})["token"]
+    finally:
+        proc.terminate()
+        proc.wait()
     sql("UPDATE platform_settings SET signups_open=false,trial_days=14")
     proc = start(FAY_MODE="saas", FAY_PUBLIC_URL=PUBLIC, FAY_SYSTEM_SEND_KEY=sender)
     try:

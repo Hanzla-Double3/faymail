@@ -84,6 +84,8 @@ class Pages:
     def __init__(self, page, shots):
         self.page, self.shots, self.problems = page, shots, []
         page.on("pageerror", lambda e: self.problems.append(str(e)))
+        # Such as net::ERR_NETWORK_CHANGED, when another program's containers start or stop.
+        page.on("requestfailed", lambda r: print("request failed:", r.method, r.url.split("?")[0], r.failure))
         page.on("console", lambda m: self.problems.append(m.text)
                 if m.type == "error" and "Failed to load resource" not in m.text else None)
 
