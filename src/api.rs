@@ -679,10 +679,7 @@ pub async fn run() -> anyhow::Result<()> {
         .layer(DefaultBodyLimit::max(16384))
         .layer(axum::middleware::map_response(
             |mut response: Response| async move {
-                response.headers_mut().insert(
-                    header::CACHE_CONTROL,
-                    header::HeaderValue::from_static("no-store"),
-                );
+                crate::web::no_store(&mut response);
                 response
             },
         ))
@@ -735,6 +732,30 @@ mod tests {
             assert!(super::host(Some(bad)).is_err(), "{bad}");
         }
         assert!(super::host(None).unwrap().is_loopback());
+    }
+
+    #[test]
+    fn compose_passes_every_documented_setting() {
+        let compose = include_str!("../compose.prod.yaml");
+        for line in include_str!("../.env.example").lines() {
+            let line = line.trim_start_matches(['#', ' ']);
+            let Some((name, _)) = line.split_once('=') else {
+                continue;
+            };
+            let setting = (name.starts_with("FAY_") || name.starts_with("S3_"))
+                && name
+                    .bytes()
+                    .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_');
+            // ./deploy reads the first two. In containers, mail is always stored under .local.
+            if !setting || ["FAY_EDGE", "FAY_COMPOSE_OVERRIDE", "FAY_STORAGE_DIR"].contains(&name) {
+                continue;
+            }
+            let passed = compose.lines().any(|l| {
+                l.trim_start().starts_with(&format!("{name}:"))
+                    || l.contains(&format!("${{{name}:"))
+            });
+            assert!(passed, "compose.prod.yaml does not pass {name}");
+        }
     }
 
     #[test]

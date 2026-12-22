@@ -356,11 +356,15 @@ def passwords(ops, system):
         platform_key = json.loads(cli("platform-key"))["token"]
         api("POST", "platform/session", headers={"Authorization": "Bearer " + platform_key}, status=403)
         call(ops, "GET", "admin")
-        api("POST", "signin", {"email": "owner@user.test", "password": "a brand new passphrase"})
+        signed, res = api("POST", "signin", {"email": "owner@user.test", "password": "a brand new passphrase"})
+        # An invited operator still opens the console, and its overview, with a password.
+        cookies = "; ".join(c.split(";")[0] for c in res.headers.get_all("Set-Cookie"))
+        console = next(k for k in signed["keys"] if k["scope"] == "platform")["key_id"]
+        api("GET", "platform/overview", headers={"Cookie": cookies, "X-FayMail-Key": console})
     finally:
         proc.terminate()
         proc.wait()
-    print("PASS FAY_KEY_SIGNIN=off refuses pasted keys but keeps API keys and passwords working")
+    print("PASS FAY_KEY_SIGNIN=off refuses pasted keys but keeps the operator console, API keys and passwords working")
 
 
 def exercise():
@@ -1027,7 +1031,7 @@ def fetch(path, status=200):
 def public_pages():
     """The public pages in raw HTML, and what stays out of search results."""
     for env, problem in [({"FAY_INDEX": "on", "FAY_MODE": "self-hosted"}, "needs FAY_MODE=saas"), ({"FAY_INDEX": "yes"}, "must be on or off"),
-                         ({"FAY_OWNER_NAME": "Parent"}, "go together"),
+                         ({"FAY_OWNER_URL": "https://parent.example"}, "needs FAY_OWNER_NAME"),
                          ({"FAY_SUPPORT_EMAIL": "nobody"}, "must be an email address"), ({"FAY_HOME_NOTE": "x" * 161}, "at most 160")]:
         bad = sp.run([BIN, "api"], env={**os.environ, "FAY_MODE": "saas", "FAY_PUBLIC_URL": PUBLIC, **env}, capture_output=True, text=True, timeout=30)
         assert bad.returncode and problem in bad.stderr, bad.stderr
@@ -1048,7 +1052,8 @@ def public_pages():
 
     # Hosted but not opted in: pages work, with their own address, and stay out of search.
     sql("UPDATE platform_settings SET signups_open=false")
-    hosted = {"FAY_MODE": "saas", "FAY_PUBLIC_URL": PUBLIC + "/", "FAY_PRODUCT_NAME": 'Post & "Co" <b>', "FAY_HOME_NOTE": "Made in <b>Here</b> & there"}
+    hosted = {"FAY_MODE": "saas", "FAY_PUBLIC_URL": PUBLIC + "/", "FAY_PRODUCT_NAME": 'Post & "Co" <b>', "FAY_HOME_NOTE": "Made in <b>Here</b> & there",
+              "FAY_OWNER_NAME": "Plain & Co"}
     proc = start(**hosted)
     try:
         for path in PAGES:
@@ -1057,6 +1062,10 @@ def public_pages():
             assert res.headers["X-Robots-Tag"] == tags.meta["robots"] == "noindex", path
             assert tags.link["canonical"] == PUBLIC + path and "<b>" not in raw
             json.loads(tags.data)
+        raw = fetch("/")[1]
+        assert "<dt>Run by</dt><dd>Plain &amp; Co</dd>" in raw
+        company = next(n for n in json.loads(Tags(raw).data)["@graph"] if n["@type"] == "Organization")
+        assert company["parentOrganization"] == {"@type": "Organization", "name": "Plain & Co"}
         assert Tags(fetch("/")[1]).meta["og:site_name"] == 'Post & "Co" <b>'
         text = words(" ".join(Tags(fetch("/")[1]).text["all"]))
         assert "Made in <b>Here</b> & there" in text and "New accounts are not open to everyone right now." in text and "mailto:" not in fetch("/")[1]
@@ -1072,7 +1081,7 @@ def public_pages():
                  FAY_ACCESS="api,imap", FAY_IMAP_HOST="mail.example.test",
                  FAY_SUPPORT_EMAIL="help@example.test")
     try:
-        api("PUT", "platform/settings", {"signups_open": False, "plans_note": "Prices in US dollars.", "plans": [
+        api("PUT", "platform/settings", {"signups_open": False, "free_enabled": True, "plans_note": "Prices in US dollars.", "plans": [
             {"name": "Free", "price": "$0", "period": "for 1 month", "features": ["3 addresses", "300 MB storage"], "button": "Start free"},
             {"name": "Business", "price": "$3", "period": "a month", "features": ["5 addresses", "3 domains"], "button": "Choose", "url": "https://pay.example/buy"}],
             "legal_links": [{"label": "Terms", "url": PUBLIC + "/legal/terms.html"}, {"label": "Privacy", "url": "/legal/privacy.html"},
@@ -1082,6 +1091,7 @@ def public_pages():
             res, raw = fetch(path)
             tags = Tags(raw)
             title, description = tags.text["title"][0], tags.meta["description"]
+            assert res.headers["Cache-Control"] == "no-cache, no-transform", "a proxy would rewrite addresses"
             assert res.headers["X-Robots-Tag"] is None and tags.meta["robots"].startswith("index"), path
             assert 30 <= len(title) <= 60 and 100 <= len(description) <= 160, (title, description)
             assert title not in seen and description not in seen
@@ -1121,6 +1131,8 @@ def public_pages():
         for path, status in zip(PRIVATE, (200, 200, 404, 200, 200, 404)):
             assert request("GET", path, status=status)[0].headers["X-Robots-Tag"] == "noindex", path
         assert Tags(fetch("/app")[1]).meta["robots"] == "noindex"
+        assert fetch("/u/wrong", 404)[0].headers["Cache-Control"] == "no-store, no-transform"
+        assert request("GET", "/v1/info")[0].headers["Cache-Control"] == "no-store"
         # The sitemap lists the public pages and the policies on this site, and nothing else.
         listed = re.findall("<loc>(.*?)</loc>", fetch("/sitemap.xml")[1])
         assert listed == [PUBLIC + p for p in [*PAGES, "/legal/terms.html", "/legal/privacy.html"]], listed
@@ -1132,16 +1144,38 @@ def public_pages():
             Path(SHOTS, "pages.md").write_text("| Page | Title | Description |\n|---|---|---|\n" + "".join(f"| {' | '.join(row)} |\n" for row in table))
             Path(SHOTS, "llms.txt").write_text(llms)
         look()
+
+        def free_mentions():
+            """Every use of the word that is not about the open source software or a trial."""
+            found = []
+            for path in [*PAGES, "/llms.txt", "/v1/info"]:
+                raw = re.sub(r"for free under the MIT licence|server for free|software is free|free to run yourself|free trial", "", fetch(path)[1])
+                found += [(path, m) for m in re.findall(r"(?i)\bfree\b(?!\"\s*:\s*null)|\$0|300 MB", raw)]
+            return found
+        assert {"/", "/pricing", "/llms.txt", "/v1/info"} <= {path for path, _ in free_mentions()}
+        # Without a free allowance, nothing public speaks of one.
+        api("PUT", "platform/settings", {"free_enabled": False}, headers=bearer)
+        assert free_mentions() == [], free_mentions()
+        assert "Business is $3 a month." in fetch("/pricing")[1] and fetch("/pricing")[1].count("<article") == 1
+        look("no-free-")
+        # The operator still has the card, and it returns with the allowance.
+        saved = json.loads(sql("SELECT plans FROM platform_settings"))
+        assert [p["name"] for p in saved] == ["Free", "Business"]
+        # The same without cards of the operator's own.
+        api("PUT", "platform/settings", {"plans": []}, headers=bearer)
+        assert free_mentions() == [], free_mentions()
+        api("PUT", "platform/settings", {"plans": saved, "free_enabled": True}, headers=bearer)
+        assert free_mentions()
         api("PUT", "platform/settings", {"signups_open": True}, headers=bearer)
         opened = Tags(fetch("/")[1])
         assert opened.count["form"] == 1 and "https://pay.example/buy" in opened.hrefs
     finally:
         proc.terminate()
         proc.wait()
-    print("PASS every public page has its tags, image, plans and answers in raw HTML; private pages are noindex; nothing offers sign-up while it is closed")
+    print("PASS every public page has its tags, image, plans and answers in raw HTML; private pages are noindex; a free plan that is off is never mentioned; nothing offers sign-up while it is closed")
 
 
-def look():
+def look(prefix=""):
     """The pages in a browser: no sideways scrolling, script errors or policy violations."""
     from playwright.sync_api import sync_playwright
     problems = []
@@ -1160,7 +1194,7 @@ def look():
                         if page.evaluate("document.documentElement.scrollWidth > document.documentElement.clientWidth"):
                             problems.append(f"{path} scrolls sideways at {width}")
                         if SHOTS:
-                            page.screenshot(path=f"{SHOTS}/{path[1:] or 'home'}-{scheme}-{width}.png", full_page=True)
+                            page.screenshot(path=f"{SHOTS}/{prefix}{path[1:] or 'home'}-{scheme}-{width}.png", full_page=True)
         finally:
             browser.close()
     assert problems == [], problems

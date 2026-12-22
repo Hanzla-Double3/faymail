@@ -46,6 +46,16 @@ services:
       FAY_PRODUCT_NAME:
       FAY_SYSTEM_SEND_KEY:
       FAY_KEY_SIGNIN:
+      # The public pages of hosted mode.
+      FAY_INDEX:
+      FAY_OWNER_NAME:
+      FAY_OWNER_URL:
+      FAY_SUPPORT_EMAIL:
+      FAY_HOME_NOTE:
+      # One-click DNS setup. The key file lives in .local.
+      FAY_DOMAIN_CONNECT_ID:
+      FAY_DOMAIN_CONNECT_KEY_FILE:
+      FAY_DOMAIN_CONNECT_KEY_HOST:
       # Importing mail from other providers. Off unless FAY_IMPORTS=on.
       FAY_IMPORTS:
       FAY_IMPORTS_PER_ACCOUNT:

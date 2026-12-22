@@ -1235,7 +1235,7 @@ paths:
     get:
       tags: [hosted]
       summary: Describe this server for the product page and sign-in screen
-      description: Mode, product name and IMAP connection details. Hosted mode adds sign-up state and the trial and free allowances.
+      description: Mode, product name and IMAP connection details. Hosted mode adds sign-up state and the trial and free allowances. Plan cards for a free plan are left out while the free allowance is off.
       security: []
       responses: *read
   /v1/signup:

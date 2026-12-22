@@ -1,7 +1,7 @@
 //! The dashboard. Static files compiled into the binary, with no data of their own.
 use axum::{
     Router,
-    http::header,
+    http::{HeaderValue, header},
     response::{IntoResponse, Response},
     routing::get,
 };
@@ -11,6 +11,10 @@ use axum::{
 const POLICY: &str = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; \
     connect-src 'self'; worker-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'; \
     frame-ancestors 'none'; require-trusted-types-for 'script'; trusted-types faymail";
+
+/// Cloudflare otherwise replaces the email addresses in a page with a script
+/// that the policy above blocks, so visitors would read "[email protected]".
+const UNCHANGED_PAGE: HeaderValue = HeaderValue::from_static("no-cache, no-transform");
 
 fn file(kind: &'static str, body: impl IntoResponse) -> Response {
     let headers = [
@@ -25,7 +29,26 @@ fn file(kind: &'static str, body: impl IntoResponse) -> Response {
 
 /// A page made for this request, with the same headers as the files.
 pub fn html(body: String) -> Response {
-    file("text/html; charset=utf-8", body)
+    let mut response = file("text/html; charset=utf-8", body);
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, UNCHANGED_PAGE);
+    response
+}
+
+/// Personal answers are never stored, and no proxy rewrites the pages among them.
+pub fn no_store(response: &mut Response) {
+    let page = response
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .is_some_and(|kind| kind.as_bytes().starts_with(b"text/html"));
+    let value = match page {
+        true => "no-store, no-transform",
+        false => "no-store",
+    };
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static(value));
 }
 
 macro_rules! file {

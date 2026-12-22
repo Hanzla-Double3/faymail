@@ -12,11 +12,13 @@ use std::fmt::Write;
 
 const SOURCE: &str = "https://github.com/Hanzla-Double3/faymail";
 
+type Owner = (String, Option<String>);
+
 /// What search engines may see, from the environment.
 pub(super) struct Public {
     index: bool,
-    /// The company behind the service: its name and address.
-    owner: Option<(String, String)>,
+    /// The company behind the service: its name, and its address if it has one.
+    owner: Option<Owner>,
     /// Where people ask for an account while sign-up is closed.
     support: Option<String>,
     /// A short local line for the home page.
@@ -36,12 +38,15 @@ impl Public {
             "FAY_INDEX=on needs FAY_MODE=saas: a self-hosted server has no public pages"
         );
         let owner = match (get("FAY_OWNER_NAME"), get("FAY_OWNER_URL")) {
-            (Some(name), Some(url)) => {
-                anyhow::ensure!(url.starts_with("https://"), "FAY_OWNER_URL must use https");
+            (Some(name), url) => {
+                anyhow::ensure!(
+                    url.as_ref().is_none_or(|v| v.starts_with("https://")),
+                    "FAY_OWNER_URL must use https"
+                );
                 Some((name, url))
             }
             (None, None) => None,
-            _ => anyhow::bail!("FAY_OWNER_NAME and FAY_OWNER_URL go together"),
+            (None, Some(_)) => anyhow::bail!("FAY_OWNER_URL needs FAY_OWNER_NAME"),
         };
         let support = get("FAY_SUPPORT_EMAIL").map(|v| v.trim().to_string());
         anyhow::ensure!(
@@ -192,10 +197,12 @@ struct Facts<'a> {
     open: bool,
     imap: &'a Value,
     trial_days: i64,
+    /// Whether accounts can stay on a free allowance.
+    free: bool,
     plans: Vec<Plan>,
     note: String,
     links: Vec<(String, String)>,
-    owner: Option<&'a (String, String)>,
+    owner: Option<&'a Owner>,
     support: Option<&'a str>,
     local: Option<&'a str>,
 }
@@ -281,6 +288,7 @@ impl<'a> Facts<'a> {
             open: info["signups_open"] == true,
             imap: &info["imap"],
             trial_days,
+            free: !info["free"].is_null(),
             plans,
             note: text(&info["plans_note"]),
             links: info["legal_links"]
@@ -314,14 +322,12 @@ impl<'a> Facts<'a> {
             .collect();
         let mut text = match (priced.is_empty(), self.plans.is_empty()) {
             (false, _) => format!("{}.", priced.join(", ")),
-            (true, false) => match self.trial_days {
-                0 => "There is a free allowance.".into(),
-                days => format!(
-                    "New accounts start with a free trial of {}.",
-                    many(days, "day", "days")
-                ),
-            },
-            (true, true) => "Prices are agreed with each customer.".into(),
+            (true, false) if self.trial_days > 0 => format!(
+                "New accounts start with a free trial of {}.",
+                many(self.trial_days, "day", "days")
+            ),
+            (true, false) if self.free => "There is a free allowance.".into(),
+            (true, _) => "Prices are agreed with each customer.".into(),
         };
         if !self.note.is_empty() {
             write!(text, " {}", self.note).unwrap();
@@ -426,7 +432,8 @@ fn cards(f: &Facts) -> String {
         return String::new();
     }
     let columns = match f.plans.len() {
-        1 | 2 => "md:grid-cols-2",
+        1 => "max-w-md",
+        2 => "md:grid-cols-2",
         3 => "md:grid-cols-2 lg:grid-cols-3",
         _ => "md:grid-cols-2 lg:grid-cols-4",
     };
@@ -540,10 +547,12 @@ fn facts_block(f: &Facts) -> String {
         format!(r#"<a href="{SOURCE}">FayMail</a>, open source under the MIT licence."#),
     ));
     if let Some((name, url)) = f.owner {
-        rows.push((
-            "Run by",
-            format!(r#"<a href="{}">{}</a>"#, escape(url), escape(name)),
-        ));
+        let name = escape(name);
+        let by = match url {
+            Some(url) => format!(r#"<a href="{}">{name}</a>"#, escape(url)),
+            None => name,
+        };
+        rows.push(("Run by", by));
     }
     let mut out = String::from(r#"<dl class="facts mt-10">"#);
     for (term, text) in rows {
@@ -601,8 +610,10 @@ fn json_ld(
     let mut organization = json!({"@type":"Organization","@id":format!("{url}/#organization"),
         "name":name,"url":format!("{url}/"),"logo":format!("{url}/apple-touch-icon.png")});
     if let Some((owner, site)) = f.owner {
-        organization["parentOrganization"] =
-            json!({"@type":"Organization","name":owner,"url":site});
+        organization["parentOrganization"] = json!({"@type":"Organization","name":owner});
+        if let Some(site) = site {
+            organization["parentOrganization"]["url"] = json!(site);
+        }
     }
     let mut graph = vec![
         organization,
