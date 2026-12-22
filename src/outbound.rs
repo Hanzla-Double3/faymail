@@ -208,6 +208,8 @@ struct Job {
     created: i64,
     attempts: i32,
     allowed: bool,
+    /// Scheduled, and the account was paused in the meantime.
+    paused: bool,
     suppressed: bool,
     provider: Option<String>,
     version: Option<Uuid>,
@@ -398,8 +400,8 @@ impl Worker {
     ) -> Result<(Outcome, i32, Option<Vec<u8>>)> {
         let mut tx = begin(&self.pool, tenant).await?;
         let mut job: Job = sqlx::query_as(
-            "SELECT m.address,s.recipients,s.cc,s.bcc,s.content,s.attachments,s.open_image,s.unsubscribe,extract(epoch FROM s.created_at)::bigint AS created,s.attempts,
-            m.active AND d.verified_at IS NOT NULL AS allowed,
+            "SELECT m.address,s.recipients,s.cc,s.bcc,s.content,s.attachments,s.open_image,s.unsubscribe,extract(epoch FROM greatest(s.created_at,s.send_at))::bigint AS created,s.attempts,
+            m.active AND d.verified_at IS NOT NULL AS allowed,s.send_at IS NOT NULL AND t.paused_at IS NOT NULL AS paused,
             EXISTS(SELECT 1 FROM suppressions x WHERE x.tenant_id=s.tenant_id
                 AND (x.reason<>'unsubscribed' OR s.unsubscribe IS NOT NULL) AND x.address IN (SELECT lower(r) FROM unnest(s.recipients||s.bcc) r)) AS suppressed,
             r.provider,r.version,r.configuration_set,p.version AS platform,p.configuration_set AS platform_set,
@@ -421,6 +423,10 @@ impl Worker {
         let done = |outcome| Ok((outcome, attempts, None));
         if !job.allowed {
             return done(Failed("mailbox_disabled", None));
+        }
+        // Queued before the account was paused, and due only now.
+        if job.paused {
+            return done(Failed("account_paused", None));
         }
         if job.suppressed {
             return done(Failed("recipient_suppressed", None));
@@ -739,6 +745,7 @@ mod tests {
             created: 1_700_000_000,
             attempts: 1,
             allowed: true,
+            paused: false,
             suppressed: false,
             provider: Some("resend".into()),
             version: None,
@@ -805,6 +812,7 @@ mod tests {
             created: 1_700_000_000,
             attempts: 1,
             allowed: true,
+            paused: false,
             suppressed: false,
             provider: Some("resend".into()),
             version: None,
@@ -889,6 +897,7 @@ mod tests {
             created: 1_700_000_000,
             attempts: 1,
             allowed: true,
+            paused: false,
             suppressed: false,
             provider: Some("ses".into()),
             version: None,
@@ -946,6 +955,7 @@ mod tests {
             created: 1_700_000_000,
             attempts: 1,
             allowed: true,
+            paused: false,
             suppressed: false,
             provider: Some("ses".into()),
             version: None,

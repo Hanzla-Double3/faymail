@@ -95,6 +95,8 @@ const ERRORS = {
   folder_not_found: "That folder no longer exists.",
   not_in_trash: "Move the message to Trash first.",
   address_taken: "A mailbox or alias already uses that address.",
+  invalid_send_at: "Choose a time from now up to 30 days ahead.",
+  send_not_waiting: "This message is no longer waiting, so it cannot be cancelled.",
   mailbox_sends_only: "That mailbox only sends, so it cannot take mail for other addresses.",
   send_only_mailbox: "This address only sends. It has no inbox, storage or mail apps, and takes send keys only.",
   imap_not_enabled: "IMAP is not offered on this server. An operator can turn it on with FAY_ACCESS=api,imap.",
@@ -355,6 +357,17 @@ const STATUS = {
   sent: ["Sent", "info"], delayed: ["Delayed", "warn"], bounced: ["Bounced", "bad"], complained: ["Marked as spam", "bad"],
 };
 export const badge = (text, kind) => h("span", { class: "badge" + (kind ? " badge-" + kind : "") }, text);
+/** Waiting for the time it was scheduled for, rather than for the provider. */
+export const scheduled = (s) => s.status === "queued" && s.send_at != null && new Date(s.send_at) > new Date();
+/** A send's badge. */
+export const sendStatus = (s) => scheduled(s) ? badge("Scheduled", "info") : status(s.status);
+/** Asks, then cancels a waiting send. True once it is cancelled. */
+export async function cancelSend(work) {
+  if (!await confirm({ title: "Cancel this message?", text: "It will not be sent, and its content is removed.", action: "Cancel message", danger: true })) return false;
+  await work();
+  toast("Message cancelled");
+  return true;
+}
 export const statusName = (code) => STATUS[code]?.[0] ?? code;
 export const status = (code) => badge(...(STATUS[code] ?? [code, ""]));
 
@@ -364,7 +377,7 @@ const REASONS = {
   relay_not_configured: "No sending provider is configured", relay_authentication_failed: "The provider refused the saved credentials",
   relay_changed: "Provider settings changed during sending", worker_interrupted: "The worker stopped and will try again",
   restored_from_backup: "The server was restored from a backup, so this message may have been sent already",
-  response_lost: "The provider's answer was lost", mailbox_disabled: "The mailbox is disabled",
+  response_lost: "The provider's answer was lost", mailbox_disabled: "The mailbox is disabled", account_paused: "The account was paused when it was due",
   recipient_suppressed: "A recipient is blocked", resolved_by_admin: "Marked as failed by an admin",
   destination_unavailable: "The endpoint had a temporary error", destination_rejected: "The endpoint refused the event",
   destination_revoked: "The destination was removed", destination_not_allowed: "This address is no longer allowed",

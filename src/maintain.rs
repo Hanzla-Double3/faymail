@@ -95,7 +95,7 @@ pub async fn cleanup() -> Result<()> {
     let mut tx = pool.begin().await?;
     // The lock makes a concurrent provider callback wait, then find no send.
     let sends: Vec<Uuid> = sqlx::query_scalar(
-        "SELECT send_id FROM sends WHERE status IN ('accepted','failed')
+        "SELECT send_id FROM sends WHERE status IN ('accepted','failed','cancelled')
         AND updated_at<now()-$1*interval '1 day' FOR UPDATE",
     )
     .bind(days)

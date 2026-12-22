@@ -452,6 +452,15 @@ paths:
                         default: application/octet-stream
                         description: A type without parameters. multipart and message types are not allowed.
                       content: {type: string, contentEncoding: base64, minLength: 4}
+                send_at:
+                  type: [string, "null"]
+                  format: date-time
+                  description: |
+                    Sends the message at this time instead of now: RFC 3339 with an offset, at most 30 days
+                    ahead. It stays queued until then and can be cancelled. It counts toward the sending
+                    limits when it is scheduled; blocked recipients are checked again when it is due.
+                    400 invalid_send_at.
+                  examples: ["2026-12-24T09:00:00+01:00"]
                 unsubscribe:
                   type: boolean
                   default: false
@@ -559,6 +568,16 @@ paths:
                     reason: null
         default: {$ref: "#/components/responses/Error"}
 
+  /v1/send/{id}/cancel:
+    parameters: *uuid
+    post:
+      tags: [send]
+      summary: Cancel a waiting send
+      description: |
+        Cancels a scheduled send, or one waiting for its next attempt, and removes its content.
+        Recipients that counted toward today's or this month's limit are given back. Cancelling again
+        changes nothing. 409 send_not_waiting once it is being sent or has an outcome.
+      responses: *read
   /v1/push/key:
     get:
       tags: [push]
@@ -1185,6 +1204,13 @@ paths:
             application/json:
               schema: {$ref: "#/components/schemas/Send"}
         default: {$ref: "#/components/responses/Error"}
+  /v1/admin/sends/{id}/cancel:
+    parameters: *uuid
+    post:
+      tags: [admin]
+      summary: Cancel any waiting send of the account
+      description: Like /v1/send/{id}/cancel. Revoking a key does not cancel what it scheduled.
+      responses: *read
   /v1/admin/sends/{id}/resolve:
     parameters: *uuid
     post:
@@ -1732,7 +1758,7 @@ components:
               content_type: {type: [string, "null"]}
               size_bytes: {type: integer}
     SendStatus:
-      enum: [queued, submitting, accepted, failed, unknown]
+      enum: [queued, submitting, accepted, failed, unknown, cancelled]
       description: unknown means the provider's answer was lost. It is never retried automatically.
     MessageId:
       type: [string, "null"]
@@ -1752,6 +1778,7 @@ components:
         created_at: {type: string, format: date-time}
         updated_at: {type: string, format: date-time}
         next_attempt_at: {type: [string, "null"], format: date-time}
+        send_at: {type: [string, "null"], format: date-time, description: When a scheduled send is due.}
         subject: {type: [string, "null"], description: "Null once the outcome is final, like reply_to and attachments."}
         reply_to: {type: [string, "null"]}
         from: {type: string, format: email}

@@ -1,6 +1,6 @@
 // Tenant administration. Every page reads one overview and reloads after changes.
 import {
-  ApiError, badge, button, bytes, confirm, copyButton, field, form, h, on, page, reason, request, secret, section, seen, status, table, toast, when,
+  ApiError, badge, button, bytes, cancelSend, confirm, copyButton, field, form, h, on, page, reason, request, scheduled, secret, section, seen, sendStatus, status, table, toast, when,
 } from "./ui.js";
 import { prompt, records } from "./assist.js";
 import { providerName, providerSection, relayStatus, reportsSection, serverCard } from "./providers.js";
@@ -397,11 +397,11 @@ const opened = (s) => !s.track_opens ? h("span", { class: "text-muted" }, "Not t
   : h("span", { class: "text-muted" }, "Not yet");
 const sendRow = (base) => (s) => [
   h("a", { class: "font-medium break-words", href: `${base}sending/${s.id}` }, s.subject ?? "(Subject removed)"),
-  h("span", { class: "break-all" }, s.from), String(s.recipients), status(s.status), opened(s), when(s.created_at)];
+  h("span", { class: "break-all" }, s.from), String(s.recipients), sendStatus(s), opened(s), when(s.status === "cancelled" ? s.created_at : s.send_at ?? s.created_at)];
 
 /** The account's newest sends, 25 at a time. */
 function recentSends(first, base, call) {
-  const heads = ["Subject", "From", "Recipients", "Status", "Opened", "Sent"];
+  const heads = ["Subject", "From", "Recipients", "Status", "Opened", "When"];
   const body = h("div", {}, table(heads, first.sends.map(sendRow(base)), "Nothing sent yet."));
   const more = h("div", {});
   const add = (pageOf) => {
@@ -413,13 +413,17 @@ function recentSends(first, base, call) {
     }));
   };
   add(first);
-  return section("Recent sends", "Every message this account sent, newest first. Subjects are removed once a message is delivered or has failed.", body, more);
+  return section("Recent sends", "Every message this account sent, newest first. Subjects are removed once a message is delivered, has failed or was cancelled.", body, more);
 }
 
 /** One send: delivery per recipient and, when tracked, when the message was opened. */
-function sendPage(base, s) {
+function sendPage(base, s, { call, reload }) {
   const back = h("p", { class: "-mt-5 mb-7" }, h("a", { href: base + "sending" }, "Back to sending"));
-  const facts = h("p", { class: "text-muted" }, `Sent from ${s.from}, `, when(s.created_at, true), ". ", status(s.status));
+  const facts = h("p", { class: "text-muted" }, ...(scheduled(s) ? [`From ${s.from}, to be sent `, when(s.send_at, true)] : s.status === "cancelled" ? [`From ${s.from}, cancelled `, when(s.updated_at, true)]
+    : [`Sent from ${s.from}, `, when(s.send_at ?? s.created_at, true)]), ". ", sendStatus(s));
+  const stop = s.status === "queued" && button("Cancel message", async () => {
+    if (await cancelSend(() => call("POST", `/sends/${s.id}/cancel`))) reload();
+  });
   const tracked = s.track_opens
     ? section("Opens", null,
       s.opened_at ? h("dl", { class: "max-w-xl divide-y divide-line border-y border-line" },
@@ -433,8 +437,8 @@ function sendPage(base, s) {
         h("a", { href: OPENS_GUIDE, target: "_blank", rel: "noopener" }, "How open tracking works")))
     : section("Opens", "Open tracking was off for this message.");
   return { node: page(s.subject ?? "Sent message", back,
-    h("div", { class: "mb-8" }, facts),
-    tracked,
+    h("div", { class: "mb-8 space-y-4" }, facts, stop),
+    !scheduled(s) && s.status !== "cancelled" && tracked,
     section("Recipients", null, table(["Recipient", "Type", "Delivery", "Updated"], s.recipients.map((r) => [
       h("span", { class: "break-all" }, r.address), r.type.toUpperCase(), r.delivery ? status(r.delivery) : h("span", { class: "text-muted" }, "No report"),
       r.updated_at ? when(r.updated_at) : "–"])))) };
@@ -666,7 +670,7 @@ function budgetSection(b, me, change) {
 
 async function sending(key, [id], { reload }) {
   const { base, call, change } = context(key, reload);
-  if (id) return sendPage(base, await call("GET", "/sends/" + id));
+  if (id) return sendPage(base, await call("GET", "/sends/" + id), { call, reload });
   const [d, budget, me, recent] = await Promise.all([call("GET", ""), call("GET", "/budget").catch(() => null),
     request(key, "GET", "account").then((a) => a.email, () => null), call("GET", "/sends").catch(() => null)]);
   const settle = (s, action, done, text, label) => button(label, async () => {
@@ -748,6 +752,7 @@ const ACTIONS = {
   "platform.trial_ended": "Trial ended", "tenant.signed_up": "Account created",
   "suppression.added": "Address blocked", "suppression.removed": "Address unblocked", "tenant.quota": "Storage limit changed", "tenant.sending": "Daily limit changed",
   "budget.changed": "Budget packs changed", "mailbox.opens.on": "Open tracking turned on", "mailbox.opens.off": "Open tracking turned off", "suppression.unsubscribed": "Recipient unsubscribed",
+  "send.cancelled": "Message cancelled",
   "alias.created": "Address added", "alias.removed": "Address removed", "domain.catch_all_on": "Catch-all turned on", "domain.catch_all_off": "Catch-all turned off",
   "import.started": "Import started", "import.finishing": "Import finishing", "import.finished": "Import finished",
   "import.cancelled": "Import cancelled", "import.secret_deleted": "Import password deleted", "import.password_changed": "Import password changed",

@@ -126,6 +126,7 @@ const TOOLS: &[Tool] = &[
             "text":{"type":"string"},
             "html":{"type":"string"},
             "reply_to":{"type":"string"},
+            "send_at":{"type":"string","format":"date-time","description":"Send later: an RFC 3339 time with an offset, at most 30 days ahead."},
             "idempotency_key":{"type":"string","description":"Up to 255 printable characters. One is made up when missing, so a retry may send again."}}})
         },
         read_only: false,
@@ -141,6 +142,17 @@ const TOOLS: &[Tool] = &[
         },
         read_only: true,
         destructive: false,
+    },
+    Tool {
+        name: "cancel_send",
+        scope: "mail:send",
+        description: "Cancel a message that is still waiting to be sent, such as a scheduled one.",
+        schema: || {
+            json!({"type":"object","required":["id"],"additionalProperties":false,
+            "properties":{"id":{"type":"string","format":"uuid"}}})
+        },
+        read_only: false,
+        destructive: true,
     },
     Tool {
         name: "list_sent",
@@ -399,7 +411,7 @@ async fn run(
         }
         "send_email" => {
             let mut body = json!({"to":args["to"],"subject":args["subject"]});
-            for field in ["cc", "text", "html", "reply_to"] {
+            for field in ["cc", "text", "html", "reply_to", "send_at"] {
                 if !args[field].is_null() {
                     body[field] = args[field].clone();
                 }
@@ -421,6 +433,13 @@ async fn run(
                 None,
             )
             .await
+        }
+        "cancel_send" => {
+            let Some(id) = segment("id") else {
+                return invalid;
+            };
+            let path = format!("/v1/send/{id}/cancel");
+            call(app, auth, Method::POST, &path, None, None).await
         }
         "list_sent" => call(app, auth, Method::GET, "/v1/send", None, None).await,
         "list_messages" => {

@@ -241,11 +241,12 @@ A mailbox and idempotency key identify one job. Repeating the same request retur
 
 | Status | Meaning |
 |---|---|
-| queued | Waiting for its first attempt or a retry. `error` explains the last delay |
+| queued | Waiting for its first attempt, a retry or its `send_at`, which is the first `next_attempt_at`. `error` explains the last delay |
 | submitting | A worker holds a ten-minute lease |
 | accepted | The provider accepted the message. This is not proof of delivery |
 | failed | Explicitly rejected, blocked, or expired after 24 hours |
 | unknown | The message was sent but the response was lost. It is never resent automatically |
+| cancelled | Withdrawn while queued. Cancelling locks the tenant and then the send, so it cannot race a worker's claim |
 
 The worker commits `data_at` just before it transmits the message. If a worker dies before that point, the job returns to the queue. After it, the job becomes unknown. Maddy reports its own network failures as 450 or 554, so the worker recognizes those messages and does not treat them as provider rejections. A matching provider event resolves an unknown job. Otherwise a tenant admin checks the provider and chooses retry, accepted or failed. SMTP cannot guarantee exactly-once delivery.
 

@@ -6,7 +6,7 @@ real provider hostnames, so the generated production configuration is tested.
 import base64
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import email
 import email.policy
 import hashlib
@@ -605,6 +605,74 @@ def unsubscribe_links(admin, alice):
     print("PASS one-click unsubscribe: headers on bulk sends to one recipient, a page that asks, a POST that blocks later bulk mail only")
 
 
+def at(**ahead):
+    return (datetime.now(timezone.utc) + timedelta(**ahead)).isoformat()
+
+
+def scheduled_sends(admin, mailbox, alice, orders):
+    for bad in ["tomorrow", "2030-01-01T09:00:00", "2026-02-30T09:00:00Z", at(minutes=-10), at(days=31)]:
+        submit(alice, "when", 400, "invalid_send_at", send_at=bad)
+    used = lambda: tuple(call(admin, "GET", "admin")["tenant"][k] for k in ("sent_recipients", "month_recipients"))
+    before = used()
+    soon = at(seconds=6)
+    job = submit(alice, "soon", send_at=soon)
+    assert submit(alice, "soon", send_at=soon) == job
+    submit(alice, "soon", 409, "idempotency_key_reused")
+    far = submit(alice, "far", to=[USER, "two@c.test"], send_at=at(days=20))
+    assert used() == tuple(n + 3 for n in before), (before, used())
+    state = call(alice, "GET", "send/" + job)
+    assert state["status"] == "queued" and state["attempts"] == 0, state
+    assert datetime.fromisoformat(state["send_at"]) == datetime.fromisoformat(soon), state
+    assert received(job) == []
+    settled(alice, job, "accepted")
+    assert datetime.now(timezone.utc) >= datetime.fromisoformat(soon)
+    [copy] = received(job)
+    sent = email.message_from_string(copy["raw"], policy=email.policy.default)["Date"].datetime
+    assert abs(sent - datetime.fromisoformat(soon)) < timedelta(seconds=2), (sent, soon)
+    # The request can be repeated after its time has passed.
+    sql(f"UPDATE sends SET created_at=created_at-interval '1 hour' WHERE send_id='{job}'")
+    assert submit(alice, "soon", send_at=soon) == job
+    # Retries get their 24 hours from the scheduled time.
+    assert sql(f"SELECT extract(epoch FROM expires_at-send_at)::int FROM sends WHERE send_id='{far}'") == "86400"
+
+    call(orders, "POST", f"send/{far}/cancel", status=404)
+    assert call(alice, "POST", f"send/{far}/cancel")["status"] == "cancelled"
+    assert call(alice, "POST", f"send/{far}/cancel")["status"] == "cancelled"
+    assert used() == tuple(n + 1 for n in before), (before, used())
+    gone = call(alice, "GET", "send/" + far)
+    assert (gone["status"], gone["subject"], gone["error"]) == ("cancelled", None, None), gone
+    assert call(alice, "POST", f"send/{job}/cancel", status=409)["error"] == "send_not_waiting"
+    # An admin can cancel what a revoked key left behind.
+    left = submit(alice, "left", send_at=at(days=2))
+    call(alice, "POST", f"admin/sends/{left}/cancel", status=403)
+    call(admin, "POST", f"admin/sends/{left}/cancel")
+    assert "send.cancelled" in [a["action"] for a in call(admin, "GET", "admin")["audit"]]
+
+    # Suppressions and a pause are checked again when the send is due.
+    blocked = submit(alice, "blocked-later", to=["later@c.test"], send_at=at(days=1))
+    paused = submit(alice, "paused-later", send_at=at(days=1))
+    call(admin, "POST", "admin/suppressions", {"address": "later@c.test"})
+    due = "UPDATE sends SET next_attempt_at=now() WHERE send_id='{}'"
+    sql(due.format(blocked))
+    assert settled(alice, blocked, "failed")["error"] == "recipient_suppressed"
+    call(admin, "DELETE", "admin/suppressions/later@c.test")
+    tenant = call(admin, "GET", "me")["tenant_id"]
+    sql(f"UPDATE tenants SET paused_at=now(),paused_until=now()+interval '1 day' WHERE tenant_id='{tenant}'")
+    try:
+        sql(due.format(paused))
+        wait_for(lambda: sql(f"SELECT status||' '||error FROM sends WHERE send_id='{paused}'") == "failed account_paused")
+    finally:
+        sql(f"UPDATE tenants SET paused_at=NULL,paused_until=NULL WHERE tenant_id='{tenant}'")
+    assert received(blocked) == received(paused) == received(far) == received(left) == []
+    # Bounce rates count a scheduled send from when it was due.
+    stats = f"SELECT recipients FROM fay_sending_stats('{tenant}',now()-interval '7 days')"
+    counted = int(sql(stats))
+    sql(f"UPDATE sends SET created_at=now()-interval '20 days' WHERE send_id='{job}'")
+    assert int(sql(stats)) == counted
+    sql(f"UPDATE sends SET created_at=now() WHERE send_id='{job}'")
+    print("PASS scheduled sends: time checks, sent when due, limits, cancelling, and checks repeated when due")
+
+
 def threading_headers(admin, mailbox, alice):
     """Returns a send from a named key, for the delivery event checks."""
     for bad in [{"in_reply_to": ""}, {"in_reply_to": "<a@b>\r\nBcc: x@y.test"}, {"in_reply_to": "<a@b> <c@d>"},
@@ -708,6 +776,7 @@ def exercise(worker, sns_paths, ses, lock):
     sent_copies(a, mailbox, reader, alice)
     open_tracking(a, mailbox, reader, alice, orders)
     unsubscribe_links(a, alice)
+    scheduled_sends(a, mailbox, alice, orders)
     threading_headers(a, mailbox, alice)
 
     fault("defer")

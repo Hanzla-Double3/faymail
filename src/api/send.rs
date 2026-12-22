@@ -32,6 +32,8 @@ const TOO_LARGE: Error = Error(StatusCode::PAYLOAD_TOO_LARGE, "content_too_large
 const SUPPRESSED: Error = Error(StatusCode::UNPROCESSABLE_ENTITY, "recipient_suppressed");
 /// Too many bounces or complaints, or the operator held sending.
 const HELD: Error = Error(StatusCode::FORBIDDEN, "sending_held");
+/// Not a time with an offset, already past, or too far ahead.
+const SEND_AT: Error = Error(StatusCode::BAD_REQUEST, "invalid_send_at");
 
 #[derive(Deserialize, Default)]
 #[serde(deny_unknown_fields)]
@@ -57,6 +59,9 @@ pub(super) struct Message<'a> {
     /// link names who leaves.
     #[serde(default)]
     pub unsubscribe: bool,
+    /// When to send it, in RFC 3339 with an offset. Omitted sends it now.
+    #[serde(default)]
+    pub send_at: Option<String>,
     /// From mail apps only. The API has no blind copies.
     #[serde(skip)]
     pub bcc: Vec<String>,
@@ -89,6 +94,7 @@ pub(super) struct Validated {
     /// The send did not turn open tracking off.
     pub track: bool,
     pub unsubscribe: bool,
+    pub send_at: Option<String>,
 }
 
 /// Stops at `MAX` items, before a hostile list can use much memory.
@@ -213,6 +219,33 @@ impl File<'_> {
     }
 }
 
+/// An RFC 3339 time. The offset is required, since a time without one would be
+/// read in the server's zone. PostgreSQL checks the values themselves.
+fn rfc3339(value: &str) -> bool {
+    let shape = |s: &str, like: &str| {
+        s.len() == like.len()
+            && s.bytes().zip(like.bytes()).all(|(b, l)| match l {
+                b'0' => b.is_ascii_digit(),
+                _ => b == l,
+            })
+    };
+    let Some((start, rest)) = value.split_at_checked(19) else {
+        return false;
+    };
+    let zone = match rest.strip_prefix('.') {
+        Some(fraction) => {
+            let zone = fraction.trim_start_matches(|c: char| c.is_ascii_digit());
+            if !(1..=9).contains(&(fraction.len() - zone.len())) {
+                return false;
+            }
+            zone
+        }
+        None => rest,
+    };
+    shape(start, "0000-00-00T00:00:00")
+        && (zone == "Z" || shape(zone, "+00:00") || shape(zone, "-00:00"))
+}
+
 /// RFC 5321 dot-atom only. The local part keeps its case.
 pub(super) fn recipient(value: &str) -> Option<String> {
     let (local, domain) = value.rsplit_once('@')?;
@@ -241,6 +274,9 @@ impl Message<'_> {
                 StatusCode::BAD_REQUEST,
                 "unsubscribe_needs_one_recipient",
             ));
+        }
+        if self.send_at.as_deref().is_some_and(|t| !rfc3339(t)) {
+            return Err(SEND_AT);
         }
         let recipients: Vec<String> = self
             .to
@@ -332,6 +368,7 @@ impl Message<'_> {
             files,
             track: self.track_opens != Some(false),
             unsubscribe: self.unsubscribe,
+            send_at: self.send_at,
         })
     }
 }
@@ -357,11 +394,18 @@ fn idempotency_key(headers: &axum::http::HeaderMap, max: usize) -> Result<String
 
 /// What an idempotency key is checked against. Struct serialization fixes
 /// field order, so formatting does not matter. Files are covered by their
-/// checksums. A request without Cc keeps the digest it had before Cc existed.
-fn digest(recipients: &[String], content: &Content, cc: usize) -> Result<Vec<u8>, Error> {
-    let canonical = match cc {
-        0 => serde_json::to_vec(&(recipients, content)),
-        _ => serde_json::to_vec(&(recipients, content, cc)),
+/// checksums. A request without Cc or a time keeps the digest it had before
+/// those existed.
+fn digest(
+    recipients: &[String],
+    content: &Content,
+    cc: usize,
+    send_at: Option<&str>,
+) -> Result<Vec<u8>, Error> {
+    let canonical = match (cc, send_at) {
+        (_, Some(at)) => serde_json::to_vec(&(recipients, content, cc, at)),
+        (0, None) => serde_json::to_vec(&(recipients, content)),
+        (_, None) => serde_json::to_vec(&(recipients, content, cc)),
     }
     .map_err(|_| INVALID)?;
     Ok(Sha256::digest(&canonical).to_vec())
@@ -398,9 +442,10 @@ pub(super) async fn submit(State(app): State<App>, request: Request) -> Accepted
         files,
         track,
         unsubscribe,
+        send_at,
     } = message.validate(false)?;
     drop(bytes);
-    let digest = digest(&recipients, &content, cc)?;
+    let digest = digest(&recipients, &content, cc, send_at.as_deref())?;
     // The key may have been revoked during the upload.
     let g = Grant::from_request_parts(&mut parts, &app).await?;
     let validated = Validated {
@@ -411,6 +456,7 @@ pub(super) async fn submit(State(app): State<App>, request: Request) -> Accepted
         files,
         track,
         unsubscribe,
+        send_at,
     };
     enqueue(g, key, digest, validated, "api", Some(&app)).await
 }
@@ -496,6 +542,7 @@ async fn queue(
         files,
         track,
         unsubscribe,
+        send_at,
     } = validated;
     let attached: usize = files.iter().map(Vec::len).sum();
     type Usage = (i32, i32, Option<i32>, bool, bool);
@@ -522,6 +569,27 @@ async fn queue(
             return Err(Error(StatusCode::CONFLICT, "idempotency_key_reused"));
         }
         return Ok(json!({"id":id,"status":status,"message_id":message_id}));
+    }
+    // After the lookup above, so repeating a request still finds its send once
+    // the time has passed. A little lateness allows for slow clocks.
+    if let Some(at) = &send_at {
+        let fits: Result<bool, sqlx::Error> = sqlx::query_scalar(
+            "SELECT $1::text::timestamptz BETWEEN clock_timestamp()-interval '5 minutes'
+            AND clock_timestamp()+$2*interval '1 day'",
+        )
+        .bind(at)
+        .bind(MAX_AHEAD_DAYS)
+        .fetch_one(&mut *g.tx)
+        .await;
+        match fits {
+            Ok(true) => {}
+            Ok(false) => return Err(SEND_AT),
+            // Such as 30 February.
+            Err(sqlx::Error::Database(e)) if e.code().is_some_and(|c| c.starts_with("22")) => {
+                return Err(SEND_AT);
+            }
+            Err(e) => return Err(e.into()),
+        }
     }
     // Mail apps reach this without a Grant check.
     if paused {
@@ -630,8 +698,9 @@ async fn queue(
     };
     let id: Uuid = sqlx::query_scalar(
         "INSERT INTO sends(tenant_id,mailbox_id,key_id,idempotency_key,request_digest,recipients,content,cc,attachments,attachment_bytes,bcc,origin,
-            send_id,open_image,unsubscribe)
-        VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15) RETURNING send_id",
+            send_id,open_image,unsubscribe,send_at,next_attempt_at,expires_at)
+        SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,t.at,greatest(now.t,t.at),greatest(now.t,t.at)+interval '24 hours'
+        FROM (SELECT $16::text::timestamptz AS at) t,(SELECT clock_timestamp() AS t) now RETURNING send_id",
     )
     .bind(g.tenant)
     .bind(mailbox)
@@ -648,9 +717,64 @@ async fn queue(
     .bind(id)
     .bind(tracked)
     .bind(leave)
+    .bind(&send_at)
     .fetch_one(&mut *g.tx)
     .await?;
     Ok(json!({"id":id,"status":"queued","message_id":null}))
+}
+
+/// How far ahead a send can be scheduled. fay_sending_stats relies on it.
+const MAX_AHEAD_DAYS: i32 = 30;
+
+/// Cancels a send that waits in the queue: a scheduled one, or one waiting for
+/// its next attempt. Once a worker holds it, it can no longer be stopped.
+/// Recipients counted today or this month are given back.
+pub(super) async fn withdraw(
+    tx: &mut Tx,
+    tenant: Uuid,
+    mailbox: Option<Uuid>,
+    id: Uuid,
+) -> Result<Value, Error> {
+    // Tenant first, the same order as queueing.
+    sqlx::query("SELECT 1 FROM tenants WHERE tenant_id=$1 FOR UPDATE")
+        .bind(tenant)
+        .fetch_one(&mut **tx)
+        .await?;
+    let status: String = sqlx::query_scalar(
+        "SELECT status FROM sends WHERE tenant_id=$1 AND ($2::uuid IS NULL OR mailbox_id=$2)
+        AND send_id=$3 FOR UPDATE",
+    )
+    .bind(tenant)
+    .bind(mailbox)
+    .bind(id)
+    .fetch_one(&mut **tx)
+    .await?;
+    match &*status {
+        "queued" => {}
+        "cancelled" => return Ok(json!({"id":id,"status":"cancelled"})),
+        _ => return Err(Error(StatusCode::CONFLICT, "send_not_waiting")),
+    }
+    sqlx::query(
+        "WITH gone AS (UPDATE sends SET status='cancelled',error=NULL,content=NULL,updated_at=clock_timestamp()
+            WHERE tenant_id=$1 AND send_id=$2 RETURNING created_at,cardinality(recipients)+cardinality(bcc) AS n)
+        UPDATE tenants t SET
+            sent_recipients=CASE WHEN t.sent_on=(gone.created_at AT TIME ZONE 'UTC')::date
+                THEN greatest(t.sent_recipients-gone.n,0) ELSE t.sent_recipients END,
+            month_recipients=CASE WHEN t.sent_month=date_trunc('month',gone.created_at AT TIME ZONE 'UTC')::date
+                THEN greatest(t.month_recipients-gone.n,0) ELSE t.month_recipients END
+        FROM gone WHERE t.tenant_id=$1",
+    )
+    .bind(tenant)
+    .bind(id)
+    .execute(&mut **tx)
+    .await?;
+    Ok(json!({"id":id,"status":"cancelled"}))
+}
+
+pub(super) async fn cancel(mut g: Grant, Path(id): Path<Uuid>) -> Reply {
+    let mailbox = g.outbox()?;
+    let value = withdraw(&mut g.tx, g.tenant, Some(mailbox), id).await?;
+    g.finish(value).await
 }
 
 /// Up to this many messages in one batch.
@@ -696,7 +820,13 @@ async fn queue_batch(
             return Err(at(INVALID));
         }
         let validated = message.validate(false).map_err(at)?;
-        let digest = digest(&validated.recipients, &validated.content, validated.cc).map_err(at)?;
+        let digest = digest(
+            &validated.recipients,
+            &validated.content,
+            validated.cc,
+            validated.send_at.as_deref(),
+        )
+        .map_err(at)?;
         ready.push((validated, digest));
     }
     drop(bytes);
@@ -741,7 +871,7 @@ pub(super) async fn view(
 ) -> Result<Value, Error> {
     let value: Option<Value> = sqlx::query_scalar(
         "SELECT jsonb_build_object('id',send_id,'status',status,'message_id',message_id,'error',error,'smtp_code',smtp_code,
-        'attempts',attempts,'created_at',created_at,'updated_at',updated_at,
+        'attempts',attempts,'created_at',created_at,'updated_at',updated_at,'send_at',send_at,
         'next_attempt_at',CASE WHEN status='queued' THEN next_attempt_at END,
         'subject',content->'subject','reply_to',content->'reply_to',
         'from',(SELECT address FROM mailboxes m WHERE m.tenant_id=s.tenant_id AND m.mailbox_id=s.mailbox_id),
@@ -778,7 +908,7 @@ pub(super) async fn list(mut g: Grant, Query(page): Query<Page>) -> Reply {
     let mailbox = g.outbox()?;
     let mut rows: Vec<Value> = sqlx::query_scalar(
         "SELECT jsonb_build_object('id',send_id,'status',status,'message_id',message_id,'error',error,'recipients',recipients||bcc,
-        'subject',content->'subject','created_at',created_at,'updated_at',updated_at,
+        'subject',content->'subject','created_at',created_at,'updated_at',updated_at,'send_at',send_at,
         'track_opens',open_image IS NOT NULL,'opened_at',opened_at,'opens',opens)
         FROM sends WHERE tenant_id=$1 AND mailbox_id=$2
         AND ($3::uuid IS NULL OR (created_at,send_id)<(SELECT created_at,send_id FROM sends
@@ -832,6 +962,31 @@ mod tests {
             "a@b@c.test",
         ] {
             assert!(recipient(bad).is_none(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn times_need_an_offset() {
+        for good in [
+            "2026-12-24T09:00:00Z",
+            "2026-12-24T09:00:00.123+05:30",
+            "2026-12-24T09:00:00-08:00",
+        ] {
+            assert!(rfc3339(good), "{good}");
+        }
+        for bad in [
+            "",
+            "tomorrow",
+            "infinity",
+            "2026-12-24",
+            "2026-12-24T09:00:00",
+            "2026-12-24 09:00:00Z",
+            "2026-12-24T09:00:00.Z",
+            "2026-12-24T09:00:00+0530",
+            "2026-12-24T09:00:00Z BC",
+            "2026-12-24T09:00:0é",
+        ] {
+            assert!(!rfc3339(bad), "{bad}");
         }
     }
 

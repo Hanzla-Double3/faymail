@@ -1,6 +1,6 @@
 // Inbox, sent mail and compose.
 import {
-  ask, bones, button, bytes, confirm, disclosure, field, form, h, icon, mailHtml, page, reason, request, status, statusName, table, toast, when, workerUrl,
+  ask, bones, button, bytes, cancelSend, confirm, disclosure, field, form, h, icon, mailHtml, page, reason, request, scheduled, sendStatus, status, statusName, table, toast, when, workerUrl,
 } from "./ui.js";
 
 const draft = {};
@@ -478,6 +478,7 @@ const EXPLAIN = {
   submitting: "Being handed to the provider now.",
   accepted: "The provider accepted this message. Delivery is confirmed separately for each recipient.",
   failed: "This message was not sent and will not be tried again.",
+  cancelled: "This message was cancelled before it was sent.",
   unknown: "FayMail cannot tell whether this message was sent. It may have arrived, so it will not be sent again automatically. An admin can check the provider and settle it.",
 };
 
@@ -492,7 +493,7 @@ async function sent(box, [open]) {
     const draw = () => body.replaceChildren(table(["To", "Subject", "Status", "Created"], sends.map((s) => [
       h("a", { href: `#/mail/${box.id}/sent/${s.id}`, class: "font-medium" }, s.recipients[0], s.recipients.length > 1 && ` and ${s.recipients.length - 1} more`),
       s.subject ?? h("span", { class: "text-muted" }, "Removed after sending"),
-      h("div", {}, status(s.status), s.error && h("div", { class: "hint mt-1" }, reason(s.error))), when(s.created_at)]),
+      h("div", {}, sendStatus(s), scheduled(s) && h("div", { class: "hint mt-1" }, "For ", when(s.send_at)), s.error && h("div", { class: "hint mt-1" }, reason(s.error))), when(s.created_at)]),
     "Nothing sent yet. Messages sent here or through the API with this mailbox appear in this list."),
     more ? button("Load older", async () => {
       const next = await request(key, "GET", "send?before=" + sends.at(-1).id);
@@ -509,7 +510,8 @@ async function sent(box, [open]) {
     // replaceChildren would print absent optional parts as "null" or "false".
     body.replaceChildren(...[
       h("div", { class: "notice space-y-1 " + ({ unknown: "notice-warn", failed: "notice-bad" }[job.status] ?? "") },
-        h("h2", {}, statusName(job.status)), h("p", {}, EXPLAIN[job.status]),
+        h("h2", {}, scheduled(job) ? "Scheduled" : statusName(job.status)),
+        h("p", {}, scheduled(job) ? ["This message will be sent ", when(job.send_at, true), "."] : EXPLAIN[job.status]),
         job.error && h("p", { class: "font-medium" }, reason(job.error), job.smtp_code && ` (SMTP ${job.smtp_code})`)),
       table(["Recipient", "Delivery", "Updated"], job.recipients.map((r) => [h("span", {}, h("span", { class: "break-all" }, r.address), r.type === "cc" && h("span", { class: "badge ml-2" }, "Cc")),
         r.delivery ? status(r.delivery) : h("span", { class: "text-muted" }, "No report yet"), r.updated_at ? when(r.updated_at) : "–"])),
@@ -518,12 +520,16 @@ async function sent(box, [open]) {
         h("ul", { class: "space-y-1" }, job.attachments.map((f) => h("li", {}, h("span", { class: "break-all" }, f.name), " ", h("span", { class: "hint" }, bytes(f.size_bytes))))),
         h("p", { class: "hint" }, "FayMail removes its copy once the outcome is final.")),
       h("p", { class: "hint" }, "Created ", when(job.created_at, true), ` · ${job.attempts} ${job.attempts === 1 ? "attempt" : "attempts"}`,
-        job.next_attempt_at && [" · Next attempt ", when(job.next_attempt_at, true)])].filter((c) => c != null && c !== false));
+        job.next_attempt_at && !scheduled(job) && [" · Next attempt ", when(job.next_attempt_at, true)]),
+      job.status === "queued" && button("Cancel message", async () => {
+        if (await cancelSend(() => request(key, "POST", `send/${job.id}/cancel`))) { clearTimeout(timer); await show(); }
+      })].filter((c) => c != null && c !== false));
     const active = ["queued", "submitting"].includes(job.status);
-    if (active && !stopped) timer = setTimeout(() => show().catch(() => {}), 3000);
+    if (active && !stopped) timer = setTimeout(() => show().catch(() => {}), scheduled(job) && new Date(job.send_at) - Date.now() > 60000 ? 30000 : 3000);
+    return job;
   }
-  await show();
-  return { stop, node: page("Sent message", h("p", { class: "-mt-4 mb-6" }, h("a", { href: `#/mail/${box.id}/sent` }, "Send log")), body) };
+  const first = await show();
+  return { stop, node: page(scheduled(first) || first.status === "cancelled" ? "Message" : "Sent message", h("p", { class: "-mt-4 mb-6" }, h("a", { href: `#/mail/${box.id}/sent` }, "Send log")), body) };
 }
 
 /** Opening another sent message loads a new page. */
