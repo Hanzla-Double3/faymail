@@ -588,6 +588,7 @@ paths:
       summary: Cancel a waiting send
       description: |
         Cancels a scheduled send, or one waiting for its next attempt, and removes its content.
+        A mail:reply key can cancel only what it sent itself; other sends are 404.
         Recipients that counted toward today's or this month's limit are given back. Cancelling again
         changes nothing. 409 send_not_waiting once it is being sent or has an outcome.
       responses: *read
@@ -880,7 +881,7 @@ paths:
               required: [mailbox_id, scope]
               properties:
                 mailbox_id: {type: string, format: uuid}
-                scope: {enum: ["mail:read", "mail:send", "mail:read_send", "mail:reply", "mail:imap"], description: "mail:reply reads this mailbox and can only answer a received message, to its sender: the choice for an AI assistant. mail:read_send does what a mail:read key and a mail:send key do, for this one mailbox, such as for an assistant that answers mail. mail:imap is a mail-app password for this mailbox, for IMAP and, with can_send, SMTP submission. It opens no HTTP route or browser session. 409 imap_not_enabled when the server offers no IMAP. A send-only address takes only mail:send (409 send_only_mailbox)."}
+                scope: {enum: ["mail:read", "mail:send", "mail:read_send", "mail:reply", "mail:imap"], description: "mail:reply reads this mailbox and can only answer a received message, to its sender: the choice for an AI assistant. It can still read the whole mailbox and could be tricked into telling a sender what is in it, so give an assistant a mailbox of its own. mail:read_send does what a mail:read key and a mail:send key do, for this one mailbox, such as for an assistant that answers mail. mail:imap is a mail-app password for this mailbox, for IMAP and, with can_send, SMTP submission. It opens no HTTP route or browser session. 409 imap_not_enabled when the server offers no IMAP. A send-only address takes only mail:send (409 send_only_mailbox)."}
                 push_register: {type: boolean, default: false, description: Only for mail:read.}
                 can_send: {type: boolean, default: true, description: "Only for mail:imap. Lets mail apps send with this password over SMTP submission. Passwords made before FayMail offered this cannot send."}
                 expires_in_seconds: {type: [integer, "null"], minimum: 1}
@@ -1777,7 +1778,7 @@ components:
           items: {type: string}
         authentication:
           type: [object, "null"]
-          description: "What this server's mail edge found when the message arrived, such as pass, fail or none. Unless dmarc is pass, From may be forged. Null when it recorded nothing."
+          description: "What this server's mail edge found when the message arrived, such as pass, fail or none. Unless dmarc is pass, From may be forged. Null when it recorded nothing, and for imported mail, which another server received."
           properties: {spf: {type: [string, "null"]}, dkim: {type: [string, "null"]}, dmarc: {type: [string, "null"]}}
         received_at: {type: string, format: date-time}
         size_bytes: {type: integer}

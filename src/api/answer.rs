@@ -37,8 +37,9 @@ fn headers(raw: &[u8]) -> Vec<(String, String)> {
 }
 
 /// What this server's mail edge found when the message arrived. A sender can
-/// write such a header too, but only below the Received line of the edge.
-pub(super) fn authentication(raw: &[u8]) -> Value {
+/// write such a header too, but only below the Received line of the edge. In
+/// imported mail the header names the server that received it first.
+pub(super) fn authentication(raw: &[u8], host: Option<&str>) -> Value {
     let list = headers(raw);
     let ours = list
         .iter()
@@ -63,6 +64,17 @@ pub(super) fn authentication(raw: &[u8]) -> Value {
             depth == 0
         })
         .collect();
+    let by = plain
+        .split(';')
+        .next()
+        .and_then(|s| s.split_whitespace().next());
+    let by = by.map(|by| by.trim_end_matches('.'));
+    if !by
+        .zip(host)
+        .is_some_and(|(by, host)| by.eq_ignore_ascii_case(host))
+    {
+        return Value::Null;
+    }
     let result = |method: &str| {
         let found: Vec<&str> = plain
             .split(';')
@@ -207,6 +219,7 @@ mod tests {
 
     #[test]
     fn only_the_edge_vouches_for_a_sender() {
+        let authentication = |raw: &[u8]| authentication(raw, Some("mx.a.test"));
         let edge = "Authentication-Results: mx.a.test;\r\n spf=pass smtp.mailfrom=b.test;\r\n dkim=fail (x; dkim=pass) header.d=c.test;\r\n dkim=pass header.d=b.test; dmarc=none\r\n";
         let received = "Received: from x by mx.a.test\r\n";
         let found = authentication(format!("{edge}{received}From: a@b.test\r\n\r\n").as_bytes());
@@ -218,8 +231,13 @@ mod tests {
         ] {
             assert_eq!(authentication(forged.as_bytes()), Value::Null);
         }
-        let comment = "Authentication-Results: mx; spf=fail (; dmarc=pass)\r\nReceived: x\r\n\r\n";
-        assert_eq!(authentication(comment.as_bytes())["dmarc"], Value::Null);
+        let comment =
+            "Authentication-Results: MX.a.test.; spf=fail (; dmarc=pass)\r\nReceived: x\r\n\r\n";
+        let found = authentication(comment.as_bytes());
+        assert_eq!(found, json!({"spf":"fail","dkim":null,"dmarc":null}));
+        // Imported: another server's finding.
+        let other = format!("{edge}{received}\r\n").replace("mx.a.test;", "mx.b.test;");
+        assert_eq!(authentication(other.as_bytes()), Value::Null);
     }
 
     #[test]

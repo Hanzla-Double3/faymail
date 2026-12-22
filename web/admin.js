@@ -516,7 +516,7 @@ function issueForm(boxes, call, signIn) {
   const only = h("input", { type: "checkbox", name: "only", value: "on", checked: true, class: "mt-1 shrink-0" });
   const replies = h("label", { class: "flex items-start gap-3", hidden: true }, only,
     h("span", {}, h("span", { class: "block font-medium" }, "Replies only"),
-      h("span", { class: "text-muted" }, "It can answer the sender of a received message and write to nobody else. Anyone can write to a mailbox, and a message could trick an assistant into sending mail elsewhere.")));
+      h("span", { class: "text-muted" }, "It can answer the sender of a received message and write to nobody else. It can still read the whole mailbox and could be tricked into telling a sender what is in it, so give an assistant a mailbox of its own.")));
   const draw = () => { replies.hidden = access.querySelector("select").value !== "both"; };
   // A send-only address takes send keys only.
   const pick = (id) => {

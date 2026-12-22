@@ -169,10 +169,20 @@ def replies(admin, box):
     free = tool(admin, "create_key", mailbox_id=box, access="read_send")["structuredContent"]["token"]
     call(free, "POST", "send", {"answers": plain, "to": ["eve@out.test"], "subject": "Fwd", "text": "x"}, 202, headers={"Idempotency-Key": "f"})
     assert last() == {"to": ["eve@out.test"], "parent": f"m{plain}@out.test", "answers": None}, last()
+    # Nor may an assistant be talked into stopping what others scheduled.
+    later = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + 86400))
+    planned = call(free, "POST", "send", {"to": ["ann@out.test"], "subject": "Later", "text": "x", "send_at": later}, 202, headers={"Idempotency-Key": "g"})["id"]
+    call(key, "POST", f"send/{planned}/cancel", None, 404)
+    assert tool(key, "cancel_send", id=planned)["isError"]
+    assert sql(f"SELECT status FROM sends WHERE send_id='{planned}'") == "queued"
+    call(free, "POST", f"send/{planned}/cancel")
     # The mail edge writes its findings above its Received line. Below that, it is only the sender's claim.
     found, by = "Authentication-Results: mail.example.test; spf=pass; dmarc=fail\r\n", "Received: from x by y\r\n"
     for head, shown in [(found + by, {"spf": "pass", "dkim": None, "dmarc": "fail"}), (by + found, None)]:
         assert tool(key, "read_message", id=int(arrive(head)))["structuredContent"]["authentication"] == shown, head
+    # Imported mail names the server that received it first.
+    other = found.replace("mail.example.test", "mx.other.test")
+    assert tool(key, "read_message", id=int(arrive(other + by)))["structuredContent"]["authentication"] is None
     print("PASS a reply key answers the sender only, never robots, and stops at its limits")
 
 

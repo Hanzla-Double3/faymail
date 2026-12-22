@@ -863,6 +863,15 @@ pub(super) async fn left_behind(
 
 pub(super) async fn cancel(mut g: Grant, Path(id): Path<Uuid>) -> Reply {
     let mailbox = g.outbox()?;
+    // An assistant must not be talked into stopping mail that others scheduled.
+    if g.scope == super::answer::REPLY {
+        sqlx::query("SELECT 1 FROM sends WHERE tenant_id=$1 AND send_id=$2 AND key_id=$3")
+            .bind(g.tenant)
+            .bind(id)
+            .bind(g.key)
+            .fetch_one(&mut *g.tx)
+            .await?;
+    }
     let value = withdraw(&mut g.tx, g.tenant, Some(mailbox), id).await?;
     g.finish(value).await
 }
