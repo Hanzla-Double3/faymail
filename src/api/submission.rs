@@ -290,6 +290,8 @@ pub(super) fn read<'a>(
         attachments,
         from_name,
         message_id: msg.message_id().and_then(message_id).map(String::from),
+        // FayMail does not rewrite what a mail app built.
+        track_opens: Some(false),
     })
 }
 
@@ -394,7 +396,7 @@ pub async fn queue(
         // enqueue checks the pause itself.
         paused: super::Pause::No,
     };
-    let (_, Json(value)) = enqueue(grant, key, digest, validated, "smtp")
+    let (_, Json(value)) = enqueue(grant, key, digest, validated, "smtp", None)
         .await
         .map_err(refusal)?;
     value["id"]

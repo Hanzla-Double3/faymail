@@ -49,6 +49,10 @@ pub(super) struct Message<'a> {
     pub html: Option<String>,
     #[serde(borrow, default, deserialize_with = "bounded::<_, _, MAX_FILES>")]
     pub attachments: Vec<File<'a>>,
+    /// False turns open tracking off for this send. It cannot turn it on
+    /// when the mailbox has it off.
+    #[serde(default)]
+    pub track_opens: Option<bool>,
     /// From mail apps only. The API has no blind copies.
     #[serde(skip)]
     pub bcc: Vec<String>,
@@ -78,6 +82,8 @@ pub(super) struct Validated {
     pub bcc: Vec<String>,
     pub content: Content,
     files: Vec<Vec<u8>>,
+    /// The send did not turn open tracking off.
+    pub track: bool,
 }
 
 /// Stops at `MAX` items, before a hostile list can use much memory.
@@ -313,6 +319,7 @@ impl Message<'_> {
             bcc,
             content,
             files,
+            track: self.track_opens != Some(false),
         })
     }
 }
@@ -377,6 +384,7 @@ pub(super) async fn submit(State(app): State<App>, request: Request) -> Accepted
         bcc,
         content,
         files,
+        track,
     } = message.validate(false)?;
     drop(bytes);
     let digest = digest(&recipients, &content, cc)?;
@@ -388,8 +396,9 @@ pub(super) async fn submit(State(app): State<App>, request: Request) -> Accepted
         bcc,
         content,
         files,
+        track,
     };
-    enqueue(g, key, digest, validated, "api").await
+    enqueue(g, key, digest, validated, "api", Some(&app)).await
 }
 
 /// Queues mail from FayMail itself, such as sign-up links, through the send
@@ -418,8 +427,9 @@ pub(super) async fn system_with(
     key: String,
 ) -> Result<(), Error> {
     const UNAVAILABLE: Error = SYSTEM_UNAVAILABLE;
-    let body = serde_json::to_vec(&json!({"to":[to],"subject":subject,"text":text}))
-        .map_err(|_| INVALID)?;
+    let body =
+        serde_json::to_vec(&json!({"to":[to],"subject":subject,"text":text,"track_opens":false}))
+            .map_err(|_| INVALID)?;
     let message: Message = serde_json::from_slice(&body).map_err(|_| INVALID)?;
     let validated = message.validate(false)?;
     let canonical =
@@ -428,7 +438,7 @@ pub(super) async fn system_with(
     let g = Grant::open(pool, "fm_", token, None)
         .await
         .map_err(|_| UNAVAILABLE)?;
-    match enqueue(g, key, digest, validated, "api").await {
+    match enqueue(g, key, digest, validated, "api", None).await {
         Ok(_) => Ok(()),
         Err(Error(StatusCode::UNPROCESSABLE_ENTITY, e)) => {
             Err(Error(StatusCode::UNPROCESSABLE_ENTITY, e))
@@ -446,9 +456,10 @@ pub(super) async fn enqueue(
     digest: Vec<u8>,
     validated: Validated,
     origin: &str,
+    tracker: Option<&App>,
 ) -> Accepted {
     let mailbox = g.outbox()?;
-    let value = queue(&mut g, mailbox, &key, &digest, validated, origin).await?;
+    let value = queue(&mut g, mailbox, &key, &digest, validated, origin, tracker).await?;
     Ok((StatusCode::ACCEPTED, g.finish(value).await?))
 }
 
@@ -461,6 +472,7 @@ async fn queue(
     digest: &[u8],
     validated: Validated,
     origin: &str,
+    tracker: Option<&App>,
 ) -> Result<Value, Error> {
     let Validated {
         recipients,
@@ -468,6 +480,7 @@ async fn queue(
         bcc,
         mut content,
         files,
+        track,
     } = validated;
     let attached: usize = files.iter().map(Vec::len).sum();
     type Usage = (i32, i32, Option<i32>, bool, bool);
@@ -568,9 +581,32 @@ async fn queue(
     .bind(month_spent + count as i32)
     .execute(&mut *g.tx)
     .await?;
+    // Open tracking: HTML mail from a mailbox that has it on, unless the send
+    // turned it off, and only when it leaves the account.
+    let id = Uuid::new_v4();
+    let tracked = match tracker
+        .filter(|app| track && content.html.is_some() && super::opens::available(app))
+    {
+        Some(app) => {
+            let on: bool = sqlx::query_scalar(
+                "SELECT m.track_opens AND EXISTS(SELECT 1 FROM unnest($3::text[]||$4::text[]) r
+                    WHERE lower(r) NOT IN (SELECT lower(x.address) FROM mailboxes x WHERE x.tenant_id=$1))
+                FROM mailboxes m WHERE m.tenant_id=$1 AND m.mailbox_id=$2",
+            )
+            .bind(g.tenant)
+            .bind(mailbox)
+            .bind(&recipients)
+            .bind(&bcc)
+            .fetch_one(&mut *g.tx)
+            .await?;
+            on.then(|| super::opens::image(app, id)).flatten()
+        }
+        None => None,
+    };
     let id: Uuid = sqlx::query_scalar(
-        "INSERT INTO sends(tenant_id,mailbox_id,key_id,idempotency_key,request_digest,recipients,content,cc,attachments,attachment_bytes,bcc,origin)
-        VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING send_id",
+        "INSERT INTO sends(tenant_id,mailbox_id,key_id,idempotency_key,request_digest,recipients,content,cc,attachments,attachment_bytes,bcc,origin,
+            send_id,open_image)
+        VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) RETURNING send_id",
     )
     .bind(g.tenant)
     .bind(mailbox)
@@ -584,6 +620,8 @@ async fn queue(
     .bind(attached as i64)
     .bind(&bcc)
     .bind(origin)
+    .bind(id)
+    .bind(tracked)
     .fetch_one(&mut *g.tx)
     .await?;
     Ok(json!({"id":id,"status":"queued","message_id":null}))
@@ -644,9 +682,17 @@ async fn queue_batch(
     let mut sent = Vec::with_capacity(ready.len());
     for (index, (validated, digest)) in ready.into_iter().enumerate() {
         let item = format!("{key}/{index}");
-        let value = queue(&mut g, mailbox, &item, &digest, validated, "api")
-            .await
-            .map_err(|e| (Some(index), e))?;
+        let value = queue(
+            &mut g,
+            mailbox,
+            &item,
+            &digest,
+            validated,
+            "api",
+            Some(&app),
+        )
+        .await
+        .map_err(|e| (Some(index), e))?;
         sent.push(value);
     }
     let result = g.finish(json!({"data":sent})).await.map_err(whole)?;
@@ -655,27 +701,43 @@ async fn queue_batch(
 
 pub(super) async fn status(mut g: Grant, Path(id): Path<Uuid>) -> Reply {
     let mailbox = g.outbox()?;
-    let value: Value = sqlx::query_scalar(
+    let value = view(&mut g.tx, g.tenant, Some(mailbox), id).await?;
+    g.finish(value).await
+}
+
+/// One send with its recipients' delivery and its opens. Without a mailbox,
+/// any send of the tenant, for its admins.
+pub(super) async fn view(
+    tx: &mut Tx,
+    tenant: Uuid,
+    mailbox: Option<Uuid>,
+    id: Uuid,
+) -> Result<Value, Error> {
+    let value: Option<Value> = sqlx::query_scalar(
         "SELECT jsonb_build_object('id',send_id,'status',status,'message_id',message_id,'error',error,'smtp_code',smtp_code,
         'attempts',attempts,'created_at',created_at,'updated_at',updated_at,
         'next_attempt_at',CASE WHEN status='queued' THEN next_attempt_at END,
         'subject',content->'subject','reply_to',content->'reply_to',
+        'from',(SELECT address FROM mailboxes m WHERE m.tenant_id=s.tenant_id AND m.mailbox_id=s.mailbox_id),
         'attachments',CASE WHEN content IS NOT NULL THEN (SELECT coalesce(jsonb_agg(a.about-'sha256' ORDER BY a.n),'[]')
             FROM jsonb_array_elements(content->'attachments') WITH ORDINALITY a(about,n)) END,
+        'track_opens',open_image IS NOT NULL,'opened_at',opened_at,'last_opened_at',last_opened_at,'opens',opens,
+        'open_possibly_automatic',opened_at IS NOT NULL AND opened_at < coalesce((SELECT min(v.occurred_at) FROM send_events v
+            WHERE v.tenant_id=s.tenant_id AND v.send_id=s.send_id AND v.kind='delivered'),data_at) + interval '30 seconds',
         'recipients',(SELECT jsonb_agg(jsonb_build_object('address',r.address,
             'type',CASE WHEN r.n>cardinality(s.recipients) THEN 'bcc' WHEN r.n>cardinality(s.recipients)-s.cc THEN 'cc' ELSE 'to' END,
             'delivery',e.kind,'updated_at',e.occurred_at,'reason',e.reason) ORDER BY r.n)
             FROM unnest(s.recipients||s.bcc) WITH ORDINALITY r(address,n)
             LEFT JOIN LATERAL (SELECT kind,occurred_at,reason FROM send_events v WHERE v.tenant_id=s.tenant_id
                 AND v.send_id=s.send_id AND v.recipient=r.address ORDER BY occurred_at DESC LIMIT 1) e ON true))
-        FROM sends s WHERE tenant_id=$1 AND mailbox_id=$2 AND send_id=$3",
+        FROM sends s WHERE tenant_id=$1 AND ($2::uuid IS NULL OR mailbox_id=$2) AND send_id=$3",
     )
-    .bind(g.tenant)
+    .bind(tenant)
     .bind(mailbox)
     .bind(id)
-    .fetch_one(&mut *g.tx)
+    .fetch_optional(&mut **tx)
     .await?;
-    g.finish(value).await
+    value.ok_or(MISSING)
 }
 
 #[derive(Deserialize)]
@@ -689,7 +751,8 @@ pub(super) async fn list(mut g: Grant, Query(page): Query<Page>) -> Reply {
     let mailbox = g.outbox()?;
     let mut rows: Vec<Value> = sqlx::query_scalar(
         "SELECT jsonb_build_object('id',send_id,'status',status,'message_id',message_id,'error',error,'recipients',recipients||bcc,
-        'subject',content->'subject','created_at',created_at,'updated_at',updated_at)
+        'subject',content->'subject','created_at',created_at,'updated_at',updated_at,
+        'track_opens',open_image IS NOT NULL,'opened_at',opened_at,'opens',opens)
         FROM sends WHERE tenant_id=$1 AND mailbox_id=$2
         AND ($3::uuid IS NULL OR (created_at,send_id)<(SELECT created_at,send_id FROM sends
             WHERE tenant_id=$1 AND mailbox_id=$2 AND send_id=$3))

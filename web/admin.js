@@ -212,7 +212,7 @@ function mailbox(key, box, d, { base, call, change, signIn }, imported) {
       button("Enable", () => change("Enabled", ...settings(true, box.quota_bytes)), "btn-primary"));
   if (!box.receives) return { node: page(box.address, h("p", { class: "-mt-5 mb-7" }, h("a", { href: base + "mailboxes" }, "All mailboxes")),
     h("p", { class: "notice mb-8 max-w-2xl" }, "Send only. Use it for sign-in codes, reports and notifications from your apps. Mail sent to this address is refused, so set a Reply-To if people should be able to answer."),
-    keys, toggle) };
+    keys, opensSection(box, path, change, d.access), toggle) };
 
   return { node: page(box.address, h("p", { class: "-mt-5 mb-7" }, h("a", { href: base + "mailboxes" }, "All mailboxes")),
     held && h("div", { class: "notice notice-warn mb-8 flex flex-wrap items-center gap-3" },
@@ -233,6 +233,7 @@ function mailbox(key, box, d, { base, call, change, signIn }, imported) {
       save: ({ mode, url }) => saveNotify(mode === "webhook" ? { mode, url: url.trim() } : { mode }) }), shown),
     keys,
     sentSection(box, path, change),
+    opensSection(box, path, change, d.access),
     d.access?.imap && imapSection(box, d, { call, change, settings }),
     imported,
     section("Storage", null, form({ action: "Save limit",
@@ -251,6 +252,71 @@ function sentSection(box, path, change) {
       button("Stop keeping copies", () => keep(false)))
     : section("Sent folder", "Messages the API sends from this address are not copied to its Sent folder. Mail apps keep their own copies either way.",
       button("Keep copies in Sent", () => keep(true)));
+}
+
+const OPENS_GUIDE = "https://github.com/Hanzla-Double3/faymail/blob/main/docs/open-tracking.md";
+
+/** A 1×1 image in HTML API sends shows when a message was opened. Off unless the admin turns it on. */
+function opensSection(box, path, change, access) {
+  const title = "Open tracking";
+  const set = (on) => change(on ? "Open tracking turned on" : "Open tracking turned off", "PUT", path,
+    { active: box.active, quota_bytes: box.quota_bytes, track_opens: on });
+  const privacy = h("p", { class: "hint max-w-xl" }, "FayMail keeps only when a message was first and last opened and how often. No IP address, device or location. Nothing goes to a third party.");
+  if (box.track_opens) return section(title, "HTML mail sent with the API from this address carries a tiny invisible image, so the Sending page can show when it was opened. Mail from mail apps, text-only mail and mail between this account's own mailboxes is never tracked, and a send can turn it off for itself.",
+    h("p", { class: "flex flex-wrap items-center gap-2" }, badge("On", "good"), h("span", { class: "text-muted" }, "Tell your recipients you do this, for example in your privacy notice.")),
+    button("Turn off open tracking", () => set(false)), privacy);
+  if (!access?.public_url) return section(title, "Open tracking needs the server's public address, so recipients' mail apps can load the image. Ask whoever runs this server to set it.");
+  return section(title, "Adds a tiny invisible image to HTML mail sent with the API from this address, so you can see when it was opened. Off by default. Tell your recipients you do this, for example in your privacy notice.",
+    button("Turn on open tracking", () => set(true), "btn-primary"), privacy);
+}
+
+/** One line of the recent sends table. */
+const opened = (s) => !s.track_opens ? h("span", { class: "text-muted" }, "Not tracked")
+  : s.opened_at ? h("span", { class: "inline-flex flex-wrap items-center gap-x-2" }, when(s.opened_at), s.opens > 1 && h("span", { class: "text-muted" }, `${s.opens} times`))
+  : h("span", { class: "text-muted" }, "Not yet");
+const sendRow = (base) => (s) => [
+  h("a", { class: "font-medium break-words", href: `${base}sending/${s.id}` }, s.subject ?? "(Subject removed)"),
+  h("span", { class: "break-all" }, s.from), String(s.recipients), status(s.status), opened(s), when(s.created_at)];
+
+/** The account's newest sends, 25 at a time. */
+function recentSends(first, base, call) {
+  const heads = ["Subject", "From", "Recipients", "Status", "Opened", "Sent"];
+  const body = h("div", {}, table(heads, first.sends.map(sendRow(base)), "Nothing sent yet."));
+  const more = h("div", {});
+  const add = (pageOf) => {
+    if (!pageOf.has_more) return more.replaceChildren();
+    more.replaceChildren(button("Show older", async () => {
+      const next = await call("GET", "/sends?before=" + pageOf.sends.at(-1).id);
+      body.append(table(heads, next.sends.map(sendRow(base))));
+      add(next);
+    }));
+  };
+  add(first);
+  return section("Recent sends", "Every message this account sent, newest first. Subjects are removed once a message is delivered or has failed.", body, more);
+}
+
+/** One send: delivery per recipient and, when tracked, when the message was opened. */
+function sendPage(base, s) {
+  const back = h("p", { class: "-mt-5 mb-7" }, h("a", { href: base + "sending" }, "Back to sending"));
+  const facts = h("p", { class: "text-muted" }, `Sent from ${s.from}, `, when(s.created_at, true), ". ", status(s.status));
+  const tracked = s.track_opens
+    ? section("Opens", null,
+      s.opened_at ? h("dl", { class: "max-w-xl divide-y divide-line border-y border-line" },
+        h("div", { class: "flex flex-wrap items-center gap-x-3 gap-y-1 py-2" }, h("dt", { class: "w-32 text-muted" }, "First opened"),
+          h("dd", { class: "flex flex-wrap items-center gap-2" }, when(s.opened_at, true), s.open_possibly_automatic && badge("Possibly automatic", "warn"))),
+        h("div", { class: "flex flex-wrap items-center gap-x-3 gap-y-1 py-2" }, h("dt", { class: "w-32 text-muted" }, "Last opened"), h("dd", {}, when(s.last_opened_at, true))),
+        h("div", { class: "flex flex-wrap items-center gap-x-3 gap-y-1 py-2" }, h("dt", { class: "w-32 text-muted" }, "Times opened"), h("dd", { class: "tabular-nums" }, s.opens >= 1000 ? "1,000 or more" : String(s.opens))))
+      : h("p", {}, "Not opened yet, or the recipient's mail app does not load images."),
+      h("p", { class: "hint max-w-xl" }, s.recipients.length > 1 ? "This is one message, so an open by any recipient counts. " : "",
+        "Opens are approximate. \"Possibly automatic\" means the image loaded within 30 seconds of delivery, as Apple Mail and some security scanners do. ",
+        h("a", { href: OPENS_GUIDE, target: "_blank", rel: "noopener" }, "How open tracking works")))
+    : section("Opens", "Open tracking was off for this message.");
+  return { node: page(s.subject ?? "Sent message", back,
+    h("div", { class: "mb-8" }, facts),
+    tracked,
+    section("Recipients", null, table(["Recipient", "Type", "Delivery", "Updated"], s.recipients.map((r) => [
+      h("span", { class: "break-all" }, r.address), r.type.toUpperCase(), r.delivery ? status(r.delivery) : h("span", { class: "text-muted" }, "No report"),
+      r.updated_at ? when(r.updated_at) : "–"])))) };
 }
 
 /** Mail apps sign in with the address and a password made for mail apps only. */
@@ -477,10 +543,11 @@ function budgetSection(b, me, change) {
       !b.available && off));
 }
 
-async function sending(key, _, { reload }) {
-  const { call, change } = context(key, reload);
-  const [d, budget, me] = await Promise.all([call("GET", ""), call("GET", "/budget").catch(() => null),
-    request(key, "GET", "account").then((a) => a.email, () => null)]);
+async function sending(key, [id], { reload }) {
+  const { base, call, change } = context(key, reload);
+  if (id) return sendPage(base, await call("GET", "/sends/" + id));
+  const [d, budget, me, recent] = await Promise.all([call("GET", ""), call("GET", "/budget").catch(() => null),
+    request(key, "GET", "account").then((a) => a.email, () => null), call("GET", "/sends").catch(() => null)]);
   const settle = (s, action, done, text, label) => button(label, async () => {
     if (await confirm({ title: `${label}?`, text, action: label })) await change(done, "POST", `/sends/${s.send_id}/resolve`, { action });
   });
@@ -496,6 +563,7 @@ async function sending(key, _, { reload }) {
           settle(s, "accepted", "Marked as accepted", "Choose this if the provider has the message.", "Mark accepted"),
           settle(s, "failed", "Marked as failed", "Choose this if the provider never got it and it should not be sent.", "Mark failed"),
           settle(s, "retry", "Queued again", "If the provider already has this message, recipients will get it twice.", "Send again"))]))),
+    recent && recentSends(recent, base, call),
     managed || providerSection(d.relay,
       d.relay ? h("span", { class: "inline-flex flex-wrap items-center gap-x-2 gap-y-1" }, `Using ${providerName(d.relay)}.`, relayStatus({ active: d.relay_active }),
         !d.relay_active && h("a", { class: "text-accent", href: `#/admin/${key.tenant_id}/server` }, "How to restart it"),
@@ -558,7 +626,7 @@ const ACTIONS = {
   "admin.email_sign_in": "Signed in by email link", "platform.updated": "Account changed by the service", "relay.removed": "Moved to the service's sending",
   "platform.trial_ended": "Trial ended", "tenant.signed_up": "Account created",
   "suppression.added": "Address blocked", "suppression.removed": "Address unblocked", "tenant.quota": "Storage limit changed", "tenant.sending": "Daily limit changed",
-  "budget.changed": "Budget packs changed",
+  "budget.changed": "Budget packs changed", "mailbox.opens.on": "Open tracking turned on", "mailbox.opens.off": "Open tracking turned off",
   "import.started": "Import started", "import.finishing": "Import finishing", "import.finished": "Import finished",
   "import.cancelled": "Import cancelled", "import.secret_deleted": "Import password deleted", "import.password_changed": "Import password changed",
 };

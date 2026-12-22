@@ -149,7 +149,10 @@ The [setup guide](SETUP.md) lists the administration and key routes. Invalid key
 |---|---|
 | POST /v1/send | Accept an authenticated outbound job |
 | GET /v1/send?before={id} | List the mailbox's submissions, newest first |
-| GET /v1/send/{id} | Return the submission state, safe error details and delivery per recipient |
+| GET /v1/send/{id} | Return the submission state, safe error details, delivery per recipient and opens |
+| GET /v1/admin/sends?before={id} | List the account's sends, newest first |
+| GET /v1/admin/sends/{id} | Return any send of the account |
+| GET /o/{token} | The open-tracking image. Public, always the same GIF |
 | PUT /v1/admin/sending | Set the tenant's daily recipient limit |
 | PUT /v1/admin/callbacks | Save a Resend signing secret or an SNS topic |
 | POST /v1/admin/sends/{id}/resolve | Retry or close an unknown outcome |
@@ -221,6 +224,8 @@ Content-Type: application/json
 **Attachments.** Files arrive as base64 in the request and wait in PostgreSQL, in their own column of the job. The job and its files are therefore committed, backed up and restored together. Status queries never read the files. A trigger deletes them with the message content once the outcome is final. An unknown job keeps them, so a manual retry sends the whole message. One tenant can have 250 MiB of files waiting and four large uploads open. The worker encodes every file as base64, so its bytes arrive unchanged.
 
 **Batches.** `POST /v1/send/batch` takes up to 100 messages without attachments. It runs the same checks for each message in one transaction, so limits count the whole batch and nothing is queued if one message fails. Message `n` gets the idempotency key `{key}/{n}`, so a repeated batch returns its jobs and a single send can look one up.
+
+**Open tracking.** When the mailbox has `track_opens` on, the API stores an image address in `sends.open_image` as it queues an HTML send with a recipient outside the account: `FAY_PUBLIC_URL/o/{token}.gif`, where the token is the send ID and an HMAC of it from the master key. The worker adds the image only to the copy it relays. `GET /o/{token}` verifies the HMAC, ignores repeats for 10 seconds in memory, and calls `fay_send_opened`, which records the opens and sends the first one as a `send.status` event. See [open tracking](docs/open-tracking.md).
 
 A mailbox and idempotency key identify one job. Repeating the same request returns it, even after relay or limit changes. A different payload under the same key returns 409.
 
@@ -299,6 +304,7 @@ The receiver holds over-quota copies and deliveries to disabled addresses separa
 | 25 · Complete locally · Budget packs | Paid accounts may let FayMail add recipient or storage packs at a limit, up to a monthly cap their owner agrees to; billing reads the packs | Off by default and on paid plans only, owner-only consent stored, packs at the monthly limit and for new mail, the cap refuses, monthly renewal and lapse with notices, billing listing |
 | 26 · Complete locally · Folders and a Sent folder | IMAP folders with special use, APPEND, COPY and MOVE, copies of API sends in Sent, folders in the API and web inbox | Copies count toward storage and stay out of the API and webhooks, nothing partial past the quota, special folders protected, a sent copy once and only with room. Real mail clients are still to be tested |
 | 28 · Complete locally · Import mail from an export file | Takeout, mbox, zip and tgz uploads in checked pieces, read from storage without unpacking to disk, the same preview and copy as IMAP | Archive bombs refused, resumable upload and copy, files deleted on time, a server-wide cap on pending uploads |
+| 29 · Complete locally · Open tracking | A signed 1×1 image in tracked HTML API sends, first and last open and a count per send, Recent sends and a page per send | Off by default, never in the Sent copy, SMTP or system mail, forged tokens ignored, no IP or device stored |
 | 27 · Complete locally · Import mail over IMAP | Read-only IMAP import with a preview, keeping in step until the move is finished, a list of failed messages, operator switch | Nothing changed at the source, no copies or gaps after a restart, public addresses and TLS only, password sealed and deleted, no webhooks for imported mail. Real providers are still to be tested |
 
 ## 9. Owner decisions

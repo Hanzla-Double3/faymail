@@ -486,6 +486,78 @@ def sent_copies(admin, mailbox, reader, alice):
     print("PASS copies of API sends go to the Sent folder once, without relay headers, outside the INBOX and only when there is room")
 
 
+def image(url):
+    """Load a tracking image the way a mail app would."""
+    path = urllib.parse.urlsplit(url).path
+    res = urllib.request.urlopen(f"http://127.0.0.1:{os.environ['FAY_API_PORT']}{path}", timeout=10)
+    assert res.headers["Content-Type"] == "image/gif" and "no-store" in res.headers["Cache-Control"], dict(res.headers)
+    return res.read()
+
+
+def open_tracking(admin, mailbox, reader, alice, orders):
+    path = f"admin/mailboxes/{mailbox}"
+    plain = settled(alice, submit(alice, "untracked-html", html="<p>Hi</p>"), "accepted")
+    assert (plain["track_opens"], plain["opens"], plain["opened_at"]) == (False, 0, None), plain
+    call(admin, "PUT", path, {"active": True, "track_opens": True, "keep_sent": True})
+    sent = lambda: call(reader, "GET", "mail/folders")["folders"]
+    before = next(f["messages"] for f in sent() if f["special"] == "sent")
+    job = submit(alice, "tracked", html="<html><body><p>Hi</p></BODY></html>", cc=["copy@c.test"])
+    state = settled(alice, job, "accepted")
+    assert state["track_opens"] and state["opens"] == 0 and state["opened_at"] is None, state
+    [copy] = received(job)
+    html = email.message_from_string(copy["raw"], policy=email.policy.default).get_body(("html",)).get_content()
+    start = html.index('<img src="') + len('<img src="')
+    url = html[start:html.index('"', start)]
+    assert url.startswith(os.environ["FAY_PUBLIC_URL"] + "/o/") and url.endswith(".gif"), url
+    assert html.index("<img") < html.index("</BODY>"), html
+    # The Sent copy is what the sender wrote, without the image.
+    wait_for(lambda: next(f["messages"] for f in sent() if f["special"] == "sent") == before + 1)
+    folder = next(f["id"] for f in sent() if f["special"] == "sent")
+    raws = [download(reader, f"{e['id']}/raw") for e in call(reader, "GET", f"mail?folder={folder}")["emails"]]
+    [kept] = [r for r in raws if f"<{job}@".encode() in r]
+    assert b"<p>Hi</p>" in kept and b"/o/" not in kept, kept[-400:]
+    gif = image(url)
+    assert gif.startswith(b"GIF89a") and len(gif) == 43, gif
+    state = call(alice, "GET", "send/" + job)
+    assert state["opens"] == 1 and state["opened_at"] and state["opened_at"] == state["last_opened_at"], state
+    assert state["open_possibly_automatic"] is True, state
+    # A second load within the quiet period counts once; later loads count again.
+    assert image(url) == gif and call(alice, "GET", "send/" + job)["opens"] == 1
+    sql(f"UPDATE sends SET opened_at=opened_at-interval '1 hour' WHERE send_id='{job}'")
+    time.sleep(10.5)
+    image(url)
+    state = call(alice, "GET", "send/" + job)
+    assert state["opens"] == 2 and state["last_opened_at"] > state["opened_at"], state
+    # Unknown and forged tokens get the same image and change nothing.
+    forged = url[:-8] + ("A" if url[-8] != "A" else "B") + url[-7:]
+    for bad in [forged, "/o/nothing.gif", "/o/" + "A" * 43]:
+        assert image(bad) == gif
+    assert call(alice, "GET", "send/" + job)["opens"] == 2
+    # Opted out, text only, or only this account's own mailboxes: no image.
+    skipped = [submit(alice, "track-off", html="<p>Hi</p>", track_opens=False), submit(alice, "track-text"),
+               submit(alice, "track-own", html="<p>Hi</p>", to=["orders@one.test"])]
+    for one in skipped:
+        assert settled(alice, one, "accepted")["track_opens"] is False
+        assert all("/o/" not in c["raw"] for c in received(one))
+    assert settled(alice, submit(alice, "track-mixed", html="<p>Hi</p>", to=["orders@one.test", USER]), "accepted")["track_opens"]
+    # A send from another mailbox follows that mailbox, which tracks nothing.
+    assert settled(orders, submit(orders, "track-other", html="<p>Hi</p>"), "accepted")["track_opens"] is False
+    # Admins see every send of the account.
+    recent = call(admin, "GET", "admin/sends")
+    assert not recent["has_more"] and len(recent["sends"]) <= 25, recent
+    row = next(r for r in recent["sends"] if r["id"] == job)
+    assert row["opens"] == 2 and row["track_opens"] and row["from"] == ALICE and row["recipients"] == 2, row
+    detail = call(admin, "GET", f"admin/sends/{job}")
+    assert detail["opens"] == 2 and [r["address"] for r in detail["recipients"]] == [USER, "copy@c.test"], detail
+    call(alice, "GET", "admin/sends", status=403)
+    call(admin, "PUT", path, {"active": True, "track_opens": False, "keep_sent": False})
+    actions = [a["action"] for a in call(admin, "GET", "admin")["audit"]]
+    assert actions.count("mailbox.opens.on") == 1 and actions.count("mailbox.opens.off") == 1, actions
+    off = submit(alice, "track-after", html="<p>Hi</p>")
+    assert settled(alice, off, "accepted")["track_opens"] is False
+    print("PASS open tracking: an image in tracked HTML API sends only, never in the Sent copy; opens counted once per quiet period; forged tokens ignored")
+
+
 def threading_headers(admin, mailbox, alice):
     """Returns a send from a named key, for the delivery event checks."""
     for bad in [{"in_reply_to": ""}, {"in_reply_to": "<a@b>\r\nBcc: x@y.test"}, {"in_reply_to": "<a@b> <c@d>"},
@@ -587,6 +659,7 @@ def exercise(worker, sns_paths, ses, lock):
 
     attachments(a, alice, bob)
     sent_copies(a, mailbox, reader, alice)
+    open_tracking(a, mailbox, reader, alice, orders)
     threading_headers(a, mailbox, alice)
 
     fault("defer")
@@ -1079,6 +1152,7 @@ def checks():
     cli("migrate")
     worker = Worker()
     with fake_sns() as (proxy, paths), fake_ses() as (endpoint, ses, lock), fake_resend() as (resend_api, rs, rlock):
+        os.environ["FAY_PUBLIC_URL"] = f"http://127.0.0.1:{os.environ['FAY_API_PORT']}"
         env = dict(os.environ, HTTPS_PROXY=proxy, SSL_CERT_FILE=str((LAB / "ca.pem").resolve()),
                    FAY_PLATFORM_SES_ENDPOINT=endpoint, FAY_SES_SYNC_SECONDS="1", FAY_SES_STATUS_SECONDS="1")
         api = sp.Popen([BIN, "api"], env=env)

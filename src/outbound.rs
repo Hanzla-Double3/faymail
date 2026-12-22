@@ -231,9 +231,25 @@ struct Job {
     /// The mailbox keeps copies of what the API sends in its Sent folder.
     #[sqlx(default)]
     keep_sent: bool,
+    /// The open-tracking image, added to the relayed copy only.
+    #[sqlx(default)]
+    open_image: Option<String>,
     /// Set when the platform relay sends it, for the SES tenant headers.
     #[sqlx(skip)]
     platform_tenant: Option<Uuid>,
+}
+
+/// The HTML with the open-tracking image just before its closing body tag,
+/// or at the end when it has none.
+fn with_image(html: &str, url: &str) -> String {
+    let img = format!(
+        r#"<img src="{url}" width="1" height="1" alt="" style="display:block;width:1px;height:1px;border:0">"#
+    );
+    let at = html
+        .to_ascii_lowercase()
+        .rfind("</body")
+        .unwrap_or(html.len());
+    format!("{}{img}{}", &html[..at], &html[at..])
 }
 
 /// Base64 in 76-character lines. The library would send text files as text and
@@ -311,8 +327,10 @@ fn mime(id: Uuid, job: &Job, relay: bool) -> Result<Vec<u8>> {
     if let Some(text) = &content.text {
         msg = msg.text_body(text.as_str());
     }
-    if let Some(html) = &content.html {
-        msg = msg.html_body(html.as_str());
+    match (&content.html, &job.open_image) {
+        (Some(html), Some(image)) if relay => msg = msg.html_body(with_image(html, image)),
+        (Some(html), _) => msg = msg.html_body(html.as_str()),
+        _ => {}
     }
     for (file, data) in content.attachments.iter().zip(files) {
         let part =
@@ -369,7 +387,7 @@ impl Worker {
     ) -> Result<(Outcome, i32, Option<Vec<u8>>)> {
         let mut tx = begin(&self.pool, tenant).await?;
         let mut job: Job = sqlx::query_as(
-            "SELECT m.address,s.recipients,s.cc,s.bcc,s.content,s.attachments,extract(epoch FROM s.created_at)::bigint AS created,s.attempts,
+            "SELECT m.address,s.recipients,s.cc,s.bcc,s.content,s.attachments,s.open_image,extract(epoch FROM s.created_at)::bigint AS created,s.attempts,
             m.active AND d.verified_at IS NOT NULL AS allowed,
             EXISTS(SELECT 1 FROM suppressions x WHERE x.tenant_id=s.tenant_id
                 AND x.address IN (SELECT lower(r) FROM unnest(s.recipients||s.bcc) r)) AS suppressed,
@@ -683,6 +701,61 @@ mod tests {
     }
 
     #[test]
+    fn open_image_goes_in_the_relayed_copy_only() {
+        assert_eq!(
+            with_image("<p>Hi</p></BODY></html>", "https://x.test/o/t.gif"),
+            r#"<p>Hi</p><img src="https://x.test/o/t.gif" width="1" height="1" alt="" style="display:block;width:1px;height:1px;border:0"></BODY></html>"#
+        );
+        assert!(with_image("<p>Hi</p>", "u").starts_with("<p>Hi</p><img src=\"u\""));
+        let content = Content {
+            subject: "News".into(),
+            text: Some("Hi".into()),
+            html: Some("<p>Hi</p>".into()),
+            reply_to: None,
+            in_reply_to: None,
+            references: vec![],
+            from_name: None,
+            attachments: vec![],
+            message_id: None,
+        };
+        let job = Job {
+            address: "alice@one.test".into(),
+            recipients: vec!["a@b.test".into()],
+            cc: 0,
+            bcc: vec![],
+            attachments: None,
+            content: sqlx::types::Json(content),
+            created: 1_700_000_000,
+            attempts: 1,
+            allowed: true,
+            suppressed: false,
+            provider: Some("resend".into()),
+            version: None,
+            configuration_set: None,
+            platform: None,
+            platform_set: None,
+            ses_tenant: None,
+            ses_ready: false,
+            platform_provider: None,
+            resend_ready: false,
+            keep_sent: true,
+            open_image: Some("https://x.test/o/tok.gif".into()),
+            platform_tenant: None,
+        };
+        let id = Uuid::new_v4();
+        let html = |relay| {
+            let raw = mime(id, &job, relay).unwrap();
+            crate::inbox::parse(&raw)
+                .unwrap()
+                .body_html(0)
+                .unwrap()
+                .to_string()
+        };
+        assert!(html(true).contains("https://x.test/o/tok.gif"));
+        assert!(!html(false).contains("/o/"));
+    }
+
+    #[test]
     fn mime_round_trip() {
         let content = Content {
             subject: "Grüße ".repeat(40),
@@ -727,6 +800,7 @@ mod tests {
             platform_provider: None,
             resend_ready: false,
             keep_sent: false,
+            open_image: None,
             platform_tenant: None,
         };
         let id = Uuid::new_v4();
@@ -809,6 +883,7 @@ mod tests {
             platform_provider: None,
             resend_ready: false,
             keep_sent: false,
+            open_image: None,
             platform_tenant: None,
         };
         let raw = mime(Uuid::new_v4(), &job, true).unwrap();
@@ -864,6 +939,7 @@ mod tests {
             platform_provider: Some("ses".into()),
             resend_ready: false,
             keep_sent: false,
+            open_image: None,
             platform_tenant: Some(tenant),
         };
         let id = Uuid::new_v4();

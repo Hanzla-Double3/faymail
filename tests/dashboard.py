@@ -312,6 +312,21 @@ def browse(page, view, a, box, reader, sender, base):
     view.show("mailbox-sent")
     page.get_by_role("button", name="Stop keeping copies").click()
     expect(page.get_by_role("button", name="Keep copies in Sent")).to_be_visible()
+    page.get_by_role("heading", name="Open tracking").scroll_into_view_if_needed()
+    view.show("mailbox-opens-off")
+    page.get_by_role("button", name="Turn on open tracking").click()
+    expect(page.get_by_role("button", name="Turn off open tracking")).to_be_visible()
+    assert sql(f"SELECT track_opens FROM mailboxes WHERE mailbox_id='{box}'") == "t"
+    page.get_by_role("heading", name="Open tracking").scroll_into_view_if_needed()
+    view.show("mailbox-opens-on")
+    page.set_viewport_size({"width": 390, "height": 780})
+    page.get_by_role("heading", name="Open tracking").scroll_into_view_if_needed()
+    view.show("mailbox-opens-on", size=(390, 780))
+    page.set_viewport_size({"width": 1280, "height": 820})
+    page.get_by_role("button", name="Turn off open tracking").click()
+    expect(page.get_by_role("button", name="Turn on open tracking")).to_be_visible()
+    view.go(f"#/admin/{tenant}/activity")
+    expect(page.get_by_text("Open tracking turned off")).to_be_visible()
     view.go(f"#/mail/{box}/inbox")
     page.get_by_role("link", name=re.compile("Invoice")).click()
     expect(page.get_by_text("Plain version")).to_be_visible()
@@ -423,7 +438,7 @@ def everything(page, view, tenant, box, send):
              "mailbox": admin + "mailboxes/" + box, "keys": admin + "keys", "sending": admin + "sending",
              "notifications": admin + "notifications", "activity": admin + "activity", "server": admin + "server", "people": admin + "people", "account": "#/account", "inbox": f"#/mail/{box}/inbox",
              "message": f"#/mail/{box}/inbox/2", "compose": f"#/mail/{box}/compose", "sent": f"#/mail/{box}/sent",
-             "job": f"#/mail/{box}/sent/{send}", "add-key": "#/signin"}
+             "job": f"#/mail/{box}/sent/{send}", "add-key": "#/signin", "send-page": admin + "sending/" + send}
     for size in [(1280, 820), (390, 780)]:
         for name, hash in pages.items():
             view.show(name, hash, size)
@@ -439,6 +454,7 @@ def checks():
     dig.write_text(dig.read_text().replace("_faymail.two.test.)", "_faymail.two.test.|_faymail.second.test.)"))
     os.environ["FAY_VAPID_SUBJECT"] = "mailto:ops@faymail.test"
     cli("migrate")
+    os.environ["FAY_PUBLIC_URL"] = f"http://127.0.0.1:{os.environ['FAY_API_PORT']}"
     procs = [sp.Popen([BIN, "receive"]), sp.Popen([BIN, "api"])]
     try:
         def up():
@@ -456,6 +472,7 @@ def checks():
         deliver(HTML)
         tenant = call(a, "GET", "me")["tenant_id"]
         base = f"http://127.0.0.1:{os.environ['FAY_API_PORT']}/"
+        assert call(a, "GET", "admin")["access"]["public_url"] == base[:-1]
         with sync_playwright() as p:
             browser = p.chromium.launch(executable_path=shutil.which("chromium") or shutil.which("google-chrome"))
             page = browser.new_page()
@@ -472,6 +489,9 @@ def checks():
                 sql("UPDATE notification_jobs SET status='exhausted',error='destination_unavailable',http_status=503,attempts=9 "
                     f"WHERE email_id=(SELECT email_id FROM mail WHERE mailbox_id='{box}' AND metadata->>'subject'='Build 0 finished')")
                 call(a, "POST", "admin/suppressions", {"address": "bounced@outside.test"})
+                # A tracked send, opened twice, and one recipient's delivery report.
+                sql(f"UPDATE sends SET open_image='{base}o/x.gif',opened_at=created_at+interval '3 minutes',"
+                    f"last_opened_at=created_at+interval '2 hours',opens=2 WHERE send_id='{send}'")
                 everything(page, view, tenant, box, send)
                 assert view.problems == [], view.problems
 

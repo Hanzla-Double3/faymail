@@ -264,6 +264,8 @@ pub(super) struct Settings {
     /// Keep copies of API sends in the Sent folder. Omitted keeps the current
     /// value, except that turning mail apps on turns copies on.
     keep_sent: Option<bool>,
+    /// Open tracking for HTML mail sent from this mailbox. Omitted keeps it.
+    track_opens: Option<bool>,
 }
 pub(super) async fn update(
     Admin(mut g): Admin,
@@ -274,10 +276,21 @@ pub(super) async fn update(
     if req.imap == Some(true) && app.site.imap.is_none() {
         return Err(IMAP_OFF);
     }
-    let (imap, receives, keep_sent): (bool, bool, bool) = sqlx::query_as(
+    if req.track_opens == Some(true) && !super::opens::available(&app) {
+        return Err(Error(StatusCode::CONFLICT, "open_tracking_unavailable"));
+    }
+    let before: bool = sqlx::query_scalar(
+        "SELECT track_opens FROM mailboxes WHERE tenant_id=$1 AND mailbox_id=$2",
+    )
+    .bind(g.tenant)
+    .bind(id)
+    .fetch_one(&mut *g.tx)
+    .await?;
+    let (imap, receives, keep_sent, track_opens): (bool, bool, bool, bool) = sqlx::query_as(
         "UPDATE mailboxes SET active=$1,quota_bytes=$2,imap=coalesce($5,imap),
-        keep_sent=coalesce($6,CASE WHEN $5 AND NOT imap THEN receives ELSE keep_sent END)
-        WHERE tenant_id=$3 AND mailbox_id=$4 RETURNING imap,receives,keep_sent",
+        keep_sent=coalesce($6,CASE WHEN $5 AND NOT imap THEN receives ELSE keep_sent END),
+        track_opens=coalesce($7,track_opens)
+        WHERE tenant_id=$3 AND mailbox_id=$4 RETURNING imap,receives,keep_sent,track_opens",
     )
     .bind(req.active)
     .bind(req.quota_bytes)
@@ -285,8 +298,23 @@ pub(super) async fn update(
     .bind(id)
     .bind(req.imap)
     .bind(req.keep_sent)
+    .bind(req.track_opens)
     .fetch_one(&mut *g.tx)
     .await?;
+    // Turning tracking on or off is its own entry in Activity.
+    if track_opens != before {
+        sqlx::query("INSERT INTO audit_events(tenant_id,actor,action,subject) VALUES($1,$2,$3,$4)")
+            .bind(g.tenant)
+            .bind(g.key)
+            .bind(if track_opens {
+                "mailbox.opens.on"
+            } else {
+                "mailbox.opens.off"
+            })
+            .bind(id.to_string())
+            .execute(&mut *g.tx)
+            .await?;
+    }
     // The transaction rolls back with the error.
     if !receives && (imap || keep_sent || req.quota_bytes.is_some()) {
         return Err(SEND_ONLY);
@@ -294,7 +322,8 @@ pub(super) async fn update(
     g.change(
         "mailbox.updated",
         id.to_string(),
-        json!({"mailbox_id":id,"active":req.active,"quota_bytes":req.quota_bytes,"imap":imap,"keep_sent":keep_sent}),
+        json!({"mailbox_id":id,"active":req.active,"quota_bytes":req.quota_bytes,"imap":imap,"keep_sent":keep_sent,
+            "track_opens":track_opens}),
     )
     .await
 }
