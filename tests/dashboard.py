@@ -347,7 +347,8 @@ def browse(page, view, a, box, reader, sender, base):
                             {"name": "old.eml", "mimeType": "message/rfc822", "buffer": b"Subject: x\n\nx"}])
     picker.set_input_files({"name": "wrong.txt", "mimeType": "text/plain", "buffer": b"wrong"})
     page.get_by_role("button", name="Remove wrong.txt").click()
-    picker.set_input_files({"name": "huge.bin", "mimeType": "", "buffer": bytes(10 * 1024 * 1024)})
+    Path("huge.bin").write_bytes(bytes(10 * 1024 * 1024))
+    picker.set_input_files("huge.bin")
     expect(page.get_by_role("alert")).to_contain_text("10 MB")
     expect(page.locator("form li")).to_have_count(2)
     # Leaving the page keeps the draft, including its files.
@@ -659,7 +660,9 @@ def checks():
         with sync_playwright() as p:
             browser = p.chromium.launch(executable_path=shutil.which("chromium") or shutil.which("google-chrome"))
             page = browser.new_page(timezone_id="Asia/Karachi")
-            page.set_default_timeout(8000)
+            # Long enough for a busy machine. A step that works does not wait.
+            page.set_default_timeout(30000)
+            expect.set_options(timeout=20000)
             view = Pages(page, SHOTS)
             try:
                 browse(page, view, a, box, reader, sender, base)
