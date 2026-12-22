@@ -2,6 +2,10 @@
 
 Each release's notes are on its [GitHub release](https://github.com/Hanzla-Double3/faymail/releases). This file records what those pages cannot.
 
+## 0.1.26
+
+One-click unsubscribe for bulk mail ([Phase 31](PHASES.md)): `"unsubscribe": true` on a send to one recipient. Adds migration 0030 and the public route `/u/{token}`, which a proxy in front of the API must pass through. The link needs `FAY_PUBLIC_URL`. Before 0.1.26, an `unsubscribed` suppression does not exist; after a rollback to 0.1.25 such an address is blocked for all mail until an admin unblocks it.
+
 ## 0.1.25
 
 Domain Connect ([Phase 30](PHASES.md)): one-click DNS setup at providers that have the operator's templates. Off unless `FAY_DOMAIN_CONNECT_ID` and `FAY_DOMAIN_CONNECT_KEY_FILE` are set, so upgrading changes nothing. No migration. See [Domain Connect](docs/domain-connect.md).
