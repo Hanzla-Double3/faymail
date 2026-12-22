@@ -202,7 +202,11 @@ pub async fn end_trials() -> Result<()> {
     sqlx::query("DELETE FROM platform_sessions WHERE expires_at<now()")
         .execute(&mut *tx)
         .await?;
-    sqlx::query("DELETE FROM email_tokens WHERE created_at<now()-interval '1 day'")
+    // By expiry, not age: links from `faymail invite` last a week.
+    sqlx::query("DELETE FROM email_tokens WHERE expires_at<now()-interval '1 day'")
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("DELETE FROM signup_invites WHERE expires_at<now()-interval '90 days'")
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;

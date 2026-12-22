@@ -1211,10 +1211,98 @@ def look(prefix=""):
     assert problems == [], problems
 
 
+def signup_invites():
+    """One address may sign up while sign-up is closed, and nobody can tell which."""
+    def command(*args, ok=True):
+        done = sp.run([BIN, "signup-invite", *args], env={**os.environ, "FAY_MODE": "saas", "FAY_PUBLIC_URL": PUBLIC}, capture_output=True, text=True)
+        assert (done.returncode == 0) == ok, done
+        return done.stdout.strip()
+
+    def create(address):
+        found = re.fullmatch(PUBLIC + r"/app#/invite/(fl_[0-9a-f]{64})", command("create", address))
+        return found.group(1), sql(f"SELECT invite_id FROM signup_invites WHERE email='{address.lower()}' ORDER BY created_at DESC LIMIT 1")
+
+    def ask(address, token=None, status=403):
+        # Each address may ask three times an hour and each client ten.
+        sql("DELETE FROM email_tokens")
+        body, res = api("POST", "signup", {"email": address, **({"invite": token} if token else {})}, status, {"X-Forwarded-For": f"203.0.113.{next(clients)}"})
+        return body, sorted(k for k in res.headers.keys() if k != "Date")
+
+    clients = iter(range(1, 250))
+    system = json.loads(cli("tenant-create", "System 38", "1000000"))["token"]
+    Path("answer").write_text(json.dumps(call(system, "POST", "admin/domains", {"domain": "system38.test"})["value"]) + "\n")
+    call(system, "POST", "admin/domains/system38.test/verify")
+    box = call(system, "POST", "admin/mailboxes", {"address": "hi@system38.test"})["mailbox_id"]
+    call(system, "PUT", "admin/relay", {"provider": "resend", "password": "synthetic"})
+    sender = call(system, "POST", "admin/keys", {"mailbox_id": box, "scope": "mail:send"})["token"]
+    sql("UPDATE platform_settings SET signups_open=false,trial_days=14")
+    proc = start(FAY_MODE="saas", FAY_PUBLIC_URL=PUBLIC, FAY_SYSTEM_SEND_KEY=sender)
+    try:
+        token, first = create("Guest@Invited.test")
+        assert token not in sql("SELECT string_agg(i::text,'') FROM signup_invites i")
+        closed = ask("someone@else.test")
+        assert closed[0] == {"error": "signups_closed"}
+        # Invited without the invite, made up, malformed, and for another address.
+        for address, used in [("guest@invited.test", None), ("guest@invited.test", "fl_" + "0" * 64), ("guest@invited.test", "x"),
+                              ("someone@else.test", token)]:
+            assert ask(address, used) == closed, address
+        ended, _ = create("late@invited.test")
+        sql("UPDATE signup_invites SET expires_at=now()-interval '1 second' WHERE email='late@invited.test'")
+        gone, gone_id = create("gone@invited.test")
+        command("revoke", gone_id)
+        command("revoke", gone_id, ok=False)
+        replaced, _ = create("twice@invited.test")
+        kept, _ = create("twice@invited.test")
+        assert ask("late@invited.test", ended) == ask("gone@invited.test", gone) == ask("twice@invited.test", replaced) == closed
+        assert sql("SELECT count(*) FROM sends WHERE recipients::text LIKE '%invited.test%'") == "0"
+
+        # Revoked or expired after the email went out: the link makes no account.
+        for change in ["revoked_at=now()", "expires_at=now()-interval '1 second'"]:
+            ask("twice@invited.test", kept, 202)
+            late = link("twice@invited.test", "join")
+            sql(f"UPDATE signup_invites SET {change} WHERE email='twice@invited.test'")
+            api("POST", "signup/complete", {"token": late, "name": "No", "password": "a long enough phrase"}, 410)
+            sql("UPDATE signup_invites SET revoked_at=NULL,expires_at=now()+interval '1 day' WHERE email='twice@invited.test'")
+
+        from playwright.sync_api import sync_playwright
+        with sync_playwright() as p:
+            browser = p.chromium.launch(executable_path=shutil.which("chromium") or shutil.which("google-chrome"))
+            page = browser.new_page()
+            page.goto(f"http://127.0.0.1:{os.environ['FAY_API_PORT']}/app#/invite/{token}")
+            page.get_by_label("Your email").fill("someone@else.test")
+            page.get_by_role("button", name="Continue").click()
+            page.get_by_text("This invite does not work for that address").wait_for()
+            if SHOTS:
+                page.screenshot(path=f"{SHOTS}/signup-invite.png")
+            page.get_by_label("Your email").fill("guest@invited.test")
+            page.get_by_role("button", name="Continue").click()
+            page.get_by_text("Check your inbox").wait_for()
+            browser.close()
+        joined = api("POST", "signup/complete", {"token": link("guest@invited.test", "join"), "name": "Guest", "password": "a long enough phrase"})[0]
+        tenant = joined["tenant_id"]
+        assert sql(f"SELECT plan||' '||(trial_ends_at>now()+interval '13 days') FROM tenants WHERE tenant_id='{tenant}'") == "trial true"
+        assert sql(f"SELECT subject FROM audit_events WHERE tenant_id='{tenant}' AND action='tenant.invite_used'") == first
+        # Used once, also when the account is gone again.
+        assert ask("guest@invited.test", token) == closed
+        sql(f"UPDATE tenants SET owner_email=NULL WHERE tenant_id='{tenant}'")
+        assert ask("guest@invited.test", token) == closed
+        shown = command("list")
+        assert f"{first} guest@invited.test used" in shown and tenant in shown and f"{gone_id} gone@invited.test revoked" in shown, shown
+        assert "late@invited.test expired" in shown and "twice@invited.test waiting" in shown and "fl_" not in shown, shown
+        command("revoke", first, ok=False)
+        command("create", "not an address", ok=False)
+        assert api("GET", "info")[0]["signups_open"] is False
+    finally:
+        proc.terminate()
+        proc.wait()
+    print("PASS an invite lets one address sign up once while sign-up is closed, and every other answer is the same")
+
+
 def checks():
     cli("migrate")
     exercise()
     public_pages()
+    signup_invites()
 
 
 if __name__ == "__main__":

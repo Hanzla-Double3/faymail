@@ -210,8 +210,9 @@ fn main() -> Result<()> {
                     [cmd,action,id] if cmd=="platform-key" && action=="revoke" => db::platform_key(Some(id.parse()?)).await,
                     [cmd] if cmd=="storage-check" => storage::check().await,
                     [cmd, rest @ ..] if cmd=="invite" => api::invite(rest).await,
+                    [cmd, rest @ ..] if cmd=="signup-invite" => api::signup_invite(rest).await,
                     [cmd, rest @ ..] if cmd=="domain-connect" => domain_connect::command(rest),
-                    _ => bail!("usage: faymail routes [file.toml] | serve | migrate | tenant-create NAME BYTES | admin-key TENANT_ID | routes-db | receive | relays | send-worker | notify-worker | import-worker | cleanup | maintain | verify | after-restore | api | imap | health | storage-check | platform-key [revoke ID] | invite EMAIL [--operator] [--tenant ID]... [--print] | domain-connect templates|key | mcp --url URL"),
+                    _ => bail!("usage: faymail routes [file.toml] | serve | migrate | tenant-create NAME BYTES | admin-key TENANT_ID | routes-db | receive | relays | send-worker | notify-worker | import-worker | cleanup | maintain | verify | after-restore | api | imap | health | storage-check | platform-key [revoke ID] | invite EMAIL [--operator] [--tenant ID]... [--print] | signup-invite create EMAIL|list|revoke ID | domain-connect templates|key | mcp --url URL"),
                 }
             })
         }

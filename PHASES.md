@@ -387,6 +387,17 @@ Mail apps can file mail into folders, and copies of what the API sends can be ke
 
 **Evidence** — The [IMAP suite](tests/imap.py), with local and S3 storage, lists the special-use folders, creates nested folders and refuses clashes and bad names, checks STATUS, LIST patterns and LSUB, copies with COPYUID and counts the storage, keeps copies out of the API and its events, moves with the date and flags kept and EXPUNGE in both sessions, appends with flags and a date, expunges inside one folder, refuses APPEND and COPY past the quota with nothing left behind, renames a folder with its children and contents, protects special folders, and returns storage when a folder is deleted. The [sending suite](tests/sending.py) checks that nothing is copied while copies are off, that an accepted send is copied once with Cc and HTML and no provider headers, stays out of the INBOX, and is skipped when storage is full. The IMAP suite also creates, renames and protects folders over the API with names mail apps read, moves a message with a new ID while an IMAP session gets its EXPUNGE, marks it read and unread, deletes only from Trash, moves in a full mailbox from the API and over IMAP, and empties Trash of mail older than 30 days. The [dashboard suite](tests/dashboard.py) opens folders from the sidebar with the open one marked, reads a message and marks it unread, moves it, deletes it to Trash and for good, creates, renames and deletes a folder, uses the menu on a phone-sized screen, and turns sent copies on and off. Unit tests cover the folder name rules, modified UTF-7, the new commands and dates, and uploads that end in a line break. Real mail clients are still to be tested.
 
+## Phase 38 · Sign-up invites · Complete locally
+
+The operator of a hosted service can let one person sign up before it opens to everyone, for example to try the real sign-up.
+
+- `faymail signup-invite create EMAIL` prints a link once; `list` shows every invite with its state and the account it made; `revoke ID` ends one. There is no route or console page for it. A new invite for an address replaces its earlier one.
+- The invite works for that exact address, for one account, within 7 days. The database keeps a digest. The person types the address on `/app#/invite/…` and then goes through the same email, password page, trial and limits as everyone else.
+- It is checked when the link is requested and again when the account is made. A wrong, used, expired or revoked invite and another address all get `signups_closed`, the answer without an invite, so nobody can learn who is invited.
+- Migration 0036 adds a table that the runtime role cannot read. The new account's audit log records the invite. Invites are deleted 90 days after they expire.
+
+**Evidence** — The [hosted suite](tests/saas.py) signs up with an invite while sign-up is closed, compares the answers for no invite, a made-up one, another address, used twice, expired, revoked and replaced ones, revokes one after its email went out, and opens the page in a browser.
+
 ## Phase 37 · Replies only · Complete locally
 
 A key for an AI assistant that can answer the people who write, and nobody else. Anyone can send mail to a mailbox, and a hostile message could otherwise trick an assistant into passing on what it has read.

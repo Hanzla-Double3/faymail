@@ -330,6 +330,26 @@ function twoFactorSection(key, me) {
   return section("Two-step sign-in", `After your password, enter a code we email to ${me.recovery_email ?? me.email}. It protects dashboard sign-in only: mail apps keep using your password.`, body);
 }
 
+/** An operator's invite, for the one address it names: the normal sign-up while it is closed to others. */
+function inviteView(token) {
+  const page = centered(brand("Create your account"),
+    h("p", { class: "mb-6 text-muted" }, "Enter the email address you were invited with. We send it a link to finish and choose a password."),
+    form({ wide: true, action: "Continue",
+      fields: [field({ label: "Your email", name: "email", type: "email", required: true, autocomplete: "email" })],
+      save: async ({ email }) => {
+        try {
+          await request(null, "POST", "signup", { body: { email: email.trim(), invite: token } });
+        } catch (e) {
+          throw e.code === "signups_closed" ? new ApiError(403, "invite_refused") : e;
+        }
+        const sent = h("div", { tabindex: "-1" }, brand("Check your inbox"),
+          h("p", { class: "text-muted" }, "We sent a link to ", h("strong", { class: "font-medium text-ink" }, email.trim()), ". It works once, within an hour."));
+        page.replaceWith(centered(sent));
+        sent.focus();
+      } }));
+  return page;
+}
+
 /** The link from a sign-up email: name the account and choose a password, or confirm an existing one. */
 async function joinView(token) {
   let email, has_password;
@@ -462,6 +482,14 @@ async function render() {
     root.replaceChildren(node);
     document.title = `Create your account · ${info.name}`;
     return node.querySelector("input:not([hidden])")?.focus();
+  }
+  if (area === "invite" && owner) {
+    current?.stop?.();
+    current = null;
+    const node = inviteView(owner);
+    root.replaceChildren(node);
+    document.title = `Create your account · ${info.name}`;
+    return node.querySelector("input")?.focus();
   }
   if ((area === "password" && owner) || area === "forgot") {
     current?.stop?.();
