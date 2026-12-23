@@ -48,6 +48,8 @@ services:
       FAY_PRODUCT_NAME:
       FAY_SYSTEM_SEND_KEY:
       FAY_KEY_SIGNIN:
+      FAY_FORWARD_DAILY:
+      FAY_RECOVERY_BYTES:
       # The public pages of hosted mode.
       FAY_INDEX:
       FAY_OWNER_NAME:

@@ -647,7 +647,8 @@ struct Job {
 /// What became of one message for one target.
 enum Next {
     Done,
-    Sent(Uuid),
+    /// Recorded together with the send.
+    Sent,
     Kept(&'static str),
     /// Over a limit, or sending is not possible now.
     Wait(&'static str),
@@ -682,15 +683,15 @@ async fn step(app: &App) -> anyhow::Result<bool> {
         return Ok(true);
     };
     let next = decide(app, tenant, target, object, &job).await?;
-    let mut tx = db::begin(&app.pool, tenant).await?;
-    let (state, reason, send) = match next {
-        Next::Done => ("done", None, None),
-        Next::Sent(id) => ("sent", None, Some(id)),
-        Next::Kept(why) => ("kept", Some(why), None),
-        Next::Wait(why) => ("waiting", Some(why), None),
+    let (state, reason) = match next {
+        Next::Done => ("done", None),
+        Next::Sent => return Ok(true),
+        Next::Kept(why) => ("kept", Some(why)),
+        Next::Wait(why) => ("waiting", Some(why)),
     };
+    let mut tx = db::begin(&app.pool, tenant).await?;
     sqlx::query(
-        "UPDATE forward_jobs SET state=$4,reason=$5,send_id=coalesce($6,send_id),lease_expires_at=NULL,
+        "UPDATE forward_jobs SET state=$4,reason=$5,lease_expires_at=NULL,
         next_attempt_at=clock_timestamp()+interval '10 minutes'
         WHERE tenant_id=$1 AND target_id=$2 AND object_id=$3 AND state='waiting'",
     )
@@ -699,7 +700,6 @@ async fn step(app: &App) -> anyhow::Result<bool> {
     .bind(object)
     .bind(state)
     .bind(reason)
-    .bind(send)
     .execute(&mut *tx)
     .await?;
     // Once a day for a mailbox, however much mail is waiting.
@@ -795,7 +795,7 @@ async fn decide(
         stop,
     };
     match send::forward(app, forward).await {
-        Ok(id) => Ok(Next::Sent(id)),
+        Ok(_) => Ok(Next::Sent),
         Err(Error(StatusCode::INTERNAL_SERVER_ERROR, e)) => anyhow::bail!("not queued: {e}"),
         Err(Error(_, "recipient_suppressed")) => Ok(Next::Kept("recipient_suppressed")),
         Err(Error(_, e)) => Ok(Next::Wait(e)),

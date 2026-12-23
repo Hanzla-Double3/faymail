@@ -92,6 +92,15 @@ const ERRORS = {
   import_preset_unavailable: "That provider cannot be used with an app password yet.",
   import_checks_limited: "Too many sign-in attempts this hour. Wait a while, then try again.",
   import_message_unavailable: "The old server did not hand this message over. Try again later, or open it in the old provider.",
+  outside_forwarding_off: "Forwarding to addresses outside this account is switched off. Whoever runs this server can allow it for your account.",
+  forwarding_unavailable: "Forwarding outside this account is not set up on this server yet. Ask whoever runs it.",
+  forwarding_loop: "That mailbox already forwards here, so mail would go round in a circle.",
+  address_declined: "That address asked never to be asked again. Only whoever runs this server can change that, when the person asks for it.",
+  asked_today: "That address was already asked in the last 24 hours. Try again tomorrow.",
+  too_many_confirmations: "This account sent as many confirmation emails as it may in 24 hours. Try again tomorrow.",
+  too_many_targets: "This mailbox forwards to as many addresses as it can. Remove one first.",
+  no_such_mailbox: "No mailbox in this account receives mail at that address.",
+  already_active: "Forwarding to that address is already on.",
   folder_not_found: "That folder no longer exists.",
   not_in_trash: "Move the message to Trash first.",
   address_taken: "A mailbox or alias already uses that address.",
@@ -389,6 +398,8 @@ const REASONS = {
   subscription_expired: "The browser's subscription expired", push_rejected: "The push service refused the event",
   push_not_configured: "Push is not set up on this server", connection_failed: "Could not connect", timeout: "No answer in time",
   internal_error: "FayMail had an internal error",
+  forward_stopped: "Forwarding to this address was stopped or paused before it was sent", deleted: "The message was deleted before it was forwarded",
+  too_late: "It waited longer than a day, so it was not forwarded",
 };
 export const reason = (code) => code ? REASONS[code] ?? code.replaceAll("_", " ") : "";
 

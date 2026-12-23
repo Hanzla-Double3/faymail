@@ -585,6 +585,17 @@ pub(super) async fn forward(app: &App, f: Forward<'_>) -> Result<Uuid, Error> {
     .bind(f.stop)
     .execute(&mut *g.tx)
     .await?;
+    // Together with the send, or its first event could come before this.
+    sqlx::query(
+        "UPDATE forward_jobs SET state='sent',reason=NULL,send_id=$4,lease_expires_at=NULL
+        WHERE tenant_id=$1 AND target_id=$2 AND object_id=$3 AND state='waiting'",
+    )
+    .bind(f.tenant)
+    .bind(f.target)
+    .bind(f.object)
+    .bind(id)
+    .execute(&mut *g.tx)
+    .await?;
     g.tx.commit().await?;
     Ok(id)
 }

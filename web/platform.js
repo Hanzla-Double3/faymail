@@ -1,6 +1,7 @@
 // The platform console: every tenant's plan and limits, and sign-up settings.
 // Platform keys reach no mail and no tenant settings beyond these.
 import { badge, bytes, confirm, field, form, h, on, page, request, section, seen, table, toast, when } from "./ui.js";
+import { declinedSection, outsideSwitch } from "./forwarding.js";
 import { overview } from "./overview.js";
 import { providerName, providerSection, reportsSection, serverCard } from "./providers.js";
 
@@ -99,6 +100,7 @@ function tenant(t, call, base, reload, sent) {
       save: ({ owner_email }) => save({ owner_email: owner_email.trim().toLowerCase() }, "Owner email saved") })),
     sending(t, save),
     provider(t, call, reload, sent),
+    outsideSwitch(t, sent.forward_outside, { call, reload }),
     t.suspended_at
       ? section("Suspended", ["Since ", when(t.suspended_at, true), ". Mail still arrives within the storage limit, but its keys, sessions and IMAP do not work."],
         h("button", { class: "btn btn-primary", onclick: () => save({ suspended: false }, "Suspension lifted").catch((e) => toast(e.message)) }, "Lift suspension"))
@@ -240,8 +242,8 @@ function toggle(name, label, text, checked) {
 
 /** What the server runs on. Set in its environment, so read-only here. */
 async function settings(key, _, { reload, info }) {
-  const [s, server, people] = await Promise.all([request(key, "GET", "platform/settings"), request(key, "GET", "platform/server"),
-    request(key, "GET", "platform/identities")]);
+  const [s, server, people, { declined }] = await Promise.all([request(key, "GET", "platform/settings"), request(key, "GET", "platform/server"),
+    request(key, "GET", "platform/identities"), request(key, "GET", "platform/forwarding/declined")]);
   const hosted = info.mode === "saas";
   const group = (title, text, fields) => h("fieldset", { class: "space-y-4" },
     h("legend", { class: "mb-1 text-base font-semibold" }, title), text && h("p", { class: "text-muted" }, text), fields);
@@ -262,6 +264,7 @@ async function settings(key, _, { reload, info }) {
             reload();
           } catch (e) { toast(e.message); }
         } }, "Reset two-step")]), "Nobody yet."))),
+    h("div", { class: "mb-10" }, declinedSection(key, declined, reload)),
     !hosted && h("p", { class: "notice mb-8 max-w-2xl" }, "This server runs self-hosted, so sign-up is off. Set FAY_MODE=saas to show the product page and let people sign up. The allowances below still apply when you put a tenant on Trial or Free."),
     form({ action: "Save settings", wide: true, fields: [h("div", { class: "grid max-w-3xl gap-10 md:grid-cols-2" },
       hosted && h("div", { class: "md:col-span-2" }, toggle("signups_open", "Allow sign-up", "Anyone with an email address can create an account from the product page.", s.signups_open)),

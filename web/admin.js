@@ -5,6 +5,7 @@ import {
 import { prompt, records } from "./assist.js";
 import { providerName, providerSection, relayStatus, reportsSection, serverCard } from "./providers.js";
 import { importPage, importSection } from "./imports.js";
+import { forwarding, forwardSection } from "./forwarding.js";
 
 const MB = 1048576;
 const live = (k) => !k.revoked_at && (!k.expires_at || new Date(k.expires_at) > new Date());
@@ -248,7 +249,8 @@ async function mailboxes(key, [id, sub, importId], { reload, signIn }) {
   const box = id && d.mailboxes.find((m) => m.mailbox_id === id);
   const imports = box?.receives && d.access?.imports;
   if (box && sub === "import" && imports) return importPage(key, box, { base, call }, importId);
-  if (box) return mailbox(key, box, d, { base, call, change, signIn }, imports && await importSection(box, { base, call }).catch(() => null));
+  if (box) return mailbox(key, box, d, { base, call, change, signIn }, imports && await importSection(box, { base, call }).catch(() => null),
+    box.receives && await forwarding(box, { call }).catch(() => null));
   const verified = d.domains.filter((x) => x.verified_at);
   const held = new Map(d.recovery.map((r) => [r.mailbox_id, r.messages]));
   const storage = field({ label: "Storage limit in MB (optional)", name: "mb", type: "number", min: "0.01", step: "any", hint: "Leave empty to share the tenant limit." });
@@ -278,7 +280,7 @@ async function mailboxes(key, [id, sub, importId], { reload, signIn }) {
       : h("p", { class: "text-muted" }, "First ", h("a", { href: base + "domains" }, "add and verify a domain"), "."))) };
 }
 
-function mailbox(key, box, d, { base, call, change, signIn }, imported) {
+function mailbox(key, box, d, { base, call, change, signIn }, imported, forwards) {
   const path = "/mailboxes/" + box.mailbox_id;
   const held = d.recovery.find((r) => r.mailbox_id === box.mailbox_id);
   const hook = d.webhooks.find((w) => w.mailbox_id === box.mailbox_id);
@@ -322,6 +324,7 @@ function mailbox(key, box, d, { base, call, change, signIn }, imported) {
         toast(r.remaining ? `${r.released} released, ${r.remaining} still held. Check the limits.` : `${r.released} released`);
       })),
     aliasSection(box, d, { base, change }),
+    forwards && forwardSection(box, forwards, { change }),
     section("Notifications", "Tell an app or device that new mail arrived. Events contain identifiers only, never mail content.",
       form({ action: "Save notifications", fields: [h("fieldset", { class: "space-y-3" }, h("legend", { class: "sr-only" }, "How to notify"),
         choice("off", "Off", "Clients check for new mail themselves."),
@@ -772,6 +775,10 @@ const ACTIONS = {
   "suppression.added": "Address blocked", "suppression.removed": "Address unblocked", "tenant.quota": "Storage limit changed", "tenant.sending": "Daily limit changed",
   "budget.changed": "Budget packs changed", "mailbox.opens.on": "Open tracking turned on", "mailbox.opens.off": "Open tracking turned off", "suppression.unsubscribed": "Recipient unsubscribed",
   "send.cancelled": "Message cancelled",
+  "forward.added": "Forwarding address added", "forward.removed": "Forwarding address removed", "forward.resumed": "Forwarding started again",
+  "forward.confirmed": "Forwarding confirmed", "forward.stopped": "Forwarding stopped", "forward.paused": "Forwarding paused after a bounce or spam report",
+  "forward.keep_on": "Forwarded mail also stays", "forward.keep_off": "Forwarded mail no longer stays",
+  "forward.outside_on": "Forwarding outside the account allowed", "forward.outside_off": "Forwarding outside the account switched off",
   "alias.created": "Address added", "alias.removed": "Address removed", "domain.catch_all_on": "Catch-all turned on", "domain.catch_all_off": "Catch-all turned off",
   "import.started": "Import started", "import.finishing": "Import finishing", "import.finished": "Import finished",
   "import.cancelled": "Import cancelled", "import.secret_deleted": "Import password deleted", "import.password_changed": "Import password changed",
@@ -780,10 +787,10 @@ async function activity(key, _, { reload }) {
   const { call } = context(key, reload), d = await call("GET", "");
   const prefix = new Map(d.keys.map((k) => [k.key_id, k.prefix]));
   const person = new Map((d.members ?? []).flatMap((p) => p.key_ids.map((id) => [id, p.email])));
-  const subject = (a) => d.mailboxes.find((m) => m.mailbox_id === a.subject)?.address ?? (prefix.has(a.subject) ? prefix.get(a.subject) + "…" : a.action.startsWith("tenant.") || a.action.startsWith("platform.") ? "" : a.subject);
+  const subject = (a) => d.mailboxes.find((m) => m.mailbox_id === a.subject)?.address ?? (prefix.has(a.subject) ? prefix.get(a.subject) + "…" : /^(tenant|platform)\.|^forward\.outside/.test(a.action) ? "" : a.subject);
   return { node: page("Activity", h("p", { class: "-mt-5 mb-6 text-muted" }, "The last 50 changes to this tenant."),
     table(["Change", "Subject", "By", "When"], d.audit.map((a) => [ACTIONS[a.action] ?? a.action, h("span", { class: "break-all" }, subject(a)),
-      a.actor ? (person.has(a.actor) ? h("span", { class: "break-all" }, person.get(a.actor)) : h("span", { class: "code" }, (prefix.get(a.actor) ?? "Unknown") + "…")) : a.action === "suppression.unsubscribed" ? "The recipient" : "Operator", when(a.occurred_at)]), "No changes yet.")) };
+      a.actor ? (person.has(a.actor) ? h("span", { class: "break-all" }, person.get(a.actor)) : h("span", { class: "code" }, (prefix.get(a.actor) ?? "Unknown") + "…")) : ["suppression.unsubscribed", "forward.confirmed", "forward.stopped"].includes(a.action) ? "The recipient" : a.action === "forward.paused" ? "FayMail" : "Operator", when(a.occurred_at)]), "No changes yet.")) };
 }
 
 /** Self-hosted only: what this server runs, and the commands that apply changes. */

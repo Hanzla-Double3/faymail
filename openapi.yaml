@@ -80,6 +80,32 @@ paths:
       responses:
         "200": {description: Unsubscribed, content: {text/html: {}}}
         "404": {description: The link does not work, content: {text/html: {}}}
+  /f/{token}:
+    parameters:
+      - {name: token, in: path, required: true, schema: {type: string, maxLength: 60}}
+    get:
+      tags: [admin]
+      summary: The page behind a forwarding link
+      description: An HTML page for the person an outside forwarding address belongs to. It shows how the forwarding stands. Opening it changes nothing.
+      security: []
+      responses:
+        "200": {description: The page, content: {text/html: {}}}
+        "404": {description: The link does not work, content: {text/html: {}}}
+    post:
+      tags: [admin]
+      summary: Confirm, stop or decline forwarding
+      description: |
+        Where the page's buttons post `action`. `block` stops it and never lets an account on this
+        server ask the address again. Mail apps post `List-Unsubscribe=One-Click` (RFC 8058) to the
+        same address, which stops the forwarding.
+      security: []
+      requestBody:
+        content:
+          application/x-www-form-urlencoded:
+            schema: {type: object, properties: {action: {enum: [confirm, stop, block], default: stop}}}
+      responses:
+        "200": {description: How it stands now, content: {text/html: {}}}
+        "404": {description: The link does not work, content: {text/html: {}}}
   /mcp:
     post:
       tags: [mcp]
@@ -820,6 +846,61 @@ paths:
                 imap: {type: boolean, description: "Allow IMAP for this mailbox. Omitted keeps the current value. 409 imap_not_enabled when the server offers no IMAP; 409 send_only_mailbox, also for a storage limit, on a send-only address."}
                 track_opens: {type: boolean, description: "Add a 1×1 image to HTML API sends to count when they are opened. Off for new mailboxes. Omitted keeps the current value. 409 open_tracking_unavailable when the server has no public URL."}
                 keep_sent: {type: boolean, description: "Store a copy of each accepted API send in the Sent folder. Copies count toward storage and are skipped when it is full. Omitted keeps the current value, except that turning IMAP on turns copies on. 409 send_only_mailbox on a send-only address."}
+      responses: *read
+  /v1/admin/mailboxes/{id}/forwarding:
+    parameters: *uuid
+    get:
+      tags: [admin]
+      summary: Where a mailbox's mail is forwarded
+      description: |
+        `keep` says whether a copy of forwarded mail stays. Each of the `targets` has a `state`:
+        `asked` (waits for the confirmation; `expired` after 7 days), `active`, `paused` (`reason`
+        bounced, complained or operator) or `stopped` by the recipient (`reason` stopped or
+        blocked). `inside` targets are mailboxes of the same account. `outside.available` says
+        whether other addresses can be added; if not, `outside.reason` is operator, public_url or
+        edge_hostname. `sent_today` counts toward `daily_limit`, `waiting` counts messages over a
+        limit, and `not_forwarded` counts by reason those of the last 7 days that stayed.
+      responses: *read
+    put:
+      tags: [admin]
+      summary: Choose whether forwarded mail also stays
+      description: Without a copy, new mail moves to Trash once every target has it. Mail already in the mailbox is not touched, and mail that any target did not get stays. The account's owner is emailed when it is turned off.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {type: object, additionalProperties: false, required: [keep], properties: {keep: {type: boolean}}}
+      responses: *read
+  /v1/admin/mailboxes/{id}/forwarding/targets:
+    parameters: *uuid
+    post:
+      tags: [admin]
+      summary: Forward new mail to another address
+      description: |
+        A mailbox of the same account gets mail at once. Any other address is emailed a link and
+        gets nothing until it confirms. At most 5 per mailbox. The account's owner is emailed.
+        403 outside_forwarding_off when the operator does not allow outside addresses;
+        409 no_such_mailbox, forwarding_loop, address_declined, too_many_targets, already_exists,
+        mailbox_sends_only or forwarding_unavailable (the server has no public URL or edge name);
+        429 asked_today or too_many_confirmations (10 a day for an account).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {type: object, additionalProperties: false, required: [address], properties: {address: {type: string, format: email}}}
+      responses: *read
+  /v1/admin/forwarding/{id}:
+    parameters: *uuid
+    delete:
+      tags: [admin]
+      summary: Remove a forwarding address
+      responses: *read
+  /v1/admin/forwarding/{id}/again:
+    parameters: *uuid
+    post:
+      tags: [admin]
+      summary: Start a forwarding address again
+      description: One paused after a bounce goes on at once. Any other outside address is asked to confirm again, at most once a day. 409 already_active or address_declined.
       responses: *read
   /v1/admin/mailboxes/{id}/recover:
     parameters: *uuid
@@ -1688,6 +1769,35 @@ paths:
         content:
           application/json:
             schema: *callback
+      responses: *read
+  /v1/platform/tenants/{id}/forwarding:
+    parameters: *uuid
+    put:
+      tags: [platform]
+      summary: Allow or refuse forwarding outside the account
+      description: Allowed by default when self-hosted, refused when hosted. Refusing pauses the tenant's outside addresses at once, including queued mail; allowing resumes them. `forward_outside` in GET /v1/platform/tenants/{id}/sending shows the current value.
+      security: [{key: []}, {session: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {type: object, additionalProperties: false, required: [outside], properties: {outside: {type: boolean}}}
+      responses: *read
+  /v1/platform/forwarding/declined:
+    get:
+      tags: [platform]
+      summary: Addresses that asked never to be asked again
+      description: The newest 1,000. No account on this server can ask them to confirm forwarding.
+      security: [{key: []}, {session: []}]
+      responses: *read
+  /v1/platform/forwarding/declined/{address}:
+    parameters:
+      - {name: address, in: path, required: true, schema: {type: string, format: email}}
+    delete:
+      tags: [platform]
+      summary: Let an address be asked again
+      description: Its stopped forwards stay stopped until it confirms again.
+      security: [{key: []}, {session: []}]
       responses: *read
   /v1/platform/server:
     get:
