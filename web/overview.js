@@ -123,9 +123,15 @@ function plot({ title, series, time }, days) {
       event.preventDefault();
       choose(Math.max(0, Math.min(days.length - 1, next)));
     });
-    node.querySelector("svg")?.remove();
+    // A new width replaces the chart. Whoever reads it by keyboard stays on their day.
+    const old = node.querySelector("svg"), reading = old && old === document.activeElement, day = chosen;
+    old?.remove();
     node.prepend(drawing);
     choose(null);
+    if (reading) {
+      drawing.focus();
+      choose(day);
+    }
   }
 
   const watch = new ResizeObserver(([entry]) => {

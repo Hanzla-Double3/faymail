@@ -7,6 +7,8 @@ Each release's notes are on its [GitHub release](https://github.com/Hanzla-Doubl
 - Auto-forward: an outside address that confirmed for one mailbox of an account can be asked for another one at once, so one person can take the mail of several mailboxes the same day. Each mailbox still needs its own confirmation, an address that has not confirmed is still asked once a day, and one that declined is never asked. The refusals `asked_today` and `too_many_confirmations` say when to try again (`again_at`, `Retry-After`).
 - Domains page: an MX record that uses another name of this server, with no address elsewhere, counts as found.
 
+- The operator's charts keep the keyboard focus and the chosen day when the window changes size.
+
 No migration and no new settings.
 
 ## 0.1.36

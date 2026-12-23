@@ -831,6 +831,12 @@ def operator_overview(page, view, tenant, a, box, base):
     expect(tip).to_contain_text(f"{accepted}Accepted")
     if SHOTS:
         page.screenshot(path=f"{SHOTS}/operator-tip-1280.png")
+    # A new width draws the chart again. The reader keeps the focus and the day.
+    wide = sends.bounding_box()["width"]
+    page.set_viewport_size({"width": 1100, "height": 820})
+    expect(sends).not_to_have_attribute("width", str(int(wide)))
+    expect(sends).to_be_focused()
+    expect(tip).to_contain_text(f"{accepted}Accepted")
     page.keyboard.press("Escape")
     expect(tip).to_have_count(0)
     area = sends.bounding_box()
