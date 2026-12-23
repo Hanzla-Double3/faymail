@@ -18,6 +18,7 @@ mod send;
 mod ses_sync;
 mod session;
 mod signup;
+mod signup_invite;
 pub mod submission;
 mod two_factor;
 mod unsubscribe;
@@ -33,6 +34,7 @@ use axum::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+pub use signup_invite::signup_invite;
 use sqlx::PgPool;
 use std::{
     env,

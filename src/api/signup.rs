@@ -128,6 +128,8 @@ pub(super) async fn public_info(app: &App) -> Result<Value, sqlx::Error> {
 #[serde(deny_unknown_fields)]
 pub(super) struct Address {
     email: String,
+    /// From `faymail signup-invite`: lets this address in while sign-up is closed.
+    invite: Option<String>,
 }
 
 /// Sends a sign-up link. The answer does not reveal whether an account exists.
@@ -139,10 +141,13 @@ pub(super) async fn sign_up(
     let url = hosted(&app)?.to_string();
     let address = email(&req.email).ok_or(INVALID)?;
     throttle(client)?;
+    // A malformed invite is answered like a wrong one.
+    let invite = req.invite.and_then(|token| token_digest(&token).ok());
     let (token, digest) = new_token();
-    let status: String = sqlx::query_scalar("SELECT fay_email_token($1,$2,'signup')")
+    let status: String = sqlx::query_scalar("SELECT fay_signup_token($1,$2,$3)")
         .bind(&address)
         .bind(&digest)
+        .bind(invite)
         .fetch_one(&app.pool)
         .await?;
     let name = &app.site.name;

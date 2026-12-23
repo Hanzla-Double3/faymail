@@ -106,6 +106,7 @@ const ERRORS = {
   managed_by_operator: "The service manages this setting. Ask the service for a change.",
   plan_limit_reached: "Your plan does not allow more of these. Ask the service for a higher limit.",
   signups_closed: "Sign-ups are closed right now.",
+  invite_refused: "This invite does not work for that address, or it is no longer valid.",
   system_mail_unavailable: "This server cannot send email right now. Try again later.",
   too_many_links: "Too many links were requested. Try again in an hour.",
   wrong_password: "Wrong email or password.",

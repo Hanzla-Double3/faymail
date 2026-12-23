@@ -34,7 +34,7 @@ pub async fn runtime() -> Result<PgPool> {
     );
     // Platform tables are reached only through functions, schema_support only by the owner.
     let sealed: bool = sqlx::query_scalar("SELECT NOT bool_or(has_table_privilege(tbl,'SELECT,INSERT,UPDATE,DELETE'))
-        FROM unnest(ARRAY['platform_settings','email_tokens','platform_keys','platform_sessions','schema_support','deleted_tenants','platform_relay','ses_cleanup','resend_cleanup','identities','sign_in_codes','backup_codes','daily_counts']) tbl")
+        FROM unnest(ARRAY['platform_settings','email_tokens','platform_keys','platform_sessions','schema_support','deleted_tenants','platform_relay','ses_cleanup','resend_cleanup','identities','sign_in_codes','backup_codes','daily_counts','signup_invites']) tbl")
         .fetch_one(&pool).await?;
     ensure!(
         sealed,
@@ -117,7 +117,7 @@ pub async fn migrate() -> Result<()> {
         GRANT EXECUTE ON FUNCTION fay_route(text),fay_promote(uuid,uuid,uuid),fay_claim_send(),fay_claim_notification(),fay_pending_notices(),
             fay_platform_auth(uuid,bytea),fay_platform_session(uuid,bytea,boolean),fay_platform_settings(),
             fay_platform_configure(jsonb),fay_platform_tenants(),fay_platform_update(uuid,jsonb),
-            fay_email_token(text,bytea,text),fay_sign_up(bytea,uuid,text),fay_sign_in(bytea),
+            fay_email_token(text,bytea,text),fay_signup_token(text,bytea,bytea),fay_sign_up(bytea,uuid,text),fay_sign_in(bytea),
             fay_trial_notices(),fay_trial_noticed(uuid,smallint),fay_pause_notices(),
             fay_pause_noticed(uuid,smallint,timestamptz),fay_deleted_notices(),fay_deleted_noticed(uuid),
             fay_daily_limit(uuid),fay_hold_senders(),fay_hold_notices(),fay_hold_noticed(uuid,timestamptz),

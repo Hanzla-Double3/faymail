@@ -1259,9 +1259,11 @@ paths:
       description: |
         Always 202 for a valid address, so the answer does not reveal whether an account exists.
         An existing owner gets a notice instead of a link. Three links per address and hour,
-        ten requests per client address and hour.
+        ten requests per client address and hour. While sign-up is closed, everyone gets
+        403 signups_closed except the one address that `invite` was made for. A wrong, used,
+        expired or revoked invite, or another address, gets the same answer as no invite.
       security: []
-      requestBody: &email
+      requestBody:
         required: true
         content:
           application/json:
@@ -1271,6 +1273,7 @@ paths:
               required: [email]
               properties:
                 email: {type: string, format: email}
+                invite: {type: [string, "null"], description: "The token of an operator's invite, from `faymail signup-invite create`."}
       responses: &accepted
         "202": {$ref: "#/components/responses/Done"}
         default: {$ref: "#/components/responses/Error"}
@@ -1378,7 +1381,16 @@ paths:
       summary: Email a link to choose a new password
       description: "Always 202 for valid addresses; unknown ones get no mail. Links work once, within an hour; three per address and hour. 503 reset_unavailable without FAY_PUBLIC_URL, 503 system_mail_unavailable without FAY_SYSTEM_SEND_KEY."
       security: []
-      requestBody: *email
+      requestBody: &email
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [email]
+              properties:
+                email: {type: string, format: email}
       responses: *accepted
   /v1/account:
     get:
