@@ -667,7 +667,7 @@ def operator_sending(admin, tenant, bearer):
     unknown = "platform/tenants/00000000-0000-4000-8000-000000000000"
     api("PUT", f"{unknown}/relay", relay, status=404, headers=bearer)
     api("PUT", f"{base}/relay", {"provider": "resend", "password": "{env:PATH}"}, status=400, headers=bearer)
-    assert api("GET", f"{base}/sending", headers=bearer)[0] == {"relay": None, "callbacks": [], "platform_sending": False}
+    assert api("GET", f"{base}/sending", headers=bearer)[0] == {"relay": None, "callbacks": [], "platform_sending": False, "forward_outside": False}
     api("PUT", f"{base}/relay", {**relay, "password": "first"}, headers=bearer)
     api("DELETE", f"{base}/relay", headers=bearer)
     api("DELETE", f"{base}/relay", status=404, headers=bearer)
