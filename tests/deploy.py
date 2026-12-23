@@ -361,7 +361,7 @@ def own_edge():
             print(sp.run(["docker", "logs", "--tail", "20", names[kind]], stdout=sp.PIPE, stderr=sp.STDOUT, text=True).stdout)
         raise
     finally:
-        sp.run(["docker", "rm", "-f", names["proxy"], names["maddy"]], stdout=sp.DEVNULL, stderr=sp.DEVNULL)
+        sp.run(["docker", "rm", "-fv", names["proxy"], names["maddy"]], stdout=sp.DEVNULL, stderr=sp.DEVNULL)
         sp.run(["./deploy", "compose", "down", "-v", "--remove-orphans"], stdout=sp.DEVNULL, stderr=sp.DEVNULL)
         sp.run(["docker", "network", "rm", names["net"]], stdout=sp.DEVNULL, stderr=sp.DEVNULL)
 

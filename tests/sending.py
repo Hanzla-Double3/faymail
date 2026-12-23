@@ -1334,7 +1334,7 @@ def checks():
             sp.run(["./relay", "logs", "--tail", "60"])
             raise
         finally:
-            relay("down")
+            relay("down", "-v")
             worker.kill()
             api.terminate()
             api.wait()

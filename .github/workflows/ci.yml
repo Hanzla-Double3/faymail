@@ -82,3 +82,10 @@ jobs:
           set -- ${{ matrix.suite }}
           name=$1; shift
           python3 -u "tests/$name.py" "$@"
+      # On a developer's machine these pile up unnoticed.
+      - name: No container or volume is left behind
+        if: steps.scope.outputs.run == 'true'
+        run: |
+          docker ps -a --filter name=fay --format 'container {{.Names}}' >left
+          docker volume ls -qf dangling=true | sed 's/^/volume /' >>left
+          cat left; test ! -s left

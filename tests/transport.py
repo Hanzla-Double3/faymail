@@ -3,8 +3,10 @@ import os
 from pathlib import Path
 import shutil
 import smtplib
+import signal
 import socket
 import subprocess
+import sys
 import tempfile
 import time
 
@@ -31,6 +33,11 @@ def wait_for(check, seconds=20):
     raise TimeoutError(check)
 
 
+# A stopped run cleans up its containers and volumes too.
+signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
+
+
+# The Maddy image declares a volume at /data. Without -v, "down" leaves it behind.
 def lab(*args):
     subprocess.run(["./lab", *args], check=True, timeout=60)
 
@@ -74,7 +81,7 @@ def checks():
     print("PASS unknown addresses, public relaying and unauthorized submission rejected")
     # No Rust service yet. The queue must survive a full container replacement.
     send("inbound", EXTERNAL, [(ALICE, 250), ("bad@two.test", 550)], "queued")
-    lab("down")
+    lab("down", "-v")
     with subprocess.Popen([BIN, "serve"]) as server:
         try:
             wait_for(lambda: Path(".local/sockets/inbox.sock").exists())
@@ -154,7 +161,7 @@ def run():
             lab("logs")
             raise
         finally:
-            lab("down")
+            lab("down", "-v")
             os.chdir(ROOT)
 
 

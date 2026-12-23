@@ -779,7 +779,7 @@ def checks():
         uploads(two)
         browser(admin)
     finally:
-        lab("down")
+        lab("down", "-v")
         for proc in procs + [PROCS["worker"]]:
             proc.terminate()
             proc.wait()
