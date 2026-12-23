@@ -220,7 +220,8 @@ services:
     read_only: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
-    tmpfs: [/tmp, "/run/maddy:uid=${FAY_UID},gid=${FAY_GID},mode=0700"]
+    # /data: a volume the image declares and nothing here uses.
+    tmpfs: [/tmp, /data, "/run/maddy:uid=${FAY_UID},gid=${FAY_GID},mode=0700"]
     ports:
       - "${FAY_SMTP_PORT:-25}:25"
     environment:

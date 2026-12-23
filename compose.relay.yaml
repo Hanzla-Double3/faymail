@@ -12,6 +12,8 @@ services:
     read_only: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
-    tmpfs: [/tmp]
+    # The image declares a volume at /data that nothing here uses. Without this,
+    # every new container could leave an empty volume behind.
+    tmpfs: [/tmp, /data]
     volumes:
       - ./.local/relay:/relay
