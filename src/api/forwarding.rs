@@ -189,6 +189,43 @@ pub(super) struct Target {
     address: String,
 }
 
+/// Why a target was not started. A limit says when it ends.
+pub(super) enum Refused {
+    Plain(Error),
+    Until(Limit),
+}
+
+pub(super) struct Limit {
+    error: &'static str,
+    again_at: String,
+    seconds: i64,
+    /// The address still has an unanswered confirmation for another mailbox.
+    /// Once it agrees there, it can be asked for this one at once.
+    confirm_first: bool,
+}
+
+impl<E: Into<Error>> From<E> for Refused {
+    fn from(e: E) -> Self {
+        Self::Plain(e.into())
+    }
+}
+
+impl IntoResponse for Refused {
+    fn into_response(self) -> Response {
+        match self {
+            Self::Plain(e) => e.into_response(),
+            Self::Until(l) => (
+                StatusCode::TOO_MANY_REQUESTS,
+                [(header::RETRY_AFTER, l.seconds.max(1).to_string())],
+                Json(
+                    json!({"error":l.error,"again_at":l.again_at,"confirm_first":l.confirm_first}),
+                ),
+            )
+                .into_response(),
+        }
+    }
+}
+
 /// The confirmation mail, from the forwarding mailbox itself, so it needs no
 /// operator setup. The text is fixed: nothing in it comes from the admin.
 async fn ask(
@@ -197,35 +234,54 @@ async fn ask(
     mailbox: Uuid,
     target: Uuid,
     address: &str,
-) -> Result<Grant, Error> {
+) -> Result<Grant, Refused> {
+    // Whoever asked never to be asked again is not asked for any mailbox.
     let blocked: bool = sqlx::query_scalar("SELECT fay_forward_blocked($1)")
         .bind(address)
         .fetch_one(&mut *g.tx)
         .await?;
     if blocked {
-        return Err(Error(StatusCode::CONFLICT, "address_declined"));
+        return Err(Error(StatusCode::CONFLICT, "address_declined").into());
     }
     // Queued mail holds the account's lock, so parallel requests take turns.
     sqlx::query("SELECT 1 FROM tenants WHERE tenant_id=$1 FOR UPDATE")
         .bind(g.tenant)
         .execute(&mut *g.tx)
         .await?;
-    let (asked, same): (i64, i64) = sqlx::query_as(
-        "SELECT count(*),count(*) FILTER (WHERE recipients[1]=$2) FROM sends WHERE tenant_id=$1
-        AND starts_with(idempotency_key,'forward-ask:') AND created_at>clock_timestamp()-interval '24 hours'",
+    // One mail a day to an address. One that takes this account's mail already,
+    // because it agreed for another mailbox, is asked once a day per mailbox.
+    let limit: Option<(bool, String, i64, bool)> = sqlx::query_as(
+        "WITH asks AS (SELECT mailbox_id,created_at,recipients[1]=$2 AS same FROM sends WHERE tenant_id=$1
+                AND starts_with(idempotency_key,'forward-ask:') AND created_at>clock_timestamp()-interval '24 hours'),
+            known AS (SELECT EXISTS(SELECT 1 FROM forward_targets WHERE tenant_id=$1 AND address=$2 AND mailbox_id<>$3
+                AND to_mailbox IS NULL AND state='active' AND confirmed_at IS NOT NULL) AS yes),
+            ends AS (
+                SELECT true AS address,max(created_at)+interval '24 hours' AS at FROM asks,known
+                    WHERE same AND (mailbox_id=$3 OR NOT known.yes)
+                UNION ALL SELECT false,(array_agg(created_at ORDER BY created_at DESC))[$4]+interval '24 hours' FROM asks)
+        SELECT address,to_jsonb(at)#>>'{}',ceil(extract(epoch FROM at-clock_timestamp()))::bigint,
+            address AND NOT EXISTS(SELECT 1 FROM asks WHERE same AND mailbox_id=$3)
+                AND EXISTS(SELECT 1 FROM forward_targets WHERE tenant_id=$1 AND address=$2 AND mailbox_id<>$3
+                    AND state='asked' AND asked_at>clock_timestamp()-interval '7 days')
+        FROM ends WHERE at IS NOT NULL ORDER BY at DESC LIMIT 1",
     )
     .bind(g.tenant)
     .bind(address)
-    .fetch_one(&mut *g.tx)
+    .bind(mailbox)
+    .bind(MAX_ASKS as i32)
+    .fetch_optional(&mut *g.tx)
     .await?;
-    if same > 0 {
-        return Err(Error(StatusCode::TOO_MANY_REQUESTS, "asked_today"));
-    }
-    if asked >= MAX_ASKS {
-        return Err(Error(
-            StatusCode::TOO_MANY_REQUESTS,
-            "too_many_confirmations",
-        ));
+    if let Some((same, again_at, seconds, confirm_first)) = limit {
+        return Err(Refused::Until(Limit {
+            error: if same {
+                "asked_today"
+            } else {
+                "too_many_confirmations"
+            },
+            again_at,
+            seconds,
+            confirm_first,
+        }));
     }
     let from: String =
         sqlx::query_scalar("SELECT address FROM mailboxes WHERE tenant_id=$1 AND mailbox_id=$2")
@@ -260,10 +316,10 @@ pub(super) async fn add(
     State(app): State<App>,
     Path(id): Path<Uuid>,
     Json(req): Json<Target>,
-) -> Reply {
+) -> Result<Json<Value>, Refused> {
     let address = req.address.trim().to_lowercase();
     if send::recipient(&address).is_none() {
-        return Err(INVALID);
+        return Err(INVALID.into());
     }
     let own: (String, bool) = sqlx::query_as(
         "SELECT address,receives FROM mailboxes WHERE tenant_id=$1 AND mailbox_id=$2 FOR UPDATE",
@@ -273,7 +329,7 @@ pub(super) async fn add(
     .fetch_one(&mut *g.tx)
     .await?;
     if !own.1 {
-        return Err(Error(StatusCode::CONFLICT, "mailbox_sends_only"));
+        return Err(Error(StatusCode::CONFLICT, "mailbox_sends_only").into());
     }
     let count: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM forward_targets WHERE tenant_id=$1 AND mailbox_id=$2",
@@ -283,7 +339,7 @@ pub(super) async fn add(
     .fetch_one(&mut *g.tx)
     .await?;
     if count >= MAX_TARGETS {
-        return Err(Error(StatusCode::CONFLICT, "too_many_targets"));
+        return Err(Error(StatusCode::CONFLICT, "too_many_targets").into());
     }
     // An address at one of the account's verified domains: whose mailbox is it?
     let inside: Option<Option<Uuid>> = sqlx::query_scalar(
@@ -298,7 +354,7 @@ pub(super) async fn add(
     .fetch_optional(&mut *g.tx)
     .await?;
     let to = match inside {
-        Some(None) => return Err(Error(StatusCode::CONFLICT, "no_such_mailbox")),
+        Some(None) => return Err(Error(StatusCode::CONFLICT, "no_such_mailbox").into()),
         Some(to) => to,
         None => None,
     };
@@ -321,13 +377,13 @@ pub(super) async fn add(
         .fetch_one(&mut *g.tx)
         .await?;
         if circle {
-            return Err(LOOP);
+            return Err(LOOP.into());
         }
     } else {
         match outside(&app, &mut g.tx, g.tenant).await? {
             None => (),
-            Some("operator") => return Err(OUTSIDE_OFF),
-            Some(_) => return Err(UNAVAILABLE),
+            Some("operator") => return Err(OUTSIDE_OFF.into()),
+            Some(_) => return Err(UNAVAILABLE.into()),
         }
     }
     let target: Uuid = sqlx::query_scalar(
@@ -349,7 +405,7 @@ pub(super) async fn add(
         g = ask(&app, g, id, target, &address).await?;
     }
     let value = view(&app, &mut g, id).await?;
-    g.finish(value).await
+    Ok(g.finish(value).await?)
 }
 
 type Row = (Uuid, String, Option<Uuid>, String, Option<String>);
@@ -389,15 +445,15 @@ pub(super) async fn again(
     Admin(mut g): Admin,
     State(app): State<App>,
     Path(id): Path<Uuid>,
-) -> Reply {
+) -> Result<Json<Value>, Refused> {
     let (mailbox, address, to, state, reason) = target(&mut g, id).await?;
     if to.is_some() || state == "active" {
-        return Err(Error(StatusCode::CONFLICT, "already_active"));
+        return Err(Error(StatusCode::CONFLICT, "already_active").into());
     }
     match outside(&app, &mut g.tx, g.tenant).await? {
         None => (),
-        Some("operator") => return Err(OUTSIDE_OFF),
-        Some(_) => return Err(UNAVAILABLE),
+        Some("operator") => return Err(OUTSIDE_OFF.into()),
+        Some(_) => return Err(UNAVAILABLE.into()),
     }
     record(&mut g, "forward.resumed", &address).await?;
     if state == "paused" && reason.as_deref() == Some("bounced") {
@@ -421,7 +477,7 @@ pub(super) async fn again(
         g = ask(&app, g, mailbox, id, &address).await?;
     }
     let value = view(&app, &mut g, mailbox).await?;
-    g.finish(value).await
+    Ok(g.finish(value).await?)
 }
 
 #[derive(Deserialize)]

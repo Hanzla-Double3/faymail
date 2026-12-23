@@ -96,8 +96,9 @@ const ERRORS = {
   forwarding_unavailable: "Forwarding outside this account is not set up on this server yet. Ask whoever runs it.",
   forwarding_loop: "That mailbox already forwards here, so mail would go round in a circle.",
   address_declined: "That address asked never to be asked again. Only whoever runs this server can change that, when the person asks for it.",
-  asked_today: "That address was already asked in the last 24 hours. Try again tomorrow.",
-  too_many_confirmations: "This account sent as many confirmation emails as it may in 24 hours. Try again tomorrow.",
+  asked_today: (r) => `We asked that address in the last 24 hours. ${r.confirm_first
+    ? "Once it confirms, you can add it here right away. Otherwise try" : "Try"} again after ${moment(r.again_at)}.`,
+  too_many_confirmations: (r) => `This account sent as many confirmation emails as it may in 24 hours. Try again after ${moment(r.again_at)}.`,
   too_many_targets: "This mailbox forwards to as many addresses as it can. Remove one first.",
   no_such_mailbox: "No mailbox in this account receives mail at that address.",
   already_active: "Forwarding to that address is already on.",
@@ -165,9 +166,10 @@ const ERRORS = {
   txt_not_found: "The TXT record is not visible yet. DNS changes can take a while to spread.",
   webhook_url_not_allowed: "Use a public https:// address with a hostname, on the standard port.",
 };
+const moment = (value) => when(value).textContent;
 export class ApiError extends Error {
   constructor(status, code, body) {
-    super(ERRORS[code] ?? body?.message ?? (status === 0 ? "FayMail did not respond. Check your connection and try again."
+    super((typeof ERRORS[code] === "function" ? ERRORS[code](body) : ERRORS[code]) ?? body?.message ?? (status === 0 ? "FayMail did not respond. Check your connection and try again."
       : status === 422 ? ERRORS.invalid_request : "Something went wrong on the server. Try again shortly."));
     Object.assign(this, { status, code, body });
   }

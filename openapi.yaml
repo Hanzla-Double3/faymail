@@ -937,7 +937,10 @@ paths:
         403 outside_forwarding_off when the operator does not allow outside addresses;
         409 no_such_mailbox, forwarding_loop, address_declined, too_many_targets, already_exists,
         mailbox_sends_only or forwarding_unavailable (the server has no public URL or edge name);
-        429 asked_today or too_many_confirmations (10 a day for an account).
+        429 asked_today or too_many_confirmations (10 a day for an account), with Retry-After and
+        again_at, the time from which it works. An address is asked once in 24 hours. Once it has
+        confirmed for one mailbox of the account, it can be asked for another at once.
+        confirm_first says that an earlier confirmation for another mailbox still waits.
       requestBody:
         required: true
         content:
@@ -955,7 +958,7 @@ paths:
     post:
       tags: [admin]
       summary: Start a forwarding address again
-      description: One paused after a bounce goes on at once. Any other outside address is asked to confirm again, at most once a day. 409 already_active or address_declined.
+      description: One paused after a bounce goes on at once. Any other outside address is asked to confirm again, at most once a day (429 as when adding). 409 already_active or address_declined.
       responses: *read
   /v1/admin/mailboxes/{id}/recover:
     parameters: *uuid

@@ -5,7 +5,7 @@ A mailbox can pass its new mail on to up to 5 other addresses. Off until an admi
 ## Two kinds of address
 
 - **A mailbox of the same account** gets the message directly, with one header added. Nothing is sent through a provider and nothing counts toward sending limits. Mailboxes cannot forward in a circle.
-- **Any other address** first gets an email with a link and must confirm on that page. The link works for 7 days to confirm, and afterwards always stops the forwarding. An address is asked at most once a day and an account sends at most 10 such emails a day. On the page the person can also choose never to be asked again, by any account on the server.
+- **Any other address** first gets an email with a link and must confirm on that page. The link works for 7 days to confirm, and afterwards always stops the forwarding. An address is asked at most once a day. After it has confirmed for one mailbox of your account, you can add it to another at once, and it confirms each one. An account sends at most 10 such emails a day. On the page the person can also choose never to be asked again, by any account on the server.
 
 The account's owner is emailed when an address is added, stopped or paused, when copies are no longer kept, and when mail is waiting because of a limit. This needs `FAY_SYSTEM_SEND_KEY`.
 

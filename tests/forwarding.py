@@ -4,6 +4,7 @@ Mail comes in over LMTP and leaves through a generated relay to the fake
 provider of the sending suite. No live provider.
 """
 import base64
+from datetime import datetime, timedelta, timezone
 import email
 import email.policy
 import json
@@ -158,6 +159,12 @@ def exercise(server):
     call(a, "POST", path + "/targets", {"address": OUT}, 409)
     refused(a, "POST", f"admin/forwarding/{target['target_id']}/again", {}, 429, "asked_today")
     call(b, "DELETE", "admin/forwarding/" + target["target_id"], status=404)
+    # Until it agrees it hears from this account once a day, whichever mailbox asks.
+    second = f"admin/mailboxes/{archive}/forwarding"
+    limit = call(a, "POST", second + "/targets", {"address": OUT}, 429)
+    ends_in = datetime.fromisoformat(limit["again_at"]) - datetime.now(timezone.utc)
+    assert (limit["error"], limit["confirm_first"]) == ("asked_today", True) and timedelta(hours=23) < ends_in <= timedelta(hours=24), limit
+    assert call(a, "GET", second)["targets"] == []
     deliver(message("Before consent"))
     url = confirmation(OUT)
     assert "Confirm forwarding" in link(url) and "Confirm forwarding" in link(url), "opening the link changes nothing"
@@ -166,6 +173,25 @@ def exercise(server):
     assert "Forwarding is on" in link(url, "confirm")
     assert job("Before consent") == "" and out("Before consent") == []
     print("PASS an outside address gets nothing until it confirms, and opening the link is not enough")
+
+    # It agreed for one mailbox, so another may ask at once, and it agrees to each.
+    [other] = call(a, "POST", second + "/targets", {"address": OUT})["targets"]
+    assert other["state"] == "asked", other
+    again = f"admin/forwarding/{other['target_id']}/again"
+    assert call(a, "POST", again, {}, 429)["confirm_first"] is False
+    call(a, "DELETE", "admin/forwarding/" + other["target_id"])
+    refused(a, "POST", second + "/targets", {"address": OUT}, 429, "asked_today")
+    asks = lambda: sql(f"SELECT count(*) FROM sends WHERE starts_with(idempotency_key,'forward-ask:{OUT}')")
+    assert asks() == "2", "removing it and adding it again sends no more mail"
+    # Ten a day for the account: the oldest of the ten says when there is room.
+    sql("INSERT INTO sends(tenant_id,mailbox_id,key_id,idempotency_key,request_digest,recipients,status,created_at) SELECT tenant_id,mailbox_id,key_id,"
+        "'forward-ask:full'||n,request_digest,ARRAY['full'||n||'@outside.test'],'accepted',now()-n*interval '2 hours' "
+        f"FROM sends,generate_series(1,8) n WHERE starts_with(idempotency_key,'forward-ask:{OUT}') AND mailbox_id='{alice}'")
+    limit = call(a, "POST", second + "/targets", {"address": "eleventh@outside.test"}, 429)
+    ends_in = datetime.fromisoformat(limit["again_at"]) - datetime.now(timezone.utc)
+    assert limit["error"] == "too_many_confirmations" and timedelta(hours=7.9) < ends_in < timedelta(hours=8.1), limit
+    sql("DELETE FROM sends WHERE starts_with(idempotency_key,'forward-ask:full')")
+    print("PASS an address that confirmed can be asked for another mailbox at once, each mailbox once a day")
 
     # What arrives there.
     hostile = ("X-SES-CONFIGURATION-SET: theirs\r\nResend-Idempotency-Key: theirs\r\nDKIM-Signature: v=1; d=c.test\r\n"
@@ -219,7 +245,7 @@ def exercise(server):
     assert view["not_forwarded"] == {"loop": 3, "bounce": 1, "not_authenticated": 1, "unchecked": 2, "spam": 1, "catch_all": 1}, view
     assert view["sent_today"] == 1, view
     for m in out():
-        assert m["to"] != [OUT] or m["mail"]["Subject"] in ("Outside", f"Confirm forwarding from {ALICE}"), m["mail"]["Subject"]
+        assert m["to"] != [OUT] or m["mail"]["Subject"] in ("Outside", f"Confirm forwarding from {ALICE}", "Confirm forwarding from archive@one.test"), m["mail"]["Subject"]
     print("PASS a message that comes back is not forwarded again, even without our header; bounces, spam and forged mail stay")
 
     # Keep off: only mail that arrives from then on, and only once every target has it.
@@ -336,6 +362,7 @@ def exercise(server):
     late_id = next(t["target_id"] for t in call(a, "GET", path)["targets"] if t["address"] == "late@outside.test")
     sql("UPDATE sends SET created_at=created_at-interval '2 days' WHERE starts_with(idempotency_key,'forward-ask:')")
     refused(a, "POST", f"admin/forwarding/{late_id}/again", {}, 409, "address_declined")
+    refused(a, "POST", second + "/targets", {"address": "late@outside.test"}, 409, "address_declined")
     assert "Forwarding is stopped" in link(late, "confirm"), "an old confirmation cannot undo the refusal"
     assert [d["address"] for d in call(platform, "GET", "platform/forwarding/declined")["declined"]] == ["late@outside.test"]
     assert "late@outside.test" in cli("forward-declined")

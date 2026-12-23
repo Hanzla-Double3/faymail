@@ -396,7 +396,7 @@ People verified a domain and thought they were done, because the sending records
 - DMARC is recommended when neither the domain nor a parent has a record. An existing one is shown and kept. SPF is shown as not needed where that is true, and nobody is told to add a second record.
 - A banner stays on the overview and Domains pages until sending is on. The owner gets one email an hour after verifying if records are still missing, once per domain and never for domains verified before the upgrade (migration 0038).
 - Domain Connect has a separate `dmarc` template in the code. Nothing is published.
-- A failed DNS lookup is shown as "Could not check", never as missing.
+- A failed DNS lookup is shown as "Could not check", never as missing. An MX record with another name of the same server counts as found.
 
 **Evidence** — The [domains suite](tests/domains.py) covers the list, lookups, the reminder and both themes of the page in a browser. The [connect](tests/connect.py) and [MCP](tests/mcp.py) suites cover the DMARC link and the tools.
 
@@ -406,7 +406,7 @@ People verified a domain and thought they were done, because the sending records
 
 A mailbox passes its new mail on to other addresses. Off until an admin adds one. The [guide](docs/forwarding.md) explains what is forwarded and how it looks.
 
-- A mailbox of the same account gets mail directly. Any other address must confirm once through an emailed link; opening the link changes nothing, and the same link stops it later or declines for good. At most 5 addresses for a mailbox.
+- A mailbox of the same account gets mail directly. Any other address must confirm once through an emailed link; opening the link changes nothing, and the same link stops it later or declines for good. At most 5 addresses for a mailbox. An address that has not confirmed is asked once a day; one that has can be asked for the account's other mailboxes at once.
 - The copy comes from the forwarding mailbox with answers to the original's author. The body is unchanged. Signatures, provider headers and unsubscribe links of the original are left out.
 - Mail stays when it failed or lacks the sender checks, is marked as spam, came through the catch-all, is a bounce, or was forwarded before. A message that comes back is recognised by its sender too, so a server on the way that removes our header does not start a loop.
 - Without a kept copy, mail moves to Trash only when every address has it. Mail that was already there stays.

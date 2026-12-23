@@ -88,6 +88,19 @@ def the_list(shop):
     assert by_use(now, "policy")[0]["found"] and by_use(now, "policy")[0]["current"] == ["v=DMARC1; p=reject"], now
     assert by_use(now, "receiving")[0]["found"] is False and by_use(now, "receiving")[0]["current"] == ["1 old-mail.test."], now
     assert now["spf"].startswith("SPF: not needed") and now["spf_current"] == ["v=spf1 include:other.test ~all"], now
+    # Another name of the same server receives here too; one elsewhere is still named.
+    zone({("MX", "shop.test"): ["5 mail.old-name.test.", "10 elsewhere.test."], ("A", MX): ["192.0.2.1"], ("AAAA", MX): ["2001:db8::1"],
+          ("A", "mail.old-name.test"): ["192.0.2.1"], ("A", "elsewhere.test"): ["192.0.2.9"], ("TXT", "_dmarc.shop.test"): ['"v=DMARC1; p=reject"']})
+    time.sleep(10.2)  # answers are kept for ten seconds
+    [mx] = by_use(call(shop, "GET", "admin/domains/shop.test/records"), "receiving")
+    assert mx["found"] is True and mx["current"] == ["10 elsewhere.test."], mx
+    # Half elsewhere is not this server, and without an answer nobody knows.
+    base = {("A", MX): ["192.0.2.1"], ("MX", "shop.test"): ["5 mail.old-name.test."], ("TXT", "_dmarc.shop.test"): ['"v=DMARC1; p=reject"']}
+    for there, wanted in [(["192.0.2.1", "192.0.2.9"], False), (None, None)]:
+        zone({**base, ("A", "mail.old-name.test"): there})
+        time.sleep(10.2)
+        [mx] = by_use(call(shop, "GET", "admin/domains/shop.test/records"), "receiving")
+        assert mx["found"] is wanted and mx["current"] == ["5 mail.old-name.test."], mx
     print("PASS one list in two steps, each record found, missing, different or unknown when DNS fails; SPF not asked for")
 
     # A parent's DMARC policy covers a subdomain. Another account sees nothing.

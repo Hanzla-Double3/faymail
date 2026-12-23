@@ -2,6 +2,13 @@
 
 Each release's notes are on its [GitHub release](https://github.com/Hanzla-Double3/faymail/releases). This file records what those pages cannot.
 
+## 0.1.37
+
+- Auto-forward: an outside address that confirmed for one mailbox of an account can be asked for another one at once, so one person can take the mail of several mailboxes the same day. Each mailbox still needs its own confirmation, an address that has not confirmed is still asked once a day, and one that declined is never asked. The refusals `asked_today` and `too_many_confirmations` say when to try again (`again_at`, `Retry-After`).
+- Domains page: an MX record that uses another name of this server, with no address elsewhere, counts as found.
+
+No migration and no new settings.
+
 ## 0.1.36
 
 DNS setup in two steps ([Phase 40](PHASES.md)): the Domains page leads from verifying a domain to its sending records, shows for each record whether DNS has it, recommends DMARC and says when SPF is not needed. A banner stays until the domain can send, and the account's owner gets one reminder email. Adds migration 0038. A rollback to 0.1.35 loses only these pages and the reminder.

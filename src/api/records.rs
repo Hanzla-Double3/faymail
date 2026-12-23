@@ -189,7 +189,27 @@ pub(super) async fn check(mut domain: Value) -> Value {
             } else {
                 lookup(&field("type"), &field("name")).await
             };
-            let (found, current) = compare(&field("use"), &field("type"), &field("value"), answer);
+            let (mut found, mut current) =
+                compare(&field("use"), &field("type"), &field("value"), answer);
+            if record["use"] == "receiving" && !current.is_empty() {
+                // An older name of this server delivers here as well.
+                let here = addresses(&field("value")).await;
+                let (mut others, mut unknown) = (vec![], vec![]);
+                for mx in current {
+                    let host = mx.split_whitespace().last().unwrap_or_default();
+                    match ours(here.as_deref(), addresses(host).await.as_deref()) {
+                        Some(true) => found = Some(true),
+                        Some(false) => others.push(mx),
+                        None => unknown.push(mx),
+                    }
+                }
+                // Not called missing, nor something to remove, without an answer.
+                if found != Some(true) && !unknown.is_empty() {
+                    found = None;
+                    others.append(&mut unknown);
+                }
+                current = others;
+            }
             record["found"] = json!(found);
             record["current"] = json!(current);
             record
@@ -210,6 +230,18 @@ pub(super) async fn check(mut domain: Value) -> Value {
             .collect::<Vec<_>>()
     }));
     domain
+}
+
+/// Where a host is, or None when either lookup failed.
+async fn addresses(host: &str) -> Answer {
+    let (v4, v6) = tokio::join!(lookup("A", host), lookup("AAAA", host));
+    Some(v4?.into_iter().chain(v6?).collect())
+}
+
+/// Whether a host is this server: every address it has must belong here.
+fn ours(here: Option<&[String]>, host: Option<&[String]>) -> Option<bool> {
+    let (here, host) = (here?, host?);
+    Some(!host.is_empty() && host.iter().all(|a| here.contains(a)))
 }
 
 fn is_spf(value: &str) -> bool {
@@ -531,6 +563,18 @@ mod tests {
             None
         );
         assert_eq!(parse("MX", ";; connection timed out\n"), None);
+    }
+
+    #[test]
+    fn another_name_is_ours_only_with_all_its_addresses() {
+        let list = |all: &[&str]| all.iter().map(|a| a.to_string()).collect::<Vec<_>>();
+        let here = list(&["192.0.2.1", "2001:db8::1"]);
+        let check = |host: &[&str]| ours(Some(&here), Some(&list(host)));
+        assert_eq!(check(&["192.0.2.1"]), Some(true));
+        assert_eq!(check(&["192.0.2.1", "192.0.2.9"]), Some(false));
+        assert_eq!(check(&[]), Some(false));
+        assert_eq!(ours(Some(&here), None), None);
+        assert_eq!(ours(None, Some(&here)), None);
     }
 
     #[test]

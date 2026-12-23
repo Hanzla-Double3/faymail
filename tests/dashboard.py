@@ -914,6 +914,13 @@ def forwarding_ui(page, view, tenant, a, box, base):
     add("ann@outside.test")
     expect(row("ann@outside.test")).to_contain_text("Waiting for confirmation")
     expect(row("ann@outside.test").get_by_role("button", name="Ask again")).to_have_count(0)
+    team = next(m["mailbox_id"] for m in call(a, "GET", "admin")["mailboxes"] if m["address"] == "team@second.test")
+    view.go(f"#/admin/{tenant}/mailboxes/{team}")
+    expect(page.get_by_role("heading", level=1)).to_have_text("team@second.test")
+    add("ann@outside.test")
+    expect(part.get_by_role("alert")).to_contain_text("Once it confirms, you can add it here right away. Otherwise try again after")
+    shots("forwarding-asked", part)
+    view.go(here)
 
     text = sql("SELECT content->>'text' FROM sends WHERE starts_with(idempotency_key,'forward-ask:ann@outside.test')")
     link = re.search(r"http://\S+/f/\S+", text)[0]
