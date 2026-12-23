@@ -48,6 +48,9 @@ CREATE TABLE forward_jobs (
     mailbox_id uuid NOT NULL,
     -- Finds the message again after a move, which gives it a new object.
     checksum bytea NOT NULL CHECK (octet_length(checksum) = 32),
+    -- As it arrived. A move does not carry these over.
+    sender text NOT NULL,
+    caught boolean NOT NULL,
     -- waiting: not looked at, or over a limit. sent: with the provider.
     -- done: the target has it. kept: not forwarded, so it stays in the inbox.
     state text NOT NULL DEFAULT 'waiting' CHECK (state IN ('waiting','sent','done','kept')),
@@ -71,7 +74,11 @@ CREATE INDEX forward_jobs_uncleared ON forward_jobs(tenant_id, mailbox_id, objec
 
 -- The target a send forwards to. Its content is the stored message, which the
 -- worker reads when it sends.
-ALTER TABLE sends ADD COLUMN forward_target uuid, ADD COLUMN forward_object uuid;
+-- forward_stop is the link that stops it: the worker has no key to sign one.
+ALTER TABLE sends ADD COLUMN forward_target uuid, ADD COLUMN forward_object uuid,
+    ADD COLUMN forward_stop text CHECK (length(forward_stop) <= 400);
+-- For the daily limit of each mailbox.
+CREATE INDEX sends_forwards ON sends(tenant_id, mailbox_id, created_at) WHERE forward_target IS NOT NULL;
 
 -- What the account's owner is told by email.
 CREATE TABLE forward_notices (
@@ -114,8 +121,8 @@ LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp 
 BEGIN
     -- A target that is paused or has not confirmed gets nothing, so then the
     -- original stays too.
-    INSERT INTO public.forward_jobs(tenant_id, target_id, object_id, mailbox_id, checksum, keep)
-        SELECT f.tenant_id, f.target_id, m.object_id, m.mailbox_id, m.checksum,
+    INSERT INTO public.forward_jobs(tenant_id, target_id, object_id, mailbox_id, checksum, sender, caught, keep)
+        SELECT f.tenant_id, f.target_id, m.object_id, m.mailbox_id, m.checksum, m.envelope_from, m.caught,
             b.forward_keep OR EXISTS (SELECT 1 FROM public.forward_targets w WHERE w.tenant_id = m.tenant_id
                 AND w.mailbox_id = m.mailbox_id AND w.state IN ('asked','paused'))
         FROM public.mail m JOIN public.mailboxes b USING (tenant_id, mailbox_id)

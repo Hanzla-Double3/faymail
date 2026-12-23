@@ -112,6 +112,7 @@ impl Receiver {
     }
 
     async fn ingest(&self, recipient: &str, sender: &str, raw: &[u8]) -> Result<&'static str> {
+        // Mail that only the catch-all takes is marked: it is never forwarded.
         let Some((tenant, mailbox)) =
             sqlx::query_as::<_, (Uuid, Uuid)>("SELECT * FROM fay_route($1)")
                 .bind(recipient)
@@ -123,10 +124,14 @@ impl Receiver {
         // A paused account past its grace period takes no new mail. Senders
         // retry and eventually get a bounce. Nothing is deleted.
         let mut tx = begin(&self.pool, tenant).await?;
-        let closed: bool = sqlx::query_scalar(
-            "SELECT coalesce(paused_until<=now(),false) FROM tenants WHERE tenant_id=$1",
+        let (closed, caught): (bool, bool) = sqlx::query_as(
+            "SELECT coalesce(paused_until<=now(),false),
+            NOT EXISTS(SELECT 1 FROM mailboxes m WHERE m.tenant_id=$1 AND m.address=$2)
+            AND NOT EXISTS(SELECT 1 FROM aliases a WHERE a.tenant_id=$1 AND a.address=$2)
+            FROM tenants WHERE tenant_id=$1",
         )
         .bind(tenant)
+        .bind(recipient)
         .fetch_one(&mut *tx)
         .await?;
         tx.commit().await?;
@@ -141,6 +146,7 @@ impl Receiver {
             mailbox,
             sender,
             raw,
+            Some(caught),
         )
         .await
     }
@@ -148,7 +154,9 @@ impl Receiver {
 
 /// Store a message in one mailbox, or hold it when the mailbox cannot take it.
 /// Returns the LMTP reply. Storing the same message again within 48 hours does
-/// nothing.
+/// nothing. `caught` is set for delivered mail, which may be forwarded, and true
+/// when only the domain's catch-all took it.
+#[allow(clippy::too_many_arguments)]
 pub async fn keep(
     pool: &PgPool,
     store: &Store,
@@ -157,6 +165,7 @@ pub async fn keep(
     mailbox: Uuid,
     sender: &str,
     raw: &[u8],
+    caught: Option<bool>,
 ) -> Result<&'static str> {
     const OK: &str = "250 2.0.0 stored";
     {
@@ -172,10 +181,10 @@ pub async fn keep(
             return Ok(OK);
         }
         let meta = metadata(raw);
-        sqlx::query("INSERT INTO mail(tenant_id,mailbox_id,object_id,backend,size_bytes,checksum,envelope_from,metadata,message_id)
-            VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)")
+        sqlx::query("INSERT INTO mail(tenant_id,mailbox_id,object_id,backend,size_bytes,checksum,envelope_from,metadata,message_id,caught)
+            VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)")
             .bind(tenant).bind(mailbox).bind(obj.id).bind(store.name()).bind(size)
-            .bind(&hash).bind(sender).bind(&meta).bind(message_id(&meta)).execute(&mut *tx).await?;
+            .bind(&hash).bind(sender).bind(&meta).bind(message_id(&meta)).bind(caught).execute(&mut *tx).await?;
         tx.commit().await?;
 
         store.put(&obj, raw.to_vec()).await?;
@@ -212,6 +221,67 @@ pub async fn keep(
         }
         Ok(status)
     }
+}
+
+/// A delivered message as it is now, wherever it was moved.
+pub struct Stored {
+    pub raw: Vec<u8>,
+    pub subject: Option<String>,
+    pub object: Uuid,
+    pub folder: Option<Uuid>,
+    pub flags: u8,
+    pub date: i64,
+}
+
+/// Finds a mailbox's message by its checksum, which a move does not change.
+/// None when it was deleted.
+pub async fn stored(
+    pool: &PgPool,
+    store: &Store,
+    tenant: Uuid,
+    mailbox: Uuid,
+    checksum: &[u8],
+) -> Result<Option<Stored>> {
+    type Row = (Uuid, String, Option<String>, Option<Uuid>, i16, i64);
+    let mut tx = begin(pool, tenant).await?;
+    let row: Option<Row> = sqlx::query_as(
+        "SELECT object_id,backend,metadata->>'subject',folder_id,flags,
+            floor(extract(epoch FROM coalesce(internal_date,received_at)))::bigint
+        FROM mail WHERE tenant_id=$1 AND mailbox_id=$2 AND checksum=$3 AND state='ready'
+        ORDER BY caught IS NULL,received_at LIMIT 1",
+    )
+    .bind(tenant)
+    .bind(mailbox)
+    .bind(checksum)
+    .fetch_optional(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    let Some((object, backend, subject, folder, flags, date)) = row else {
+        return Ok(None);
+    };
+    ensure!(
+        backend == store.name(),
+        "a message is in {backend} storage, which is not in use"
+    );
+    let raw = store
+        .get(&Object {
+            tenant,
+            mailbox,
+            id: object,
+        })
+        .await?;
+    ensure!(
+        Sha256::digest(&raw)[..] == *checksum,
+        "a stored message is damaged"
+    );
+    Ok(Some(Stored {
+        raw,
+        subject,
+        object,
+        folder,
+        flags: flags as u8,
+        date,
+    }))
 }
 
 /// Stores a message in a folder (None: the INBOX) with the flags and date

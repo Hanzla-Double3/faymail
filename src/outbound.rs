@@ -29,7 +29,7 @@ pub fn backoff(base: f64, attempts: i32) -> f64 {
         * (0.75 + rand::random::<f64>() / 2.0)
 }
 
-#[derive(Serialize, Deserialize, Clone)]
+#[derive(Serialize, Deserialize, Clone, Default)]
 #[serde(deny_unknown_fields)]
 pub struct Content {
     pub subject: String,
@@ -241,6 +241,20 @@ struct Job {
     /// Sent by a key that may only answer mail, such as an assistant's.
     #[sqlx(default)]
     automatic: bool,
+    /// Set for a forward: the content is then this stored message.
+    #[sqlx(default)]
+    forward_sum: Option<Vec<u8>>,
+    #[sqlx(default)]
+    forward_from: Option<Uuid>,
+    #[sqlx(default)]
+    forward_stop: Option<String>,
+    /// The target still wants it and the operator still allows it.
+    #[sqlx(default)]
+    forward_ok: bool,
+    #[sqlx(default)]
+    forward: bool,
+    #[sqlx(default)]
+    expired: bool,
     /// Set when the platform relay sends it, for the SES tenant headers.
     #[sqlx(skip)]
     platform_tenant: Option<Uuid>,
@@ -277,6 +291,43 @@ fn message_id(id: Uuid, job: &Job) -> String {
     }
     let domain = job.address.split_once('@').map_or("", |p| p.1);
     format!("{id}@{domain}")
+}
+
+/// Provider-specific correlation. The values are our own.
+fn steering(id: Uuid, job: &Job) -> Vec<(&'static str, String)> {
+    let mut list = vec![match (job.provider.as_deref(), job.platform_tenant) {
+        (Some("resend"), _) => ("Resend-Idempotency-Key", id.to_string()),
+        // Platform events arrive on one topic, so they name the tenant too.
+        (_, Some(tenant)) => (
+            "X-SES-MESSAGE-TAGS",
+            format!("faymail={id}, faymail-tenant={tenant}"),
+        ),
+        _ => ("X-SES-MESSAGE-TAGS", format!("faymail={id}")),
+    }];
+    // SES checks that the tenant may use this identity and configuration set.
+    if let (Some(_), Some(name)) = (job.platform_tenant, &job.ses_tenant) {
+        list.push(("X-SES-TENANT", name.clone()));
+    }
+    // Restricted to letters, digits, hyphens and underscores when it was saved.
+    if let Some(set) = &job.configuration_set {
+        list.push(("X-SES-CONFIGURATION-SET", set.clone()));
+    }
+    list
+}
+
+/// The received message as it goes on to an address outside the account.
+fn forwarded(id: Uuid, job: &Job, mailbox: Uuid, original: &[u8]) -> Option<Vec<u8>> {
+    crate::forward::outside(
+        original,
+        &crate::forward::Outside {
+            mailbox,
+            address: &job.address,
+            target: job.recipients.first()?,
+            message_id: &message_id(id, job),
+            stop: job.forward_stop.as_deref()?,
+            extra: &steering(id, job),
+        },
+    )
 }
 
 /// `relay` adds the provider headers. The Sent folder's copy has none.
@@ -319,18 +370,12 @@ fn mime(id: Uuid, job: &Job, relay: bool) -> Result<Vec<u8>> {
             mail_builder::headers::raw::Raw::new("auto-replied"),
         );
     }
-    // Provider-specific correlation. Both values are our own UUID.
     let raw = |v: String| mail_builder::headers::raw::Raw::new(v);
-    msg = match (job.provider.as_deref(), job.platform_tenant) {
-        _ if !relay => msg,
-        (Some("resend"), _) => msg.header("Resend-Idempotency-Key", raw(id.to_string())),
-        // Platform events arrive on one topic, so they name the tenant too.
-        (_, Some(tenant)) => msg.header(
-            "X-SES-MESSAGE-TAGS",
-            raw(format!("faymail={id}, faymail-tenant={tenant}")),
-        ),
-        _ => msg.header("X-SES-MESSAGE-TAGS", raw(format!("faymail={id}"))),
-    };
+    if relay {
+        for (name, value) in steering(id, job) {
+            msg = msg.header(name, raw(value));
+        }
+    }
     // RFC 8058: mail apps show an unsubscribe button that posts to the link.
     if let (true, Some(url)) = (relay, &job.unsubscribe) {
         msg = msg
@@ -339,14 +384,6 @@ fn mime(id: Uuid, job: &Job, relay: bool) -> Result<Vec<u8>> {
                 "List-Unsubscribe-Post",
                 raw("List-Unsubscribe=One-Click".into()),
             );
-    }
-    // SES checks that the tenant may use this identity and configuration set.
-    if let (true, Some(_), Some(name)) = (relay, job.platform_tenant, &job.ses_tenant) {
-        msg = msg.header("X-SES-TENANT", raw(name.clone()));
-    }
-    // Restricted to letters, digits, hyphens and underscores when it was saved.
-    if let (true, Some(set)) = (relay, &job.configuration_set) {
-        msg = msg.header("X-SES-CONFIGURATION-SET", raw(set.clone()));
     }
     if let Some(text) = &content.text {
         msg = msg.text_body(text.as_str());
@@ -411,7 +448,9 @@ impl Worker {
     ) -> Result<(Outcome, i32, Option<Vec<u8>>)> {
         let mut tx = begin(&self.pool, tenant).await?;
         let mut job: Job = sqlx::query_as(
-            "SELECT m.address,s.recipients,s.cc,s.bcc,s.content,s.attachments,s.open_image,s.unsubscribe,s.answers IS NOT NULL AS automatic,extract(epoch FROM greatest(s.created_at,s.send_at))::bigint AS created,s.attempts,
+            "SELECT m.address,s.recipients,s.cc,s.bcc,s.content,s.attachments,s.open_image,s.unsubscribe,s.answers IS NOT NULL AS automatic,s.forward_target IS NOT NULL AS forward,s.expires_at<clock_timestamp() AS expired,
+            s.forward_stop,j.checksum AS forward_sum,s.mailbox_id AS forward_from,
+            coalesce(f.state='active' AND coalesce(t.forward_outside,true),false) AS forward_ok,extract(epoch FROM greatest(s.created_at,s.send_at))::bigint AS created,s.attempts,
             m.active AND d.verified_at IS NOT NULL AS allowed,s.send_at IS NOT NULL AND t.paused_at IS NOT NULL AS paused,
             EXISTS(SELECT 1 FROM suppressions x WHERE x.tenant_id=s.tenant_id
                 AND (x.reason<>'unsubscribed' OR s.unsubscribe IS NOT NULL) AND x.address IN (SELECT lower(r) FROM unnest(s.recipients||s.bcc) r)) AS suppressed,
@@ -422,6 +461,8 @@ impl Worker {
             FROM sends s JOIN mailboxes m USING(tenant_id,mailbox_id) JOIN domains d USING(tenant_id,domain)
             JOIN tenants t USING(tenant_id) LEFT JOIN relay_settings r USING(tenant_id)
             LEFT JOIN fay_platform_relay() p ON true
+            LEFT JOIN forward_targets f ON f.tenant_id=s.tenant_id AND f.target_id=s.forward_target
+            LEFT JOIN forward_jobs j ON j.tenant_id=s.tenant_id AND j.target_id=s.forward_target AND j.object_id=s.forward_object
             WHERE s.tenant_id=$1 AND s.send_id=$2 AND s.lease_id=$3",
         )
         .bind(tenant)
@@ -442,8 +483,16 @@ impl Worker {
         if job.suppressed {
             return done(Failed("recipient_suppressed", None));
         }
+        // The person behind the address may have stopped it since it was queued,
+        // or a rollback may have left it lying for days.
+        if job.forward && !job.forward_ok {
+            return done(Failed("forward_stopped", None));
+        }
+        if job.forward && job.expired {
+            return done(Failed("too_late", None));
+        }
         // Mail apps keep their own copy. This one carries no relay headers.
-        let copy = match job.keep_sent && job.content.0.message_id.is_none() {
+        let copy = match job.keep_sent && !job.forward && job.content.0.message_id.is_none() {
             true => Some(mime(id, &job, false)?),
             false => None,
         };
@@ -468,7 +517,19 @@ impl Worker {
             (None, Some(_)) => return done(Retry("domain_not_ready", None)),
             (None, None) => return done(Retry("relay_not_configured", None)),
         };
-        let raw = stuff(&mime(id, &job, true)?);
+        let raw = match (&job.forward_sum, job.forward_from) {
+            (Some(sum), Some(mailbox)) if job.forward => {
+                let found =
+                    crate::inbox::stored(&self.pool, &self.store, tenant, mailbox, sum).await?;
+                let made = found.and_then(|m| forwarded(id, &job, mailbox, &m.raw));
+                match made {
+                    Some(raw) => stuff(&raw),
+                    None => return done(Failed("deleted", None)),
+                }
+            }
+            _ if job.forward => return done(Failed("deleted", None)),
+            _ => stuff(&mime(id, &job, true)?),
+        };
         // Free the files before waiting on the network.
         job.attachments = None;
         let path = if platform {
@@ -607,7 +668,7 @@ impl Worker {
 
     async fn step(&self) -> Result<bool> {
         let Some((tenant, id, lease)) =
-            sqlx::query_as::<_, (Uuid, Uuid, Uuid)>("SELECT * FROM fay_claim_send()")
+            sqlx::query_as::<_, (Uuid, Uuid, Uuid)>("SELECT * FROM fay_claim_send(true)")
                 .fetch_optional(&self.pool)
                 .await?
         else {
@@ -771,6 +832,12 @@ mod tests {
             open_image: Some("https://x.test/o/tok.gif".into()),
             unsubscribe: Some("https://x.test/u/tok".into()),
             automatic: true,
+            forward_sum: None,
+            forward_from: None,
+            forward_stop: None,
+            forward_ok: false,
+            forward: false,
+            expired: false,
             platform_tenant: None,
         };
         let id = Uuid::new_v4();
@@ -840,6 +907,12 @@ mod tests {
             open_image: None,
             unsubscribe: None,
             automatic: false,
+            forward_sum: None,
+            forward_from: None,
+            forward_stop: None,
+            forward_ok: false,
+            forward: false,
+            expired: false,
             platform_tenant: None,
         };
         let id = Uuid::new_v4();
@@ -927,6 +1000,12 @@ mod tests {
             open_image: None,
             unsubscribe: None,
             automatic: false,
+            forward_sum: None,
+            forward_from: None,
+            forward_stop: None,
+            forward_ok: false,
+            forward: false,
+            expired: false,
             platform_tenant: None,
         };
         let raw = mime(Uuid::new_v4(), &job, true).unwrap();
@@ -986,6 +1065,12 @@ mod tests {
             open_image: None,
             unsubscribe: None,
             automatic: false,
+            forward_sum: None,
+            forward_from: None,
+            forward_stop: None,
+            forward_ok: false,
+            forward: false,
+            expired: false,
             platform_tenant: Some(tenant),
         };
         let id = Uuid::new_v4();
