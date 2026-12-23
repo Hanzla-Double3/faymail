@@ -21,18 +21,17 @@ fn seconds(name: &str, default: u64) -> u64 {
 pub(super) async fn run(app: App, config: Config, client: Client) {
     let every = seconds("FAY_RESEND_SYNC_SECONDS", 60);
     loop {
-        let wait = match sync(&app, &config, &client).await {
-            Ok(()) => every,
+        match sync(&app, &config, &client).await {
+            Ok(()) => super::records::pause(every).await,
             Err(Fail::Wait(secs)) => {
                 eprintln!("Resend asked FayMail to slow down; next domain check in {secs}s");
-                secs.max(every)
+                tokio::time::sleep(Duration::from_secs(secs.max(every))).await;
             }
             Err(e) => {
                 eprintln!("Resend sync stopped early: {e}");
-                every
+                tokio::time::sleep(Duration::from_secs(every)).await;
             }
-        };
-        tokio::time::sleep(Duration::from_secs(wait)).await;
+        }
     }
 }
 

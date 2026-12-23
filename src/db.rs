@@ -158,7 +158,8 @@ pub async fn migrate() -> Result<()> {
         GRANT SELECT,INSERT ON forward_notices TO {role};
         GRANT EXECUTE ON FUNCTION fay_claim_send(boolean),fay_claim_forward(),fay_forward_cleared(),fay_forward_link(uuid,text),
             fay_forward_blocked(text),fay_forward_blocks(),fay_forward_unblock(text),fay_forward_allow(uuid,boolean),
-            fay_forward_notices(),fay_forward_noticed(uuid,uuid) TO {role};
+            fay_forward_notices(),fay_forward_noticed(uuid,uuid),
+            fay_setup_notices(),fay_setup_noticed(uuid,text) TO {role};
         GRANT SELECT,INSERT,DELETE ON suppressions TO {role};
         GRANT SELECT,INSERT,UPDATE,DELETE ON webhook_endpoints,push_subscriptions,sessions TO {role};
         GRANT SELECT,INSERT,UPDATE ON notification_jobs TO {role};

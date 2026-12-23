@@ -2,6 +2,15 @@
 
 Each release's notes are on its [GitHub release](https://github.com/Hanzla-Double3/faymail/releases). This file records what those pages cannot.
 
+## 0.1.36
+
+DNS setup in two steps ([Phase 40](PHASES.md)): the Domains page leads from verifying a domain to its sending records, shows for each record whether DNS has it, recommends DMARC and says when SPF is not needed. A banner stays until the domain can send, and the account's owner gets one reminder email. Adds migration 0038. A rollback to 0.1.35 loses only these pages and the reminder.
+
+- New route `GET /v1/admin/domains/{domain}/records` and MCP tool `check_domain`. The MCP tools' `records` have new fields, and now include DMARC.
+- A proxy that forwards only listed paths needs `/domains.js`.
+- The reminder needs `FAY_SYSTEM_SEND_KEY`, platform sending and an owner address. One email per domain, never for domains verified before this release.
+- Domain Connect has a fifth template, `dmarc`. Operators who use Domain Connect submit it like the others; without it the record is there to copy.
+
 ## 0.1.35
 
 Auto-forward ([Phase 39](PHASES.md), [guide](docs/forwarding.md)): new mail in a mailbox also goes to other mailboxes of the account, or to outside addresses that confirm once. Adds migration 0037. After a rollback to 0.1.34 nothing is forwarded, and forwards that were waiting stay unsent.

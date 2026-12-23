@@ -613,6 +613,9 @@ pub(super) async fn system(
     system_with(&app.pool, token, to, subject, text, key).await
 }
 
+/// The key already stands for another message.
+pub(super) const REUSED: &str = "idempotency_key_reused";
+
 pub(super) const SYSTEM_UNAVAILABLE: Error =
     Error(StatusCode::SERVICE_UNAVAILABLE, "system_mail_unavailable");
 
@@ -642,6 +645,7 @@ pub(super) async fn system_with(
         Err(Error(StatusCode::UNPROCESSABLE_ENTITY, e)) => {
             Err(Error(StatusCode::UNPROCESSABLE_ENTITY, e))
         }
+        Err(Error(code, REUSED)) => Err(Error(code, REUSED)),
         Err(Error(code, e)) => {
             eprintln!("System mail not queued: {code} {e}");
             Err(UNAVAILABLE)
@@ -706,7 +710,7 @@ async fn queue(
     .await?;
     if let Some((id, status, original, message_id)) = earlier {
         if original != digest {
-            return Err(Error(StatusCode::CONFLICT, "idempotency_key_reused"));
+            return Err(Error(StatusCode::CONFLICT, REUSED));
         }
         return Ok(json!({"id":id,"status":status,"message_id":message_id}));
     }

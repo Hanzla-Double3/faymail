@@ -37,7 +37,7 @@ const TOOLS: &[Tool] = &[
     Tool {
         name: "list_domains",
         scope: "admin",
-        description: "List the account's domains, whether each is verified, and the DNS records to add at the domain's DNS provider.",
+        description: "List the account's domains and the DNS records each needs, in two steps: 1 proves the domain, 2 lets it send and receive. setup is verify, records, done or blocked.",
         schema: none,
         read_only: true,
         destructive: false,
@@ -45,7 +45,7 @@ const TOOLS: &[Tool] = &[
     Tool {
         name: "add_domain",
         scope: "admin",
-        description: "Add a domain to the account. Returns the DNS records that prove ownership and receive mail.",
+        description: "Add a domain to the account. Returns its DNS records in two steps: first the one that proves ownership, then, after verify_domain, the rest. The sending records appear only after verifying, so tell the user that a second step follows.",
         schema: || {
             json!({"type":"object","required":["domain"],"additionalProperties":false,
             "properties":{"domain":{"type":"string","description":"For example example.com"}}})
@@ -56,12 +56,23 @@ const TOOLS: &[Tool] = &[
     Tool {
         name: "verify_domain",
         scope: "admin",
-        description: "Check the ownership TXT record of a domain. Run it after the user added the record; DNS can take a few minutes.",
+        description: "Check the ownership TXT record of a domain. Run it after the user added the record; DNS can take a few minutes. Returns the records of step 2, which are still needed for sending. If none has use sending while setup is records, run check_domain again after a few seconds.",
         schema: || {
             json!({"type":"object","required":["domain"],"additionalProperties":false,
             "properties":{"domain":{"type":"string"}}})
         },
         read_only: false,
+        destructive: false,
+    },
+    Tool {
+        name: "check_domain",
+        scope: "admin",
+        description: "Look up a domain's records in DNS. found is true, false, or null when DNS did not answer; current holds what is there instead or as well. Never have the user add a second SPF or DMARC record.",
+        schema: || {
+            json!({"type":"object","required":["domain"],"additionalProperties":false,
+            "properties":{"domain":{"type":"string"}}})
+        },
+        read_only: true,
         destructive: false,
     },
     Tool {
@@ -274,47 +285,10 @@ async fn call(
     (code, serde_json::from_slice(&bytes).unwrap_or(json!({})))
 }
 
-/// The records a domain needs: ownership, and MX when this server knows its name.
-fn records(app: &App, domain: &Value) -> Value {
-    let name = domain["domain"].as_str().unwrap_or_default();
-    let mut list = vec![];
-    if domain["verified_at"].is_null() {
-        list.push(
-            json!({"type":"TXT","name":format!("_faymail.{name}"),"value":domain["challenge"],
-            "purpose":"Proves ownership. Add it, then run verify_domain."}),
-        );
-    }
-    if let Some(host) = &app.site.mx {
-        list.push(
-            json!({"type":"MX","name":name,"value":format!("10 {host}."),
-            "purpose":"Delivers incoming mail to FayMail."}),
-        );
-    }
-    for token in domain["ses_dkim"].as_array().into_iter().flatten() {
-        let token = token.as_str().unwrap_or_default();
-        list.push(json!({"type":"CNAME","name":format!("{token}._domainkey.{name}"),
-            "value":format!("{token}.dkim.amazonses.com"),
-            "purpose":"Lets FayMail sign mail from this domain (DKIM). Sending starts once SES finds it."}));
-    }
-    for record in domain["resend_records"].as_array().into_iter().flatten() {
-        let value = match record["type"].as_str() {
-            Some("MX") => format!(
-                "{} {}",
-                record["priority"].as_i64().unwrap_or(10),
-                record["value"].as_str().unwrap_or_default()
-            ),
-            _ => record["value"].as_str().unwrap_or_default().to_owned(),
-        };
-        list.push(json!({"type":record["type"],"name":record["name"],"value":value,
-            "purpose":"Lets FayMail send from this domain (DKIM and SPF). Sending starts once Resend finds them."}));
-    }
-    let sending = if domain["resend_state"].is_null() {
-        &domain["ses_state"]
-    } else {
-        &domain["resend_state"]
-    };
-    json!({"domain":name,"verified":!domain["verified_at"].is_null(),
-        "sending":sending,"records":list})
+/// A domain as the tools show it: its steps and records.
+fn records(domain: &Value) -> Value {
+    json!({"domain":domain["domain"],"verified":!domain["verified_at"].is_null(),"setup":domain["setup"],
+        "sending":domain["sending"],"records":domain["records"],"note":domain["note"],"spf":domain["spf"]})
 }
 
 fn text(arguments: &Value, name: &str) -> Option<String> {
@@ -353,7 +327,7 @@ async fn run(
             let empty = vec![];
             let value = match name {
                 "list_domains" => json!(d["domains"].as_array().unwrap_or(&empty).iter()
-                    .map(|x| records(app, x)).collect::<Vec<_>>()),
+                    .map(records).collect::<Vec<_>>()),
                 "list_mailboxes" => json!(d["mailboxes"].as_array().unwrap_or(&empty).iter()
                     .map(|m| json!({"mailbox_id":m["mailbox_id"],"address":m["address"],"active":m["active"],
                         "send_only":m["receives"] == json!(false),"used_bytes":m["used_bytes"],"quota_bytes":m["quota_bytes"]}))
@@ -383,17 +357,30 @@ async fn run(
                 return (code, value);
             }
             let row = json!({"domain":domain.to_ascii_lowercase(),"challenge":value["value"],"verified_at":null});
-            (code, records(app, &row))
+            let by = super::records::sending_by(app, false);
+            (
+                code,
+                super::records::describe(app.site.mx.as_deref(), by, &row),
+            )
         }
-        "verify_domain" => {
+        "verify_domain" | "check_domain" => {
             let Some(domain) = segment("domain") else {
                 return invalid;
             };
+            let path = format!("/v1/admin/domains/{domain}");
+            if name == "verify_domain" {
+                let verify = format!("{path}/verify");
+                let (code, value) = call(app, auth, Method::POST, &verify, None, None).await;
+                if !code.is_success() {
+                    return (code, value);
+                }
+            }
+            // Verified is not the end: the answer names what is still missing.
             call(
                 app,
                 auth,
-                Method::POST,
-                &format!("/v1/admin/domains/{domain}/verify"),
+                Method::GET,
+                &format!("{path}/records"),
                 None,
                 None,
             )

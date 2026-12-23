@@ -7,7 +7,7 @@ import time
 import urllib.error
 import urllib.request
 
-from foundation import BIN, call, cli, prepare, run
+from foundation import BIN, call, cli, prepare, run, zone
 from inbox import deliver
 from sending import sql
 from transport import wait_for
@@ -217,7 +217,7 @@ def checks():
             assert e.code == 405
         print("PASS MCP handshake, versions, origin check, key check and notifications")
 
-        assert names(admin) == ["add_domain", "create_key", "create_mailbox", "list_domains", "list_keys",
+        assert names(admin) == ["add_domain", "check_domain", "create_key", "create_mailbox", "list_domains", "list_keys",
                                 "list_mailboxes", "revoke_key", "verify_domain"], names(admin)
         described = {t["name"]: t for t in rpc(admin, "tools/list")["result"]["tools"]}
         assert described["revoke_key"]["annotations"]["destructiveHint"] is True
@@ -230,13 +230,17 @@ def checks():
         records = added["structuredContent"]["records"]
         txt = next(r for r in records if r["type"] == "TXT")
         assert txt["name"] == "_faymail.one.test"
-        assert next(r for r in records if r["type"] == "MX")["value"] == "10 mail.example.test."
+        mx = next(r for r in records if r["type"] == "MX")
+        assert (mx["value"], mx["priority"]) == ("mail.example.test", 10), mx
         assert tool(admin, "add_domain", domain="bad domain")["isError"]
         assert tool(admin, "verify_domain", domain="one.test")["isError"]
         Path("answer").write_text(json.dumps(txt["value"]) + "\n")
+        zone({("MX", "one.test"): ["10 mail.example.test."]})
         assert not tool(admin, "verify_domain", domain="one.test")["isError"]
         [listed] = json.loads(tool(admin, "list_domains")["content"][0]["text"])
-        assert listed["verified"] and [r["type"] for r in listed["records"]] == ["MX"]
+        assert listed["verified"] and [(r["use"], r["type"]) for r in listed["records"]] == [("policy", "TXT"), ("receiving", "MX")], listed
+        looked = tool(admin, "check_domain", domain="one.test")["structuredContent"]
+        assert [r["found"] for r in looked["records"]] == [False, True] and looked["setup"] == "done", looked
         box = tool(admin, "create_mailbox", address="hello@one.test")["structuredContent"]["mailbox_id"]
         codes = tool(admin, "create_mailbox", address="codes@one.test", send_only=True)["structuredContent"]["mailbox_id"]
         boxes = json.loads(tool(admin, "list_mailboxes")["content"][0]["text"])

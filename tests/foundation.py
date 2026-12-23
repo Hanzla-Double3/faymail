@@ -182,6 +182,33 @@ def verify():
         api.wait()
 
 
+def zone(records):
+    """Make the stand-in for dig answer record lookups from {(type, name): [data]}.
+
+    A name with None fails like an unreachable name server. Ownership checks
+    keep reading their answer file."""
+    before = Path("dig-short")
+    if not before.exists():
+        Path("dig").rename(before)
+        Path("dig").write_text("""#!/bin/sh
+[ "$2" = +short ] && exec "$(dirname "$0")/dig-short" "$@"
+status=NOERROR
+[ -e "zone/$5 $6 down" ] && status=SERVFAIL
+echo ";; ->>HEADER<<- opcode: QUERY, status: $status, id: 1"
+cat "zone/$5 $6" 2>/dev/null || true
+""")
+        Path("dig").chmod(0o700)
+    new = Path("zone-new")
+    new.mkdir()
+    for (kind, name), data in records.items():
+        if data is None:
+            (new / f"{kind} {name}. down").touch()
+        else:
+            (new / f"{kind} {name}.").write_text("".join(f"{name}.\t60\tIN\t{kind}\t{x}\n" for x in data))
+    shutil.rmtree("zone", ignore_errors=True)
+    new.rename("zone")
+
+
 def run(external, checks=verify):
     with tempfile.TemporaryDirectory(prefix="fay-foundation-") as tmp:
         os.chdir(tmp)

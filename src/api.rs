@@ -14,6 +14,7 @@ mod opens;
 mod pages;
 mod people;
 mod platform;
+mod records;
 mod resend_sync;
 pub(crate) mod send;
 mod ses_sync;
@@ -482,6 +483,9 @@ pub async fn run() -> anyhow::Result<()> {
         tokio::spawn(imports::notices(state.clone()));
     }
     tokio::spawn(forwarding::run(state.clone()));
+    if state.site.system_key.is_some() && (state.platform.is_some() || state.resend.is_some()) {
+        tokio::spawn(records::reminders(state.clone()));
+    }
     if saas {
         tokio::spawn(holds::run(state.clone()));
         tokio::spawn(budget::run(state.clone()));
@@ -544,6 +548,7 @@ pub async fn run() -> anyhow::Result<()> {
         )
         .route("/v1/domain-connect/return", get(connect::back))
         .route("/v1/admin/domains/{domain}/connect", get(connect::offer))
+        .route("/v1/admin/domains/{domain}/records", get(records::show))
         .route(
             "/mcp",
             post(mcp::handle)

@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 use std::{env, fs, os::unix::fs::PermissionsExt, path::Path};
 
 /// One template per job, so each click does one thing.
-pub const SERVICES: [&str; 4] = ["verify", "send-ses", "send-resend", "receive"];
+pub const SERVICES: [&str; 5] = ["verify", "send-ses", "send-resend", "dmarc", "receive"];
 
 pub struct Config {
     /// The operator's Domain Connect provider id, a domain they control.
@@ -183,7 +183,7 @@ impl Config {
             .collect()
     }
 
-    /// The four templates, for the operator to submit under their own id.
+    /// The templates, for the operator to submit under their own id.
     pub fn templates(&self, name: &str, redirect_host: &str) -> Vec<Value> {
         let base = |service: &str, title: &str, description: &str, records: Value| {
             json!({
@@ -233,6 +233,14 @@ impl Config {
                     {"type": "MX", "host": "%sendhost%", "pointsTo": "%feedback%", "priority": 10, "ttl": 3600},
                     {"type": "SPFM", "host": "%sendhost%", "spfRules": "include:amazonses.com"},
                 ]),
+            ),
+            base(
+                "dmarc",
+                "Protect your name (DMARC)",
+                "Tells inboxes that you look after the domain. It does not block any mail.",
+                json!([{"type": "TXT", "host": "_dmarc", "data": "v=DMARC1; p=none", "ttl": 3600,
+                    "txtConflictMatchingMode": "Prefix", "txtConflictMatchingPrefix": "v=DMARC1",
+                    "essential": "OnApply"}]),
             ),
             base(
                 "receive",
