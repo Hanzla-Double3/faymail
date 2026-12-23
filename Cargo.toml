@@ -23,7 +23,8 @@ serde_json = "1"
 dotenvy = "0.15"
 hex = "0.4"
 rand = "0.8"
-chacha20poly1305 = "0.10"
+# zeroize wipes the key from memory after use. 0.10 always did.
+chacha20poly1305 = { version = "0.11", features = ["zeroize"] }
 url = "2"
 rust-s3 = { version = "0.39", default-features = false, features = ["fail-on-err","tokio-rustls-tls-ring"] }
 mail-builder = { version = "2", default-features = false }
