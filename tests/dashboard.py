@@ -831,6 +831,12 @@ def operator_overview(page, view, tenant, a, box, base):
     expect(tip).to_contain_text(f"{accepted}Accepted")
     if SHOTS:
         page.screenshot(path=f"{SHOTS}/operator-tip-1280.png")
+    # A new width draws the chart again. The reader keeps the focus and the day.
+    wide = sends.bounding_box()["width"]
+    page.set_viewport_size({"width": 1100, "height": 820})
+    expect(sends).not_to_have_attribute("width", str(int(wide)))
+    expect(sends).to_be_focused()
+    expect(tip).to_contain_text(f"{accepted}Accepted")
     page.keyboard.press("Escape")
     expect(tip).to_have_count(0)
     area = sends.bounding_box()
@@ -914,6 +920,13 @@ def forwarding_ui(page, view, tenant, a, box, base):
     add("ann@outside.test")
     expect(row("ann@outside.test")).to_contain_text("Waiting for confirmation")
     expect(row("ann@outside.test").get_by_role("button", name="Ask again")).to_have_count(0)
+    team = next(m["mailbox_id"] for m in call(a, "GET", "admin")["mailboxes"] if m["address"] == "team@second.test")
+    view.go(f"#/admin/{tenant}/mailboxes/{team}")
+    expect(page.get_by_role("heading", level=1)).to_have_text("team@second.test")
+    add("ann@outside.test")
+    expect(part.get_by_role("alert")).to_contain_text("Once it confirms, you can add it here right away. Otherwise try again after")
+    shots("forwarding-asked", part)
+    view.go(here)
 
     text = sql("SELECT content->>'text' FROM sends WHERE starts_with(idempotency_key,'forward-ask:ann@outside.test')")
     link = re.search(r"http://\S+/f/\S+", text)[0]
