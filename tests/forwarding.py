@@ -325,6 +325,8 @@ def exercise(server):
     assert state(OUT) == ("active", None)
     deliver(message("Resumed"))
     wait_for(lambda: out("Resumed", OUT))
+    # Without a Reply-To of its own, an answer goes to the author, not to the mailbox.
+    assert [r.addr_spec for r in out("Resumed", OUT)[0]["mail"]["Reply-To"].addresses] == ["cee@c.test"]
     # What a mail app's unsubscribe button posts.
     assert "Forwarding is stopped" in link(url, raw=b"List-Unsubscribe=One-Click")
     assert state(OUT) == ("stopped", "stopped")

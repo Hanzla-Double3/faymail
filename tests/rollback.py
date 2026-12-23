@@ -14,7 +14,7 @@ import tarfile
 import tempfile
 
 import deploy as suite
-from deploy import ALICE, HOST, ROOT, Site, container, deploy, owner_sql
+from deploy import ALICE, HOST, ROOT, Site, container, deploy, local_dns, owner_sql
 from transport import wait_for
 
 
@@ -75,6 +75,7 @@ def exercise(old, new):
     try:
         switch(old[0])
         deploy("init", HOST)
+        local_dns()
         use(old)
         admin = json.loads(deploy("tenant-create", "One", "5000000").splitlines()[-1])["token"]
         site.call(admin, "POST", "admin/domains", {"domain": "one.test"})
@@ -91,7 +92,9 @@ def exercise(old, new):
         wait_for(accepted, 120)
         receive("previous release")
         send("previous release")
-        jobs = lambda: int(owner_sql("SELECT count(*) FROM forward_jobs"))
+        # Compose may print its progress above the answer.
+        number = lambda query: int(owner_sql(query).splitlines()[-1])
+        jobs = lambda: number("SELECT count(*) FROM forward_jobs")
         for step, version in [("upgraded", new), ("rolled back", old), ("upgraded again", new)]:
             use(version)
             wait_for(accepted, 120)
@@ -107,9 +110,9 @@ def exercise(old, new):
                 # Nor may it send a forward that was still waiting: it would go out empty.
                 owner_sql(f"UPDATE sends SET forward_target=gen_random_uuid(),next_attempt_at=now(),attempts=0 WHERE send_id='{sent[step]}'")
                 owner_sql(f"UPDATE sends SET next_attempt_at=now(),attempts=0 WHERE send_id='{sent['upgraded']}'")
-                tries = lambda name: owner_sql(f"SELECT attempts FROM sends WHERE send_id='{sent[name]}'").strip()
-                wait_for(lambda: tries("upgraded") != "0", 60)
-                assert tries("rolled back") == "0", "the earlier release tried a forward"
+                tries = lambda name: number(f"SELECT attempts FROM sends WHERE send_id='{sent[name]}'")
+                wait_for(lambda: tries("upgraded") > 0, 60)
+                assert tries("rolled back") == 0, "the earlier release tried a forward"
                 owner_sql(f"UPDATE sends SET forward_target=NULL WHERE send_id='{sent[step]}'")
             assert "Verified" in deploy("verify")
             running = sp.check_output(["docker", "inspect", "-f", "{{.Config.Image}}", container("api")], text=True).strip()
