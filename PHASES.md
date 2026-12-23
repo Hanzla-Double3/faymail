@@ -387,6 +387,21 @@ Mail apps can file mail into folders, and copies of what the API sends can be ke
 
 **Evidence** — The [IMAP suite](tests/imap.py), with local and S3 storage, lists the special-use folders, creates nested folders and refuses clashes and bad names, checks STATUS, LIST patterns and LSUB, copies with COPYUID and counts the storage, keeps copies out of the API and its events, moves with the date and flags kept and EXPUNGE in both sessions, appends with flags and a date, expunges inside one folder, refuses APPEND and COPY past the quota with nothing left behind, renames a folder with its children and contents, protects special folders, and returns storage when a folder is deleted. The [sending suite](tests/sending.py) checks that nothing is copied while copies are off, that an accepted send is copied once with Cc and HTML and no provider headers, stays out of the INBOX, and is skipped when storage is full. The IMAP suite also creates, renames and protects folders over the API with names mail apps read, moves a message with a new ID while an IMAP session gets its EXPUNGE, marks it read and unread, deletes only from Trash, moves in a full mailbox from the API and over IMAP, and empties Trash of mail older than 30 days. The [dashboard suite](tests/dashboard.py) opens folders from the sidebar with the open one marked, reads a message and marks it unread, moves it, deletes it to Trash and for good, creates, renames and deletes a folder, uses the menu on a phone-sized screen, and turns sent copies on and off. Unit tests cover the folder name rules, modified UTF-7, the new commands and dates, and uploads that end in a line break. Real mail clients are still to be tested.
 
+## Phase 40 · DNS setup in two steps · Complete locally
+
+People verified a domain and thought they were done, because the sending records appeared only afterwards and nothing asked for them.
+
+- The domain card shows the steps **1 Verify domain, 2 Add records, done**. Step 2 opens by itself after step 1, within seconds, and each record says whether DNS has it.
+- One list from the server (`GET /v1/admin/domains/{domain}/records`) feeds the dashboard, Copy for AI, the MCP tools (new: `check_domain`) and the reminder.
+- DMARC is recommended when neither the domain nor a parent has a record. An existing one is shown and kept. SPF is shown as not needed where that is true, and nobody is told to add a second record.
+- A banner stays on the overview and Domains pages until sending is on. The owner gets one email an hour after verifying if records are still missing, once per domain and never for domains verified before the upgrade (migration 0038).
+- Domain Connect has a separate `dmarc` template in the code. Nothing is published.
+- A failed DNS lookup is shown as "Could not check", never as missing.
+
+**Evidence** — The [domains suite](tests/domains.py) covers the list, lookups, the reminder and both themes of the page in a browser. The [connect](tests/connect.py) and [MCP](tests/mcp.py) suites cover the DMARC link and the tools.
+
+**Operational limits** — DNS answers in the tests come from a stand-in. SES and Resend decide on their own when a domain may send, which can be later than the page finds the records.
+
 ## Phase 39 · Auto-forward · Complete locally
 
 A mailbox passes its new mail on to other addresses. Off until an admin adds one. The [guide](docs/forwarding.md) explains what is forwarded and how it looks.
@@ -399,7 +414,7 @@ A mailbox passes its new mail on to other addresses. Off until an admin adds one
 - 500 outside forwards a day for a mailbox (`FAY_FORWARD_DAILY`), within the account's own limits. A hard bounce or complaint pauses the address. The owner is emailed about new addresses, copies no longer kept, pauses, stops and limits.
 - Migration 0037 adds three tables with row security and one that the runtime role cannot read. After a rollback the earlier release forwards nothing and leaves waiting forwards alone; they go on after the next upgrade if less than a day has passed.
 
-**Evidence** — The [forwarding suite](tests/forwarding.py) delivers over LMTP and reads what reaches a fake provider: consent, headers, the identical body, loops with and without our header, eight kinds of mail that stay, copies kept and not kept, the switch while mail is queued and at the confirmation, limits, bounce, stop, decline, notices and hosted mode. The [dashboard suite](tests/dashboard.py) sets it up, confirms and stops it in a browser. The [rollback suite](tests/rollback.py) checks that the earlier release queues and sends no forwards.
+**Evidence** — The [forwarding suite](tests/forwarding.py) delivers over LMTP and reads what reaches a fake provider: consent, headers, the identical body, loops with and without our header, eight kinds of mail that stay, copies kept and not kept, the switch while mail is queued and at the confirmation, limits, bounce, stop, decline, notices and hosted mode. The [dashboard suite](tests/dashboard.py) sets it up, confirms and stops it in a browser.
 
 **Operational limits** — Not tried with real providers or with Gmail and Outlook as recipients. The mailbox's domain needs working DKIM and DMARC, or forwards land in spam. SES replaces the Message-ID, so the original's is kept in References.
 

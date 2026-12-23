@@ -8,6 +8,7 @@ It is off unless you set it up. Without it, the Domains page lists the records t
 
 - **A new domain**: one button adds the `_faymail` TXT record. Back on the Domains page, FayMail checks DNS every 10 seconds for up to 10 minutes and marks the domain verified.
 - **Sending records**: once the service has DKIM tokens for the domain, a second button adds the SES DKIM records. With Resend, it adds the DKIM, SPF and bounce records.
+- **DMARC**: a separate, recommended button on verified domains. FayMail looks first and offers it only when neither the domain nor its parent has a DMARC record.
 - **Incoming mail (MX)**: only on verified domains, and as its own step with a warning, because it moves the domain's mail away from its old provider. Old MX records must be removed at the provider.
 - The records always stay listed under **Or add them yourself**.
 
@@ -36,7 +37,7 @@ You need a domain you control to act as your provider id, for example `example.c
 
    ```sh
    faymail domain-connect key        # TXT records for _dck1.example.com
-   faymail domain-connect templates  # four template files
+   faymail domain-connect templates  # five template files
    ```
 
 4. Publish the key's TXT records at `_dck1.<your id>`. Submit the templates to the [Domain-Connect/Templates](https://github.com/Domain-Connect/Templates) repository and follow each provider's onboarding. Some providers review templates by hand, which can take weeks.
@@ -50,6 +51,7 @@ Until a provider has your templates, its customers see the records to copy. To r
 | `verify` | TXT `_faymail` | Until the domain is verified |
 | `send-ses` | Three DKIM CNAMEs | While SES sending records are missing |
 | `send-resend` | DKIM TXT, MX and SPF on the send subdomain (SPF merged with any existing record) | While Resend sending records are missing |
+| `dmarc` | TXT `_dmarc` with `v=DMARC1; p=none` | On verified domains, only while DNS has no DMARC record |
 | `receive` | MX for the domain | On verified domains, as a separate step |
 
 Every link is signed with your key, so a provider refuses a link anyone has altered. No template touches the domain's A, AAAA, `www` or other TXT records.

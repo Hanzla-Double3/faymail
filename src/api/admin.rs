@@ -40,6 +40,13 @@ pub(super) async fn overview(Admin(mut g): Admin, State(app): State<App>) -> Rep
     // Hosted tenants see who sends for them but cannot change it.
     value["sending_managed"] = json!(app.site.saas);
     value["platform_sending"] = json!(app.platform.is_some() || app.resend.is_some());
+    let by = records::sending_by(&app, !value["relay"].is_null());
+    for domain in value["domains"].as_array_mut().into_iter().flatten() {
+        let described = records::describe(app.site.mx.as_deref(), by, domain);
+        for field in ["setup", "sending_by", "sending", "records", "note", "spf"] {
+            domain[field] = described[field].clone();
+        }
+    }
     value["relay_active"] = json!(relay_active(&mut g).await?);
     value["members"] = super::people::members(&mut g).await?;
     // People who sign in with a password. Their keys are not in `keys`.
@@ -202,20 +209,27 @@ async fn check_dns(name: &str, challenge: &str) -> Result<(), Error> {
     Ok(())
 }
 pub(super) async fn verify(Admin(mut g): Admin, Path(name): Path<String>) -> Reply {
-    let challenge: String =
-        sqlx::query_scalar("SELECT challenge FROM domains WHERE tenant_id=$1 AND domain=$2")
-            .bind(g.tenant)
-            .bind(&name)
-            .fetch_one(&mut *g.tx)
-            .await?;
+    let (challenge, before): (String, bool) = sqlx::query_as(
+        "SELECT challenge,verified_at IS NOT NULL FROM domains WHERE tenant_id=$1 AND domain=$2",
+    )
+    .bind(g.tenant)
+    .bind(&name)
+    .fetch_one(&mut *g.tx)
+    .await?;
     check_dns(&name, &challenge).await?;
     sqlx::query("UPDATE domains SET verified_at=now() WHERE tenant_id=$1 AND domain=$2")
         .bind(g.tenant)
         .bind(&name)
         .execute(&mut *g.tx)
         .await?;
-    g.change("domain.verified", name, json!({"verified":true}))
-        .await
+    let reply = g
+        .change("domain.verified", name, json!({"verified":true}))
+        .await;
+    // The person is waiting for the sending records.
+    if reply.is_ok() && !before {
+        records::VERIFIED.notify_one();
+    }
+    reply
 }
 
 #[derive(Deserialize)]

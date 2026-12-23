@@ -158,12 +158,16 @@ FAY_IMAP_TLS_KEY=.local/tls/privkey.pem
 
 ## DNS for each mail domain
 
-| Record | Value | Purpose |
-|---|---|---|
-| TXT `_faymail.example.org` | Shown in the dashboard | Proves ownership |
-| MX `example.org` | `10 mail.example.org.` | Delivers mail to this server |
-| SPF, DKIM, return path | Shown by Resend or SES | Lets the provider send for the domain |
-| TXT `_dmarc.example.org` | Start with `v=DMARC1; p=none` | Tells receivers how to treat forgeries |
+The Domains page leads through two steps: **1 Verify domain**, then **2 Add records**. It lists every record and shows whether DNS has it. Sending records appear only after step 1. Until they are found, a banner stays on the overview and Domains pages, and the account's owner gets one reminder email an hour after verifying (this needs `FAY_SYSTEM_SEND_KEY` and an owner address).
+
+| Step | Record | Value | Purpose |
+|---|---|---|---|
+| 1 | TXT `_faymail.example.org` | Shown in the dashboard | Proves ownership |
+| 2 | DKIM (required for sending) | Shown in the dashboard for platform sending, or by your own Resend or SES account | Lets the provider sign mail for the domain |
+| 2 | TXT `_dmarc.example.org` (recommended) | `v=DMARC1; p=none` | Tells receivers how to treat forgeries. Keep an existing record |
+| 2 | MX `example.org` (to receive) | `mail.example.org`, priority 10 | Delivers mail to this server |
+
+**SPF.** Platform sending through SES needs no SPF record on the domain: bounces go to Amazon's own address, and DKIM is what DMARC checks. Resend needs one on its `send.` subdomain, which is in the list. A domain may have only one SPF record, so never add a second.
 
 New mailboxes start to receive within about two minutes. No command is needed.
 

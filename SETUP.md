@@ -354,7 +354,7 @@ FayMail serves the [Model Context Protocol](https://modelcontextprotocol.io) at 
 
 | Key | Tools |
 | --- | --- |
-| admin | `list_domains`, `add_domain`, `verify_domain` (with the DNS records to add), `list_mailboxes`, `create_mailbox` (or a send-only address), `list_keys`, `create_key` (sensitive), `revoke_key` (destructive) |
+| admin | `list_domains`, `add_domain`, `verify_domain`, `check_domain` (the DNS records to add and whether each is found), `list_mailboxes`, `create_mailbox` (or a send-only address), `list_keys`, `create_key` (sensitive), `revoke_key` (destructive) |
 | mail:send | `send_email`, `send_status`, `list_sent` |
 | mail:read | `list_messages`, `read_message` |
 

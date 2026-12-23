@@ -741,7 +741,7 @@ paths:
       description: |
         Domain Connect. When the domain's DNS provider supports the server's templates, returns its
         name and signed links: verify (the TXT challenge, until verified), send (the sending DKIM and
-        SPF records, until sending is ready) and receive (MX, only once verified; this moves incoming
+        SPF records, until sending is ready), dmarc (only while DNS has no DMARC record) and receive (MX, only once verified; this moves incoming
         mail away from the old provider). provider is null when there is nothing to offer, including
         on servers without FAY_DOMAIN_CONNECT_ID. Lookups are kept a day; 429 too_many_lookups after
         10 new lookups an hour per account.
@@ -760,7 +760,62 @@ paths:
                     properties:
                       verify: {type: string, format: uri}
                       send: {type: string, format: uri}
+                      dmarc: {type: string, format: uri}
                       receive: {type: string, format: uri}
+        default: {$ref: "#/components/responses/Error"}
+  /v1/admin/domains/{domain}/records:
+    parameters:
+      - {name: domain, in: path, required: true, schema: {type: string}}
+    get:
+      tags: [admin]
+      summary: The DNS records a domain needs, and what DNS has now
+      description: |
+        Setup has two steps: step 1 proves the domain, step 2 holds the records for sending and
+        receiving. Sending records of the service (use sending) exist only after step 1, usually
+        within seconds. Answers are kept for ten seconds. The overview (GET /v1/admin) has the same
+        list for every domain, without the lookups. Never add a second SPF or DMARC record.
+      responses:
+        "200":
+          description: The steps and records
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [domain, verified, setup, sending_by, sending, records, note, spf, spf_current]
+                properties:
+                  domain: {type: string}
+                  verified: {type: boolean}
+                  setup:
+                    type: string
+                    enum: [verify, records, done, blocked]
+                    description: The step the domain is at. blocked means that the service cannot send from it.
+                  sending_by:
+                    type: [string, "null"]
+                    enum: [service, own, null]
+                    description: own means that the account's own provider sends and lists its records itself.
+                  sending: {type: [string, "null"], description: State of the domain at the service's provider}
+                  records:
+                    type: array
+                    items:
+                      type: object
+                      required: [type, name, value, priority, step, use, required, purpose, found, current]
+                      properties:
+                        type: {type: string, enum: [TXT, CNAME, MX]}
+                        name: {type: string}
+                        value: {type: string}
+                        priority: {type: [integer, "null"], description: For MX only. Most DNS providers have a separate field for it}
+                        step: {type: integer, enum: [1, 2]}
+                        use: {type: string, enum: [ownership, sending, policy, receiving]}
+                        required: {type: boolean}
+                        purpose: {type: string}
+                        found: {type: [boolean, "null"], description: Null when DNS did not answer}
+                        current:
+                          type: array
+                          items: {type: string}
+                          description: What is at that name instead or as well. For DMARC, the record in force.
+                  note: {type: [string, "null"], description: Advice for adding the CNAME records}
+                  spf: {type: string, description: Whether an SPF record is needed}
+                  spf_current: {type: [array, "null"], items: {type: string}, description: SPF records on the domain now}
         default: {$ref: "#/components/responses/Error"}
   /v1/admin/domains/{domain}/verify:
     parameters:

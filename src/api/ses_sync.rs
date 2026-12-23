@@ -24,7 +24,7 @@ pub(super) async fn run(app: App, config: Config, client: Client) {
         if let Err(e) = sync(&app, &config, &client, status_every).await {
             eprintln!("SES sync stopped early: {e:#}");
         }
-        tokio::time::sleep(std::time::Duration::from_secs(every)).await;
+        super::records::pause(every).await;
     }
 }
 

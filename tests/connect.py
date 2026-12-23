@@ -23,13 +23,13 @@ from cryptography.hazmat.primitives.asymmetric import padding
 from playwright.sync_api import expect, sync_playwright
 
 from dashboard import SHOTS, Pages
-from foundation import BIN, call, cli, prepare, run
+from foundation import BIN, call, cli, prepare, run, zone
 from inbox import provision
 from sending import openssl, sql
 from transport import ALICE, wait_for
 
 PROVIDER_ID = "connect.example"
-SUPPORTED = {"verify", "send-ses", "receive"}
+SUPPORTED = {"verify", "send-ses", "dmarc", "receive"}
 
 
 class Provider:
@@ -140,7 +140,7 @@ def exercise(provider):
     key = public_key()
     templates = cli("domain-connect", "templates")
     names = [line for line in templates.splitlines() if line.endswith(".json")]
-    assert names == [f"{PROVIDER_ID}.{s}.json" for s in ("verify", "send-ses", "send-resend", "receive")], names
+    assert names == [f"{PROVIDER_ID}.{s}.json" for s in ("verify", "send-ses", "send-resend", "dmarc", "receive")], names
     assert '"syncRedirectDomain": "127.0.0.1"' in templates and '"syncPubKeyDomain": "connect.example"' in templates
     print("PASS templates and the public key are printed for the operator, under the configured provider id")
 
@@ -163,6 +163,13 @@ def exercise(provider):
     assert (fields["dkim1"], fields["dkim3"]) == ("k1", "k3"), fields
     assert check_link(offer["links"]["receive"], key, "receive", "one.test")["mx"] == "mx.faymail.test"
     sql("UPDATE domains SET ses_state='verified' WHERE domain='one.test'")
+    assert set(call(a, "GET", "admin/domains/one.test/connect")["links"]) == {"receive"}
+    # DMARC only when DNS surely has none; without an answer it is not offered.
+    zone({})
+    offer = call(a, "GET", "admin/domains/one.test/connect")
+    assert set(offer["links"]) == {"dmarc", "receive"}, offer
+    check_link(offer["links"]["dmarc"], key, "dmarc", "one.test")
+    zone({("TXT", "_dmarc.one.test"): ['"v=DMARC1; p=reject"']})
     assert set(call(a, "GET", "admin/domains/one.test/connect")["links"]) == {"receive"}
     # Resend's records need a template the provider does not have here.
     sql("UPDATE domains SET ses_dkim=NULL,ses_state=NULL,resend_state='pending',resend_records="

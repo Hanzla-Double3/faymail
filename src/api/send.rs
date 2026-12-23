@@ -613,11 +613,44 @@ pub(super) async fn system(
     system_with(&app.pool, token, to, subject, text, key).await
 }
 
+/// Like `system`, for a notice that goes out once for its key, whatever its
+/// text. A key that was used before counts as sent.
+pub(super) async fn system_once(
+    app: &App,
+    to: &str,
+    subject: &str,
+    text: &str,
+    key: String,
+) -> Result<(), Error> {
+    let token = app.site.system_key.as_deref().ok_or(SYSTEM_UNAVAILABLE)?;
+    match queue_system(&app.pool, token, to, subject, text, key).await {
+        Err(Error(_, REUSED)) => Ok(()),
+        other => other,
+    }
+}
+
+/// The key already stands for another message.
+const REUSED: &str = "idempotency_key_reused";
+
 pub(super) const SYSTEM_UNAVAILABLE: Error =
     Error(StatusCode::SERVICE_UNAVAILABLE, "system_mail_unavailable");
 
 /// Like `system`, for commands that run without the API's state.
 pub(super) async fn system_with(
+    pool: &PgPool,
+    token: &str,
+    to: &str,
+    subject: &str,
+    text: &str,
+    key: String,
+) -> Result<(), Error> {
+    match queue_system(pool, token, to, subject, text, key).await {
+        Err(Error(_, REUSED)) => Err(SYSTEM_UNAVAILABLE),
+        other => other,
+    }
+}
+
+async fn queue_system(
     pool: &PgPool,
     token: &str,
     to: &str,
@@ -642,6 +675,7 @@ pub(super) async fn system_with(
         Err(Error(StatusCode::UNPROCESSABLE_ENTITY, e)) => {
             Err(Error(StatusCode::UNPROCESSABLE_ENTITY, e))
         }
+        Err(Error(code, REUSED)) => Err(Error(code, REUSED)),
         Err(Error(code, e)) => {
             eprintln!("System mail not queued: {code} {e}");
             Err(UNAVAILABLE)
@@ -706,7 +740,7 @@ async fn queue(
     .await?;
     if let Some((id, status, original, message_id)) = earlier {
         if original != digest {
-            return Err(Error(StatusCode::CONFLICT, "idempotency_key_reused"));
+            return Err(Error(StatusCode::CONFLICT, REUSED));
         }
         return Ok(json!({"id":id,"status":status,"message_id":message_id}));
     }

@@ -135,10 +135,10 @@ async fn discover(
     })
 }
 
-async fn futures_join<F: std::future::Future>(futures: [F; 4]) -> [F::Output; 4] {
-    let [a, b, c, d] = futures;
-    let (a, b, c, d) = tokio::join!(a, b, c, d);
-    [a, b, c, d]
+async fn futures_join<F: std::future::Future>(futures: [F; 5]) -> [F::Output; 5] {
+    let [a, b, c, d, e] = futures;
+    let (a, b, c, d, e) = tokio::join!(a, b, c, d, e);
+    [a, b, c, d, e]
 }
 
 fn mac(master: &crate::secrets::Master) -> Hmac<Sha256> {
@@ -270,6 +270,13 @@ pub(super) async fn offer(
             let vars: Vec<(&str, &str)> = vars.iter().map(|(k, v)| (*k, v.as_str())).collect();
             links.insert("send".into(), json!(link("send-resend", &vars)));
         }
+    }
+    // Only when DNS surely has none: a second DMARC record breaks both.
+    if row.verified
+        && found.supported.contains(&"dmarc")
+        && super::records::policy(&domain).await == Some(vec![])
+    {
+        links.insert("dmarc".into(), json!(link("dmarc", &[])));
     }
     if row.verified
         && let Some(mx) = app.site.mx.as_deref()
