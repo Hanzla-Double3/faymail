@@ -39,7 +39,7 @@ fn headers(raw: &[u8]) -> Vec<(String, String)> {
 /// What this server's mail edge found when the message arrived. A sender can
 /// write such a header too, but only below the Received line of the edge. In
 /// imported mail the header names the server that received it first.
-pub(super) fn authentication(raw: &[u8], host: Option<&str>) -> Value {
+pub(crate) fn authentication(raw: &[u8], host: Option<&str>) -> Value {
     let list = headers(raw);
     let ours = list
         .iter()
@@ -96,7 +96,7 @@ pub(super) fn authentication(raw: &[u8], host: Option<&str>) -> Value {
 
 /// The thread before this message, oldest first. RFC 5322 falls back to
 /// In-Reply-To when it names exactly one message.
-pub(super) fn references(raw: &[u8]) -> Vec<String> {
+pub(crate) fn references(raw: &[u8]) -> Vec<String> {
     let Some(message) = inbox::parse(raw) else {
         return vec![];
     };

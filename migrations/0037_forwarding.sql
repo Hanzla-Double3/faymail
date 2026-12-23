@@ -53,7 +53,10 @@ CREATE TABLE forward_jobs (
     state text NOT NULL DEFAULT 'waiting' CHECK (state IN ('waiting','sent','done','kept')),
     reason text CHECK (length(reason) <= 200),
     send_id uuid,
-    -- The original left the inbox because forward_keep is off.
+    -- Whether the original stays in the inbox, decided when it arrived. Turning
+    -- forward_keep off later never touches mail that is already here.
+    keep boolean NOT NULL,
+    -- The original left the inbox because keep is off.
     cleared_at timestamptz,
     created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
     next_attempt_at timestamptz NOT NULL DEFAULT clock_timestamp(),
@@ -63,7 +66,8 @@ CREATE TABLE forward_jobs (
 );
 CREATE INDEX forward_jobs_due ON forward_jobs(next_attempt_at) WHERE state = 'waiting';
 CREATE INDEX forward_jobs_send ON forward_jobs(tenant_id, send_id) WHERE send_id IS NOT NULL;
-CREATE INDEX forward_jobs_message ON forward_jobs(tenant_id, mailbox_id, object_id);
+CREATE INDEX forward_jobs_uncleared ON forward_jobs(tenant_id, mailbox_id, object_id)
+    WHERE NOT keep AND cleared_at IS NULL;
 
 -- The target a send forwards to. Its content is the stored message, which the
 -- worker reads when it sends.
@@ -108,9 +112,14 @@ ALTER TABLE forward_blocks ENABLE ROW LEVEL SECURITY;
 CREATE FUNCTION fay_forward_queue() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $$
 BEGIN
-    INSERT INTO public.forward_jobs(tenant_id, target_id, object_id, mailbox_id, checksum)
-        SELECT f.tenant_id, f.target_id, m.object_id, m.mailbox_id, m.checksum
-        FROM public.mail m JOIN public.forward_targets f
+    -- A target that is paused or has not confirmed gets nothing, so then the
+    -- original stays too.
+    INSERT INTO public.forward_jobs(tenant_id, target_id, object_id, mailbox_id, checksum, keep)
+        SELECT f.tenant_id, f.target_id, m.object_id, m.mailbox_id, m.checksum,
+            b.forward_keep OR EXISTS (SELECT 1 FROM public.forward_targets w WHERE w.tenant_id = m.tenant_id
+                AND w.mailbox_id = m.mailbox_id AND w.state IN ('asked','paused'))
+        FROM public.mail m JOIN public.mailboxes b USING (tenant_id, mailbox_id)
+            JOIN public.forward_targets f
             ON f.tenant_id = m.tenant_id AND f.mailbox_id = m.mailbox_id AND f.state = 'active'
         WHERE m.tenant_id = NEW.tenant_id AND m.mailbox_id = NEW.mailbox_id AND m.email_id = NEW.email_id
             AND m.caught IS NOT NULL
@@ -135,13 +144,12 @@ LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $
 $$;
 REVOKE ALL ON FUNCTION fay_claim_forward() FROM PUBLIC;
 
--- Messages to move to Trash: keeping a copy is off, and every target has it.
--- One that any target did not get stays.
+-- Messages to move to Trash: no copy was wanted when they came, and every
+-- target has them. One that any target did not get stays.
 CREATE FUNCTION fay_forward_cleared() RETURNS TABLE(tenant uuid, mailbox uuid, object uuid, sum bytea)
 LANGUAGE sql SECURITY DEFINER STABLE SET search_path = pg_catalog, public, pg_temp AS $$
     SELECT j.tenant_id, j.mailbox_id, j.object_id, j.checksum FROM public.forward_jobs j
-        JOIN public.mailboxes m USING (tenant_id, mailbox_id)
-        WHERE NOT m.forward_keep AND j.cleared_at IS NULL
+        WHERE NOT j.keep AND j.cleared_at IS NULL
         GROUP BY j.tenant_id, j.mailbox_id, j.object_id, j.checksum
         HAVING bool_and(j.state = 'done') LIMIT 100
 $$;
@@ -213,7 +221,10 @@ BEGIN
         WHERE tenant_id = f.tenant_id AND mailbox_id = f.mailbox_id;
     next_state := CASE
         WHEN p_action = 'confirm' AND f.state = 'asked' AND f.asked_at > clock_timestamp() - interval '7 days'
-            AND NOT EXISTS (SELECT 1 FROM public.forward_blocks b WHERE b.address = f.address) THEN 'active'
+            AND NOT EXISTS (SELECT 1 FROM public.forward_blocks b WHERE b.address = f.address)
+            -- Confirmed, but the operator has switched outside targets off meanwhile.
+            THEN CASE WHEN EXISTS (SELECT 1 FROM public.tenants t WHERE t.tenant_id = f.tenant_id
+                AND t.forward_outside = false) THEN 'paused' ELSE 'active' END
         WHEN p_action IN ('stop','block') AND f.state <> 'stopped' THEN 'stopped'
         ELSE f.state END;
     IF p_action = 'block' THEN
@@ -224,11 +235,12 @@ BEGIN
     END IF;
     IF next_state <> f.state THEN
         UPDATE public.forward_targets SET state = next_state, updated_at = clock_timestamp(),
-            confirmed_at = CASE WHEN next_state = 'active' THEN clock_timestamp() ELSE confirmed_at END,
-            reason = CASE WHEN p_action = 'block' THEN 'blocked' WHEN next_state = 'stopped' THEN 'stopped' END
+            confirmed_at = CASE WHEN p_action = 'confirm' THEN clock_timestamp() ELSE confirmed_at END,
+            reason = CASE WHEN p_action = 'block' THEN 'blocked' WHEN next_state = 'stopped' THEN 'stopped'
+                WHEN next_state = 'paused' THEN 'operator' END
             WHERE tenant_id = f.tenant_id AND target_id = f.target_id;
         INSERT INTO public.audit_events(tenant_id, action, subject)
-            VALUES (f.tenant_id, CASE next_state WHEN 'active' THEN 'forward.confirmed' ELSE 'forward.stopped' END, f.address);
+            VALUES (f.tenant_id, CASE next_state WHEN 'stopped' THEN 'forward.stopped' ELSE 'forward.confirmed' END, f.address);
         IF next_state = 'stopped' THEN
             INSERT INTO public.forward_notices(tenant_id, mailbox_id, kind, address)
                 VALUES (f.tenant_id, f.mailbox_id, 'stopped', f.address);

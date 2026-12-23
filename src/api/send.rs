@@ -173,7 +173,7 @@ pub(super) fn file_name(name: &str) -> bool {
 
 /// A Message-ID with or without angle brackets, as found in real mail. Many
 /// senders ignore the RFC 5322 grammar, so only reject what breaks a header.
-pub(super) fn message_id(value: &str) -> Option<&str> {
+pub(crate) fn message_id(value: &str) -> Option<&str> {
     let value = value.trim();
     let id = match value.strip_prefix('<') {
         Some(rest) => rest.strip_suffix('>')?,

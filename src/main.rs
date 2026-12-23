@@ -3,6 +3,8 @@ mod bridge;
 mod counts;
 mod db;
 mod domain_connect;
+#[allow(dead_code)] // Until the worker and API use it.
+mod forward;
 mod guard;
 mod imap;
 mod import;

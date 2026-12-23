@@ -1,6 +1,6 @@
 mod accounts;
 mod admin;
-mod answer;
+pub(crate) mod answer;
 mod budget;
 mod callbacks;
 mod connect;
@@ -14,7 +14,7 @@ mod pages;
 mod people;
 mod platform;
 mod resend_sync;
-mod send;
+pub(crate) mod send;
 mod ses_sync;
 mod session;
 mod signup;
