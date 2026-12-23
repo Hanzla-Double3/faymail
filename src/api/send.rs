@@ -173,7 +173,7 @@ pub(super) fn file_name(name: &str) -> bool {
 
 /// A Message-ID with or without angle brackets, as found in real mail. Many
 /// senders ignore the RFC 5322 grammar, so only reject what breaks a header.
-pub(super) fn message_id(value: &str) -> Option<&str> {
+pub(crate) fn message_id(value: &str) -> Option<&str> {
     let value = value.trim();
     let id = match value.strip_prefix('<') {
         Some(rest) => rest.strip_suffix('>')?,
@@ -508,6 +508,96 @@ pub(super) async fn submit(State(app): State<App>, request: Request) -> Accepted
         answers,
     };
     enqueue(g, key, digest, validated, "api", Some(&app)).await
+}
+
+/// Queues a short text from one of the account's mailboxes, in the caller's
+/// transaction and under the usual limits.
+pub(super) async fn plain_mail(
+    g: &mut Grant,
+    mailbox: Uuid,
+    key: &str,
+    to: &str,
+    subject: &str,
+    text: &str,
+) -> Result<Value, Error> {
+    let body =
+        serde_json::to_vec(&json!({"to":[to],"subject":subject,"text":text,"track_opens":false}))
+            .map_err(|_| INVALID)?;
+    let message: Message = serde_json::from_slice(&body).map_err(|_| INVALID)?;
+    let validated = message.validate(false)?;
+    let digest = Sha256::digest(&body).to_vec();
+    queue(g, mailbox, key, &digest, validated, "api", None).await
+}
+
+/// One received message on its way to an address outside the account.
+pub(super) struct Forward<'a> {
+    pub tenant: Uuid,
+    pub mailbox: Uuid,
+    /// The admin key that added the target.
+    pub key: Uuid,
+    pub target: Uuid,
+    pub object: Uuid,
+    pub address: &'a str,
+    /// Only for the lists of sends. The worker reads the message itself.
+    pub subject: String,
+    pub stop: String,
+}
+
+/// Queues a forward. It counts and is limited like any other send.
+pub(super) async fn forward(app: &App, f: Forward<'_>) -> Result<Uuid, Error> {
+    let mut g = Grant {
+        tx: db::begin(&app.pool, f.tenant).await?,
+        tenant: f.tenant,
+        key: f.key,
+        mailbox: Some(f.mailbox),
+        scope: "admin".into(),
+        push: false,
+        paused: super::Pause::No,
+    };
+    let validated = Validated {
+        recipients: vec![f.address.to_owned()],
+        cc: 0,
+        bcc: vec![],
+        content: Content {
+            subject: f.subject,
+            ..Default::default()
+        },
+        files: vec![],
+        track: false,
+        unsubscribe: false,
+        send_at: None,
+        answers: None,
+    };
+    let key = format!("forward:{}:{}", f.target, f.object);
+    let digest = Sha256::digest(key.as_bytes()).to_vec();
+    let made = queue(&mut g, f.mailbox, &key, &digest, validated, "api", None).await?;
+    let id: Uuid = made["id"]
+        .as_str()
+        .and_then(|id| id.parse().ok())
+        .ok_or(INVALID)?;
+    sqlx::query(
+        "UPDATE sends SET forward_target=$3,forward_object=$4,forward_stop=$5 WHERE tenant_id=$1 AND send_id=$2",
+    )
+    .bind(f.tenant)
+    .bind(id)
+    .bind(f.target)
+    .bind(f.object)
+    .bind(f.stop)
+    .execute(&mut *g.tx)
+    .await?;
+    // Together with the send, or its first event could come before this.
+    sqlx::query(
+        "UPDATE forward_jobs SET state='sent',reason=NULL,send_id=$4,lease_expires_at=NULL
+        WHERE tenant_id=$1 AND target_id=$2 AND object_id=$3 AND state='waiting'",
+    )
+    .bind(f.tenant)
+    .bind(f.target)
+    .bind(f.object)
+    .bind(id)
+    .execute(&mut *g.tx)
+    .await?;
+    g.tx.commit().await?;
+    Ok(id)
 }
 
 /// Queues mail from FayMail itself, such as sign-up links, through the send

@@ -571,13 +571,17 @@ pub(super) async fn sending(
                 'configuration_set',configuration_set,'updated_at',updated_at) FROM relay_settings WHERE tenant_id=$1),
             'callbacks',(SELECT coalesce(jsonb_agg(jsonb_build_object('provider',provider,'topic_arn',topic_arn,
                 'updated_at',updated_at,'path','/v1/callbacks/'||provider||'/'||tenant_id) ORDER BY provider),'[]')
-                FROM callback_settings WHERE tenant_id=$1))",
+                FROM callback_settings WHERE tenant_id=$1),
+            'forward_outside',(SELECT forward_outside FROM tenants WHERE tenant_id=$1))",
     )
     .bind(tenant)
     .fetch_one(&mut *tx)
     .await?;
     tx.commit().await?;
     value["platform_sending"] = json!(app.platform.is_some() || app.resend.is_some());
+    // Unset is the server's default.
+    let outside = value["forward_outside"].as_bool().unwrap_or(!app.site.saas);
+    value["forward_outside"] = json!(outside);
     Ok(Json(value))
 }
 

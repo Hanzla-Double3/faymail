@@ -251,6 +251,10 @@ fay_request PUT admin/callbacks -d '{"provider":"resend","signing_secret":"whsec
 fay_request PUT admin/callbacks -d '{"provider":"ses","topic_arn":"arn:aws:sns:us-east-1:123456789012:faymail"}'
 ```
 
+### Forwarding
+
+`POST /v1/admin/mailboxes/{id}/forwarding/targets` with `{"address":"ann@example.net"}` passes new mail on, after an address outside the account has confirmed. See [auto-forward](docs/forwarding.md).
+
 ## 7. Notifications
 
 Run the worker alongside the API. It needs the runtime database URL, the master key and outbound HTTPS access.
@@ -374,6 +378,7 @@ python3 tests/storage.py
 python3 tests/transport.py
 python3 tests/inbox.py
 python3 tests/sending.py
+python3 tests/forwarding.py
 python3 tests/notify.py
 python3 tests/dashboard.py
 python3 tests/imap.py

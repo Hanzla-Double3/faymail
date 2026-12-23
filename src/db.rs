@@ -26,7 +26,7 @@ fn options(key: &str) -> Result<PgConnectOptions> {
 
 pub async fn runtime() -> Result<PgPool> {
     let pool = PgPool::connect_with(options("DATABASE_URL")?).await?;
-    let safe: bool = sqlx::query_scalar("SELECT bool_and(row_security_active(tbl)) FROM unnest(ARRAY['tenants','domains','mailboxes','api_keys','relay_settings','audit_events','mail','mail_events','sends','send_events','suppressions','callback_settings','webhook_endpoints','push_subscriptions','notification_jobs','sessions','send_notices','budget_packs','folders','imports','import_folders','import_failures','import_uploads','import_pieces','aliases']) tbl")
+    let safe: bool = sqlx::query_scalar("SELECT bool_and(row_security_active(tbl)) FROM unnest(ARRAY['tenants','domains','mailboxes','api_keys','relay_settings','audit_events','mail','mail_events','sends','send_events','suppressions','callback_settings','webhook_endpoints','push_subscriptions','notification_jobs','sessions','send_notices','budget_packs','folders','imports','import_folders','import_failures','import_uploads','import_pieces','aliases','forward_targets','forward_jobs','forward_notices']) tbl")
         .fetch_one(&pool).await?;
     ensure!(
         safe,
@@ -34,7 +34,7 @@ pub async fn runtime() -> Result<PgPool> {
     );
     // Platform tables are reached only through functions, schema_support only by the owner.
     let sealed: bool = sqlx::query_scalar("SELECT NOT bool_or(has_table_privilege(tbl,'SELECT,INSERT,UPDATE,DELETE'))
-        FROM unnest(ARRAY['platform_settings','email_tokens','platform_keys','platform_sessions','schema_support','deleted_tenants','platform_relay','ses_cleanup','resend_cleanup','identities','sign_in_codes','backup_codes','daily_counts','signup_invites']) tbl")
+        FROM unnest(ARRAY['platform_settings','email_tokens','platform_keys','platform_sessions','schema_support','deleted_tenants','platform_relay','ses_cleanup','resend_cleanup','identities','sign_in_codes','backup_codes','daily_counts','signup_invites','forward_blocks']) tbl")
         .fetch_one(&pool).await?;
     ensure!(
         sealed,
@@ -153,6 +153,12 @@ pub async fn migrate() -> Result<()> {
         GRANT SELECT,INSERT,UPDATE ON import_uploads TO {role};
         GRANT SELECT,INSERT ON import_pieces TO {role};
         GRANT SELECT,INSERT,DELETE ON aliases TO {role};
+        GRANT SELECT,INSERT,UPDATE,DELETE ON forward_targets TO {role};
+        GRANT SELECT,UPDATE ON forward_jobs TO {role};
+        GRANT SELECT,INSERT ON forward_notices TO {role};
+        GRANT EXECUTE ON FUNCTION fay_claim_send(boolean),fay_claim_forward(),fay_forward_cleared(),fay_forward_link(uuid,text),
+            fay_forward_blocked(text),fay_forward_blocks(),fay_forward_unblock(text),fay_forward_allow(uuid,boolean),
+            fay_forward_notices(),fay_forward_noticed(uuid,uuid) TO {role};
         GRANT SELECT,INSERT,DELETE ON suppressions TO {role};
         GRANT SELECT,INSERT,UPDATE,DELETE ON webhook_endpoints,push_subscriptions,sessions TO {role};
         GRANT SELECT,INSERT,UPDATE ON notification_jobs TO {role};

@@ -13,7 +13,7 @@ from storage import mock_s3
 from transport import lab, ready, send, wait_for, ALICE, BOB, EXTERNAL
 
 
-def deliver(raw, to=ALICE, expected=250, disconnect=False):
+def deliver(raw, to=ALICE, expected=250, disconnect=False, sender="sender@external.test"):
     with socket.socket(socket.AF_UNIX) as sock:
         sock.settimeout(10)
         sock.connect(".local/sockets/inbox.sock")
@@ -26,7 +26,7 @@ def deliver(raw, to=ALICE, expected=250, disconnect=False):
                 if response[3:4] != b"-":
                     return
         expect(220)
-        for line in ["LHLO fixture.test", "MAIL FROM:<sender@external.test>", f"RCPT TO:<{to}>"]:
+        for line in ["LHLO fixture.test", f"MAIL FROM:<{sender}>", f"RCPT TO:<{to}>"]:
             sock.sendall(line.encode() + b"\r\n")
             expect(250)
         sock.sendall(b"DATA\r\n")

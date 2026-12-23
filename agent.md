@@ -64,6 +64,7 @@ python3 tests/foundation.py
 python3 tests/storage.py
 python3 tests/inbox.py
 python3 tests/sending.py
+python3 tests/forwarding.py
 python3 tests/notify.py
 python3 tests/dashboard.py
 python3 tests/connect.py

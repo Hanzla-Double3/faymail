@@ -1,9 +1,10 @@
 mod accounts;
 mod admin;
-mod answer;
+pub(crate) mod answer;
 mod budget;
 mod callbacks;
 mod connect;
+mod forwarding;
 mod holds;
 mod imports;
 mod mail;
@@ -14,7 +15,7 @@ mod pages;
 mod people;
 mod platform;
 mod resend_sync;
-mod send;
+pub(crate) mod send;
 mod ses_sync;
 mod session;
 mod signup;
@@ -31,6 +32,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{delete, get, patch, post, put},
 };
+pub use forwarding::command as forward_declined;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -479,6 +481,7 @@ pub async fn run() -> anyhow::Result<()> {
         crate::import::client::warn_test_bypass("api");
         tokio::spawn(imports::notices(state.clone()));
     }
+    tokio::spawn(forwarding::run(state.clone()));
     if saas {
         tokio::spawn(holds::run(state.clone()));
         tokio::spawn(budget::run(state.clone()));
@@ -516,6 +519,29 @@ pub async fn run() -> anyhow::Result<()> {
         .route("/healthz", get(healthz))
         .route("/o/{token}", get(opens::load))
         .route("/u/{token}", get(unsubscribe::ask).post(unsubscribe::leave))
+        .route("/f/{token}", get(forwarding::page).post(forwarding::choose))
+        .route(
+            "/v1/admin/mailboxes/{id}/forwarding",
+            get(forwarding::get).put(forwarding::configure),
+        )
+        .route(
+            "/v1/admin/mailboxes/{id}/forwarding/targets",
+            post(forwarding::add),
+        )
+        .route("/v1/admin/forwarding/{id}", delete(forwarding::remove))
+        .route("/v1/admin/forwarding/{id}/again", post(forwarding::again))
+        .route(
+            "/v1/platform/tenants/{id}/forwarding",
+            put(forwarding::allow),
+        )
+        .route(
+            "/v1/platform/forwarding/declined",
+            get(forwarding::declined),
+        )
+        .route(
+            "/v1/platform/forwarding/declined/{address}",
+            delete(forwarding::undecline),
+        )
         .route("/v1/domain-connect/return", get(connect::back))
         .route("/v1/admin/domains/{domain}/connect", get(connect::offer))
         .route(

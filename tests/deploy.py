@@ -1,7 +1,8 @@
 """The production deployment from a clean checkout, with both database setups and with the operator's own proxy and Maddy.
 
 Everything runs in disposable containers on free loopback ports. Certificates
-come from Caddy's local authority. Sender checks need working DNS.
+come from Caddy's local authority. Sender checks need working DNS only with
+the operator's own Maddy.
 """
 import base64
 import http.client
@@ -30,6 +31,37 @@ def deploy(*args, ok=True, **options):
     result = sp.run(["./deploy", *args], stdout=sp.PIPE, stderr=sp.STDOUT, text=True, timeout=300, **options)
     assert (result.returncode == 0) == ok, (args, result.returncode, result.stdout[-3000:])
     return result.stdout
+
+
+RESOLVER = """
+import socket
+sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+sock.bind(("127.0.0.1", 53))
+while True:
+    asked, client = sock.recvfrom(1500)
+    end = 12
+    while asked[end]:
+        end += asked[end] + 1
+    # The question comes back with "no such name".
+    sock.sendto(asked[:2] + b"\\x81\\x83\\0\\1" + bytes(6) + asked[12:end + 5], client)
+"""
+
+
+def local_dns():
+    """The answers real DNS has for .test names, without a network that may be slow."""
+    # Outside the installation, whose files these suites delete and replace.
+    local_dns.files = tempfile.TemporaryDirectory(prefix="fay-dns-")
+    files = Path(local_dns.files.name)
+    files.chmod(0o755)
+    (files / "resolver.py").write_text(RESOLVER)
+    (files / "dns.yaml").write_text(json.dumps({"services": {
+        # Otherwise it restarts until Caddy has a certificate, and the resolver cannot join it.
+        "maddy": {"dns": ["127.0.0.1"], "entrypoint": ["/bin/sh", "-c", 'until [ -s "$$FAY_TLS_CERT" ] && [ -s "$$FAY_TLS_KEY" ]; do sleep 0.2; done; '
+                                                       "exec /bin/maddy -config /config/maddy.conf run"]},
+        "dns": {"profiles": ["edge"], "image": "python:3.12-slim-bookworm", "init": True, "network_mode": "service:maddy",
+                "command": ["python", "/resolver.py"], "volumes": [f"{files}/resolver.py:/resolver.py:ro"]}}}))
+    with open(".env", "a") as env:
+        env.write(f"FAY_COMPOSE_OVERRIDE={files}/dns.yaml\n")
 
 
 def container(service):
@@ -378,6 +410,7 @@ def checks(database):
             # IMAP on its real, privileged port proves the capability setup.
             with open(".env", "a") as env:
                 env.write("FAY_ACCESS=api,imap\n")
+        local_dns()
         site.up()
         admin = json.loads(deploy("tenant-create", "One", "5000000").splitlines()[-1])
         key = admin["token"]

@@ -2,6 +2,16 @@
 
 Each release's notes are on its [GitHub release](https://github.com/Hanzla-Double3/faymail/releases). This file records what those pages cannot.
 
+## 0.1.35
+
+Auto-forward ([Phase 39](PHASES.md), [guide](docs/forwarding.md)): new mail in a mailbox also goes to other mailboxes of the account, or to outside addresses that confirm once. Adds migration 0037. After a rollback to 0.1.34 nothing is forwarded, and forwards that were waiting stay unsent.
+
+- **Hosted servers (`FAY_MODE=saas`) allow outside addresses only where the operator switches it on**, on the tenant's page of the platform console. Self-hosted servers allow them.
+- Outside addresses need `FAY_PUBLIC_URL` and the name your mail server signs its results with (`FAY_EDGE_HOSTNAME`, by default `FAY_HOSTNAME`). A proxy that forwards only listed paths needs `/f/` and `/forwarding.js`.
+- `FAY_FORWARD_DAILY` (500) limits outside forwards of one mailbox in 24 hours.
+
+Also: the relay's and the bundled Maddy's unused `/data` is now kept in memory, so replacing those containers leaves no unnamed volumes behind. If you run another Maddy that keeps its state in `/data`, do not copy that setting. The library that cleans HTML mail is updated for RUSTSEC-2026-0716, which FayMail's settings were not open to.
+
 ## 0.1.34
 
 Sign-up invites ([Phase 38](PHASES.md)): `faymail signup-invite` lets one address create one account while sign-up is closed. Adds migration 0036. After a rollback to 0.1.33 invites stop being accepted. Links from `faymail invite` now last the week they promise; the daily cleanup removed them after a day.

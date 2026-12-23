@@ -111,6 +111,20 @@ pub async fn cleanup() -> Result<()> {
             .execute(&mut *tx)
             .await?;
     }
+    // Forwards end with their send, or without one when the message stayed or
+    // went to a mailbox here. One still to be moved to Trash is not finished.
+    sqlx::query(
+        "DELETE FROM forward_jobs WHERE (state IN ('done','kept') OR send_id=ANY($2))
+        AND created_at<now()-$1*interval '1 day' AND (keep OR cleared_at IS NOT NULL OR state<>'done')",
+    )
+    .bind(days)
+    .bind(&sends)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query("DELETE FROM forward_notices WHERE created_at<now()-$1*interval '1 day'")
+        .bind(days)
+        .execute(&mut *tx)
+        .await?;
     let jobs = sqlx::query(
         "DELETE FROM notification_jobs WHERE status IN ('delivered','exhausted','cancelled')
         AND updated_at<now()-$1*interval '1 day'",

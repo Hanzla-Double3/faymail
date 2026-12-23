@@ -1261,7 +1261,8 @@ class Worker:
         self.proc.wait()
 
 
-def checks():
+def laboratory():
+    """The relay's files and the fake provider, in the current directory."""
     for item in ["relay", "compose.relay.yaml"]:
         shutil.copy(ROOT / item, item)
     certificates()
@@ -1281,6 +1282,10 @@ def checks():
         "networks": {"default": {"internal": True}}}))
     os.environ.update(FAY_RELAY_OVERRIDE="override.json", FAY_RELAY_PROJECT=f"fayrelay{os.getpid()}",
                       FAY_BIN=str(BIN), FAY_SEND_RETRY_SECONDS="0.5")
+
+
+def checks():
+    laboratory()
     Path("platform-smtp.json").write_text(json.dumps({"username": "AKIAPLATFORM", "password": "platform/pass+1="}))
     Path("platform-keys.json").write_text(json.dumps({"access_key_id": "AKIAKEYS", "secret_access_key": "synthetic"}))
     os.environ.update(FAY_PLATFORM_SES_REGION="us-west-2", FAY_PLATFORM_SES_CONFIGURATION_SET=PLATFORM_SET,

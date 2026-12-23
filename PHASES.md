@@ -387,6 +387,22 @@ Mail apps can file mail into folders, and copies of what the API sends can be ke
 
 **Evidence** — The [IMAP suite](tests/imap.py), with local and S3 storage, lists the special-use folders, creates nested folders and refuses clashes and bad names, checks STATUS, LIST patterns and LSUB, copies with COPYUID and counts the storage, keeps copies out of the API and its events, moves with the date and flags kept and EXPUNGE in both sessions, appends with flags and a date, expunges inside one folder, refuses APPEND and COPY past the quota with nothing left behind, renames a folder with its children and contents, protects special folders, and returns storage when a folder is deleted. The [sending suite](tests/sending.py) checks that nothing is copied while copies are off, that an accepted send is copied once with Cc and HTML and no provider headers, stays out of the INBOX, and is skipped when storage is full. The IMAP suite also creates, renames and protects folders over the API with names mail apps read, moves a message with a new ID while an IMAP session gets its EXPUNGE, marks it read and unread, deletes only from Trash, moves in a full mailbox from the API and over IMAP, and empties Trash of mail older than 30 days. The [dashboard suite](tests/dashboard.py) opens folders from the sidebar with the open one marked, reads a message and marks it unread, moves it, deletes it to Trash and for good, creates, renames and deletes a folder, uses the menu on a phone-sized screen, and turns sent copies on and off. Unit tests cover the folder name rules, modified UTF-7, the new commands and dates, and uploads that end in a line break. Real mail clients are still to be tested.
 
+## Phase 39 · Auto-forward · Complete locally
+
+A mailbox passes its new mail on to other addresses. Off until an admin adds one. The [guide](docs/forwarding.md) explains what is forwarded and how it looks.
+
+- A mailbox of the same account gets mail directly. Any other address must confirm once through an emailed link; opening the link changes nothing, and the same link stops it later or declines for good. At most 5 addresses for a mailbox.
+- The copy comes from the forwarding mailbox with answers to the original's author. The body is unchanged. Signatures, provider headers and unsubscribe links of the original are left out.
+- Mail stays when it failed or lacks the sender checks, is marked as spam, came through the catch-all, is a bounce, or was forwarded before. A message that comes back is recognised by its sender too, so a server on the way that removes our header does not start a loop.
+- Without a kept copy, mail moves to Trash only when every address has it. Mail that was already there stays.
+- Hosted servers allow outside addresses only for accounts the operator chose, because there is no spam filter yet. The worker checks the switch again right before sending.
+- 500 outside forwards a day for a mailbox (`FAY_FORWARD_DAILY`), within the account's own limits. A hard bounce or complaint pauses the address. The owner is emailed about new addresses, copies no longer kept, pauses, stops and limits.
+- Migration 0037 adds three tables with row security and one that the runtime role cannot read. After a rollback the earlier release forwards nothing and leaves waiting forwards alone; they go on after the next upgrade if less than a day has passed.
+
+**Evidence** — The [forwarding suite](tests/forwarding.py) delivers over LMTP and reads what reaches a fake provider: consent, headers, the identical body, loops with and without our header, eight kinds of mail that stay, copies kept and not kept, the switch while mail is queued and at the confirmation, limits, bounce, stop, decline, notices and hosted mode. The [dashboard suite](tests/dashboard.py) sets it up, confirms and stops it in a browser. The [rollback suite](tests/rollback.py) checks that the earlier release queues and sends no forwards.
+
+**Operational limits** — Not tried with real providers or with Gmail and Outlook as recipients. The mailbox's domain needs working DKIM and DMARC, or forwards land in spam. SES replaces the Message-ID, so the original's is kept in References.
+
 ## Phase 38 · Sign-up invites · Complete locally
 
 The operator of a hosted service can let one person sign up before it opens to everyone, for example to try the real sign-up.
