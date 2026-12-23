@@ -91,11 +91,26 @@ def exercise(old, new):
         wait_for(accepted, 120)
         receive("previous release")
         send("previous release")
+        jobs = lambda: int(owner_sql("SELECT count(*) FROM forward_jobs"))
         for step, version in [("upgraded", new), ("rolled back", old), ("upgraded again", new)]:
             use(version)
             wait_for(accepted, 120)
+            if step == "upgraded":
+                site.call(admin, "POST", "admin/mailboxes", {"address": "archive@one.test"})
+                site.call(admin, "POST", f"admin/mailboxes/{box}/forwarding/targets", {"address": "archive@one.test"})
+            before = jobs()
             receive(step)
+            # The earlier release does not know forwarding: it queues nothing, and mail stays.
+            assert jobs() == before + (step != "rolled back"), (step, before, jobs())
             send(step)
+            if step == "rolled back":
+                # Nor may it send a forward that was still waiting: it would go out empty.
+                owner_sql(f"UPDATE sends SET forward_target=gen_random_uuid(),next_attempt_at=now(),attempts=0 WHERE send_id='{sent[step]}'")
+                owner_sql(f"UPDATE sends SET next_attempt_at=now(),attempts=0 WHERE send_id='{sent['upgraded']}'")
+                tries = lambda name: owner_sql(f"SELECT attempts FROM sends WHERE send_id='{sent[name]}'").strip()
+                wait_for(lambda: tries("upgraded") != "0", 60)
+                assert tries("rolled back") == "0", "the earlier release tried a forward"
+                owner_sql(f"UPDATE sends SET forward_target=NULL WHERE send_id='{sent[step]}'")
             assert "Verified" in deploy("verify")
             running = sp.check_output(["docker", "inspect", "-f", "{{.Config.Image}}", container("api")], text=True).strip()
             assert running == version[1], running

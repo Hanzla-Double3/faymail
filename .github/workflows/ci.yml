@@ -30,7 +30,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        suite: [foundation, storage, transport, inbox, sending, notify, dashboard, connect, imap, imports, saas, mcp, deploy local, deploy external, deploy own, rollback]
+        suite: [foundation, storage, transport, inbox, sending, forwarding, notify, dashboard, connect, imap, imports, saas, mcp, deploy local, deploy external, deploy own, rollback]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         # The rollback suite needs the earlier releases.

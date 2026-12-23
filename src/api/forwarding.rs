@@ -508,9 +508,9 @@ fn shown(app: &App, found: &Value) -> Response {
     let text = |k: &str| escape(found[k].as_str().unwrap_or_default());
     let (from, to) = (text("mailbox"), text("address"));
     let pair = format!(
-        r#"mail for <strong class="break-all">{from}</strong> to <strong class="break-all">{to}</strong>"#
+        r#"mail for <strong class="wrap-anywhere">{from}</strong> to <strong class="wrap-anywhere">{to}</strong>"#
     );
-    let never = button("block", "Never ask me again", "btn-secondary");
+    let never = button("block", "Never ask me again", "");
     let (title, body) = match found["state"].as_str().unwrap_or_default() {
         "asked" if found["expired"] == true => (
             "This link has expired",

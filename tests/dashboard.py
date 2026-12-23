@@ -641,6 +641,7 @@ def checks():
     os.environ["FAY_VAPID_SUBJECT"] = "mailto:ops@faymail.test"
     cli("migrate")
     os.environ["FAY_PUBLIC_URL"] = f"http://127.0.0.1:{os.environ['FAY_API_PORT']}"
+    os.environ["FAY_EDGE_HOSTNAME"] = "edge.example.test"
     procs = [sp.Popen([BIN, "receive"]), sp.Popen([BIN, "api"])]
     try:
         def up():
@@ -725,6 +726,7 @@ def checks():
                 assert view.problems == [], view.problems
                 print("PASS the unsubscribe page asks first, works without scripts and blocks the address for bulk mail")
                 operator_overview(page, view, tenant, a, box, base)
+                forwarding_ui(page, view, tenant, a, box, base)
             except BaseException:
                 page.screenshot(path=(SHOTS or ".") + "/failure.png")
                 print("page problems:", view.problems)
@@ -875,6 +877,130 @@ def operator_overview(page, view, tenant, a, box, base):
     expect(page.get_by_role("heading", level=1)).to_have_text("Harbour Books")
     assert view.problems == [], view.problems
     print("PASS the operator's overview: counts per day, range limits, charts by keyboard and pointer, table, light, dark and 390 pixels")
+
+
+def forwarding_ui(page, view, tenant, a, box, base):
+    """Setting it up, the recipient's page and the operator's switch. Both accounts are signed in."""
+    def shots(name, part=None):
+        for scheme, width in [("light", 1280), ("light", 390), ("dark", 1280), ("dark", 390)]:
+            page.emulate_media(color_scheme=scheme)
+            page.set_viewport_size({"width": width, "height": 820})
+            if part:
+                part.scroll_into_view_if_needed()
+            view.show(f"{'dark-' if scheme == 'dark' else ''}{name}", size=(width, 820))
+            if part and view.shots:
+                part.screenshot(path=f"{view.shots}/{'dark-' if scheme == 'dark' else ''}{name}-part-{width}.png")
+        page.emulate_media(color_scheme="light")
+        page.set_viewport_size({"width": 1280, "height": 820})
+
+    add_key(page, a)
+    expect(page.locator("#toasts")).to_be_attached()
+    here = f"#/admin/{tenant}/mailboxes/{box}"
+    # The new key's pages exist once it is signed in.
+    expect(page.locator(f'a[href^="#/admin/{tenant}/"]').first).to_be_attached()
+    view.go(here)
+    part = page.locator("section", has=page.get_by_role("heading", name="Forwarding", exact=True))
+    expect(part.get_by_label("Forward to")).to_be_visible()
+    shots("forwarding-none", part)
+
+    def add(address):
+        part.get_by_label("Forward to").fill(address)
+        part.get_by_role("button", name="Add address").click()
+    add("nobody@one.test")
+    expect(part.get_by_role("alert")).to_contain_text("No mailbox in this account")
+    add("team@second.test")
+    row = lambda address: part.get_by_role("listitem").filter(has_text=address)
+    expect(row("team@second.test")).to_contain_text("Active")
+    add("ann@outside.test")
+    expect(row("ann@outside.test")).to_contain_text("Waiting for confirmation")
+    expect(row("ann@outside.test").get_by_role("button", name="Ask again")).to_have_count(0)
+
+    text = sql("SELECT content->>'text' FROM sends WHERE starts_with(idempotency_key,'forward-ask:ann@outside.test')")
+    link = re.search(r"http://\S+/f/\S+", text)[0]
+    page.goto(link)
+    expect(page.get_by_role("heading", name="Confirm forwarding")).to_be_visible()
+    shots("forward-confirm")
+    page.get_by_role("button", name="Confirm").click()
+    expect(page.get_by_role("heading", name="Forwarding is on")).to_be_visible()
+    shots("forward-on")
+    page.goto(base + here)
+    expect(row("ann@outside.test")).to_contain_text("Active")
+
+    part.get_by_role("button", name="Stop keeping a copy").click()
+    expect(page.get_by_role("dialog")).to_contain_text("Mail that is already here stays")
+    if view.shots:
+        page.screenshot(path=f"{view.shots}/forwarding-keep-dialog-1280.png")
+    page.get_by_role("dialog").get_by_role("button", name="Stop keeping a copy").click()
+    expect(part.get_by_role("button", name="Keep a copy")).to_be_visible()
+    assert sql(f"SELECT forward_keep FROM mailboxes WHERE mailbox_id='{box}'") == "f"
+    part.get_by_role("button", name="Keep a copy").click()
+    expect(part.get_by_role("button", name="Stop keeping a copy")).to_be_visible()
+
+    # The other states, and mail that stayed.
+    sql(f"""INSERT INTO forward_targets(tenant_id,mailbox_id,address,state,reason,created_by,asked_at) VALUES
+        ('{tenant}','{box}','old-office@outside.test','paused','bounced',gen_random_uuid(),now()),
+        ('{tenant}','{box}','a.very.long.address.that.has.to.wrap.somewhere@department.outside.test','asked',NULL,gen_random_uuid(),now()-interval '8 days'),
+        ('{tenant}','{box}','former@outside.test','stopped','stopped',gen_random_uuid(),now())""")
+    sql(f"""INSERT INTO forward_jobs(tenant_id,target_id,object_id,mailbox_id,checksum,sender,caught,state,reason,keep)
+        SELECT tenant_id,target_id,gen_random_uuid(),mailbox_id,sha256('x'),'',false,'kept',r.reason,true
+        FROM forward_targets, LATERAL (VALUES ('not_authenticated',12),('spam',5),('loop',1)) r(reason,n), generate_series(1,r.n)
+        WHERE address='ann@outside.test'""")
+    page.reload()
+    expect(row("old-office@outside.test").get_by_role("button", name="Resume")).to_be_visible()
+    expect(row("a.very.long")).to_contain_text("Link expired")
+    expect(row("former@outside.test").get_by_role("button", name="Ask again")).to_be_visible()
+    expect(part.get_by_label("Forward to")).to_have_count(0)
+    part.locator("summary").click()
+    expect(part.locator("details")).to_contain_text("18 not forwarded")
+    expect(part.locator("details")).to_contain_text("Marked as spam on arrival")
+    shots("forwarding-states", part)
+    row("old-office@outside.test").get_by_role("button", name="Resume").click()
+    expect(row("old-office@outside.test")).to_contain_text("Active")
+    row("former@outside.test").get_by_role("button", name="Remove").click()
+    page.get_by_role("dialog").get_by_role("button", name="Remove").click()
+    expect(row("former@outside.test")).to_have_count(0)
+    expect(part.get_by_label("Forward to")).to_be_visible()
+
+    # The operator switches outside addresses off for this account.
+    console = page.locator('a[href^="#/platform/"]').first.get_attribute("href").rsplit("/", 1)[0]
+    view.go(f"{console}/tenants/{tenant}")
+    switch = page.locator("section", has=page.get_by_role("heading", name="Forwarding outside the account"))
+    shots("operator-forwarding-on", switch)
+    switch.get_by_role("button", name="Switch off").click()
+    page.get_by_role("dialog").get_by_role("button", name="Switch off").click()
+    expect(switch.get_by_role("button", name="Allow")).to_be_visible()
+    shots("operator-forwarding-off", switch)
+    view.go(here)
+    expect(part).to_contain_text("switched off on this server")
+    expect(row("ann@outside.test")).to_contain_text("Paused")
+    expect(row("team@second.test")).to_contain_text("Active")
+    shots("forwarding-outside-off", part)
+    add("new@outside.test")
+    expect(part.get_by_role("alert")).to_contain_text("Whoever runs this server can allow it")
+    view.go(f"{console}/tenants/{tenant}")
+    switch.get_by_role("button", name="Allow").click()
+    expect(switch.get_by_role("button", name="Switch off")).to_be_visible()
+
+    # The recipient stops it, then never wants to be asked again.
+    page.goto(link)
+    page.get_by_role("button", name="Stop forwarding").click()
+    expect(page.get_by_role("heading", name="Forwarding is stopped")).to_be_visible()
+    shots("forward-stopped")
+    page.get_by_role("button", name="Never ask me again").click()
+    expect(page.get_by_role("heading", name="You will not be asked again")).to_be_visible()
+    page.goto(base + f"{console}/settings")
+    declined = page.locator("section", has=page.get_by_role("heading", name="Addresses that declined forwarding"))
+    expect(declined).to_contain_text("ann@outside.test")
+    shots("operator-declined", declined)
+    declined.get_by_role("button", name="Take off").click()
+    page.get_by_role("dialog").get_by_role("button", name="Take off").click()
+    expect(declined).to_contain_text("None.")
+    view.go(f"#/admin/{tenant}/activity")
+    expect(page.get_by_role("cell", name="Forwarding stopped")).to_be_visible()
+    expect(page.get_by_role("cell", name="Forwarding outside the account switched off")).to_be_visible()
+    view.show("forwarding-activity")
+    assert view.problems == [], view.problems
+    print("PASS forwarding in the browser: set-up, confirmation, states, keep switch, operator's switch, stop and decline")
 
 
 def styles():

@@ -156,6 +156,10 @@ The [setup guide](SETUP.md) lists the administration and key routes. Invalid key
 | GET /v1/admin/sends/{id} | Return any send of the account |
 | GET /o/{token} | The open-tracking image. Public, always the same GIF |
 | GET, POST /u/{token} | The unsubscribe page and its one-click POST (RFC 8058). Public |
+| GET, PUT /v1/admin/mailboxes/{id}/forwarding | Where a mailbox forwards to, and whether a copy stays |
+| POST /v1/admin/mailboxes/{id}/forwarding/targets | Add a forwarding address |
+| DELETE /v1/admin/forwarding/{id}, POST /v1/admin/forwarding/{id}/again | Remove one, or resume it or ask it again |
+| GET, POST /f/{token} | The page where an outside address confirms, stops or declines, and its one-click POST. Public |
 | PUT /v1/admin/sending | Set the tenant's daily recipient limit |
 | PUT /v1/admin/callbacks | Save a Resend signing secret or an SNS topic |
 | POST /v1/admin/sends/{id}/resolve | Retry or close an unknown outcome |
@@ -188,6 +192,8 @@ The [setup guide](SETUP.md) lists the administration and key routes. Invalid key
 | POST, DELETE /v1/platform/session | Start or end the operator's console session |
 | GET, PUT /v1/platform/settings | Sign-up switch, trial and free allowances, plan cards, footer links |
 | GET /v1/platform/tenants, PUT /v1/platform/tenants/{id} | List tenants and change a plan, limits, trial end or suspension |
+| PUT /v1/platform/tenants/{id}/forwarding | Allow or refuse a tenant's forwarding outside its account |
+| GET /v1/platform/forwarding/declined, DELETE …/{address} | Addresses that asked never to be asked again |
 | GET /v1/platform/overview | Daily counts across accounts, for the operator |
 | GET /v1/platform/packs | Budget packs of a month, for the operator's billing |
 | GET, PUT /v1/admin/budget | An account's budget packs; a person's dashboard session turns them on with consent |
@@ -232,6 +238,8 @@ Content-Type: application/json
 **Batches.** `POST /v1/send/batch` takes up to 100 messages without attachments. It runs the same checks for each message in one transaction, so limits count the whole batch and nothing is queued if one message fails. Message `n` gets the idempotency key `{key}/{n}`, so a repeated batch returns its jobs and a single send can look one up.
 
 **Open tracking.** When the mailbox has `track_opens` on, the API stores an image address in `sends.open_image` as it queues an HTML send with a recipient outside the account: `FAY_PUBLIC_URL/o/{token}.gif`, where the token is the send ID and an HMAC of it from the master key. The worker adds the image only to the copy it relays. `GET /o/{token}` verifies the HMAC, ignores repeats for 10 seconds in memory, and calls `fay_send_opened`, which records the opens and sends the first one as a `send.status` event. See [open tracking](docs/open-tracking.md).
+
+**Forwarding.** A trigger on `mail_events` queues one `forward_jobs` row for each active target in the transaction that puts a delivered message in the inbox. `mail.caught` marks delivered mail; it stays null for imports, uploads and moves, and for mail that an earlier release takes in after a rollback, so none of those are forwarded. A loop in the API process claims the jobs and applies the rules in `src/forward.rs`. For a mailbox of the same account it stores the message there like a delivery. For an outside address it queues an ordinary send, so limits, holds, retries, suppressions and callbacks apply, with `forward_target` set and no content: the send worker finds the stored message by its checksum, replaces the headers and leaves the body alone. Just before sending it checks again that the target is active and the account may forward outside. `fay_claim_send()` of earlier releases skips such sends. A trigger on `send_events` closes the jobs and pauses a target after a hard bounce or complaint. Links hold the target's ID and an HMAC of it from the master key. See [auto-forward](docs/forwarding.md).
 
 A mailbox and idempotency key identify one job. Repeating the same request returns it, even after relay or limit changes. A different payload under the same key returns 409.
 
@@ -317,6 +325,7 @@ The receiver holds over-quota copies and deliveries to disabled addresses separa
 | 34 · Complete locally · Public pages | Server-rendered home, pricing, API guide and self-hosting pages with share tags and structured data from this installation's settings | Raw HTML carries tags and content, structured data matches the visible text, nothing is indexed unless the operator opts in, private pages never are, no way in while sign-up is closed |
 | 28 · Complete locally · Import mail from an export file | Takeout, mbox, zip and tgz uploads in checked pieces, read from storage without unpacking to disk, the same preview and copy as IMAP | Archive bombs refused, resumable upload and copy, files deleted on time, a server-wide cap on pending uploads |
 | 31 · Complete locally · One-click unsubscribe | List-Unsubscribe with one-click POST on bulk sends to one recipient, a page that asks first, an `unsubscribed` suppression | Opening the link changes nothing, later bulk mail refused or held while other mail still goes, signed per purpose |
+| 39 · Complete locally · Auto-forward | New mail goes on to mailboxes of the account, or to outside addresses that confirm | No forward without consent, no loops, failed sender checks stay, operator switch checked right before sending, body unchanged. No real provider or mail app tried yet |
 | 30 · Complete locally · Domain Connect | Signed one-click links to the domain's DNS provider for verification, sending records and, separately, MX | Off without a provider id and key, nothing stored, guarded lookups with limits, signed state on return, MX never in the first click. No real provider tried yet |
 | 29 · Complete locally · Open tracking | A signed 1×1 image in tracked HTML API sends, first and last open and a count per send, Recent sends and a page per send | Off by default, never in the Sent copy, SMTP or system mail, forged tokens ignored, no IP or device stored |
 | 27 · Complete locally · Import mail over IMAP | Read-only IMAP import with a preview, keeping in step until the move is finished, a list of failed messages, operator switch | Nothing changed at the source, no copies or gaps after a restart, public addresses and TLS only, password sealed and deleted, no webhooks for imported mail. Real providers are still to be tested |
@@ -324,7 +333,7 @@ The receiver holds over-quota copies and deliveries to disabled addresses separa
 ## 9. Owner decisions
 
 - FayMail uses the MIT License.
-- Finished sends, with their idempotency keys, and finished notification jobs are deleted after 90 days. `FAY_RETENTION_DAYS` changes this. Unknown sends are never deleted.
+- Finished sends, with their idempotency keys, finished notification jobs, and finished forwarding records and notices are deleted after 90 days. `FAY_RETENTION_DAYS` changes this. Unknown sends are never deleted.
 - Received mail stays until a mail app expunges it or it is deleted from Trash, by hand or after `FAY_TRASH_DAYS` (30 by default). The API deletes only from Trash.
 - The API is always on. IMAP is optional for the installation and for each mailbox, with its own key.
 - Hosted mode has trials, a free allowance and plan cards on the product page but no billing. Paid plans are custom plans set by the operator. Budget packs are recorded for the operator's billing, never charged by FayMail.

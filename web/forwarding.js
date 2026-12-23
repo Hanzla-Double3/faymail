@@ -40,11 +40,10 @@ export function forwardSection(box, f, { change }) {
       h("div", { class: "flex flex-wrap items-center gap-2" }, h("span", { class: "font-medium wrap-anywhere" }, t.address),
         badge(...(t.expired ? ["Link expired", "warn"] : STATES[t.state]))),
       h("p", { class: "hint" }, explain(t))),
-    resume(t),
-    button("Remove", async () => {
+    h("div", { class: "flex gap-2" }, resume(t), button("Remove", async () => {
       if (await confirm({ title: `Stop forwarding to ${t.address}?`, text: "New mail is no longer sent there. Mail in this mailbox stays.", action: "Remove", danger: true }))
         await change("Address removed", "DELETE", "/forwarding/" + t.target_id);
-    }));
+    })));
   return section("Forwarding", "New mail that arrives here also goes to these addresses. Mail that is already here is not forwarded.",
     f.targets.length > 0 && h("ul", { class: "max-w-2xl divide-y divide-line border-y border-line" }, f.targets.map(row)),
     f.targets.length > 0 && h("div", { class: "max-w-2xl space-y-3" },
