@@ -87,7 +87,7 @@ const TOOLS: &[Tool] = &[
     Tool {
         name: "create_key",
         scope: "admin",
-        description: "SENSITIVE: creates a new secret API key for one mailbox and returns it once. Confirm with the user first, and tell them to store it safely. access is read, send, reply or read_send. Prefer reply for an assistant that answers mail: it reads, and can only answer the sender of a received message. read_send reads and can write to anyone. Send-only addresses take send keys only.",
+        description: "SENSITIVE: creates a new secret API key for one mailbox and returns it once. Confirm with the user first, and tell them to store it safely. access is read, send, reply or read_send. Prefer reply for an assistant that answers mail: it reads, and can only answer the sender of a received message. It can still read the whole mailbox and could be tricked into telling a sender what is in it, so give an assistant a mailbox of its own. read_send reads and can write to anyone. Send-only addresses take send keys only.",
         schema: || {
             json!({"type":"object","required":["mailbox_id","access"],"additionalProperties":false,"properties":{
             "mailbox_id":{"type":"string","format":"uuid"},
