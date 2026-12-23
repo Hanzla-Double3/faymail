@@ -346,7 +346,10 @@ function inviteView(token) {
           h("p", { class: "text-muted" }, "We sent a link to ", h("strong", { class: "font-medium text-ink" }, email.trim()), ". It works once, within an hour."));
         page.replaceWith(centered(sent));
         sent.focus();
-      } }));
+      } }),
+    // The policies that the public pages link to in their footer.
+    info.legal_links?.length > 0 && h("nav", { class: "mt-8 flex flex-wrap items-center gap-x-5 gap-y-2 text-[13px] text-muted", "aria-label": "Policies" },
+      info.legal_links.map((l) => h("a", { href: l.url }, l.label))));
   return page;
 }
 

@@ -1242,7 +1242,8 @@ def signup_invites():
     finally:
         proc.terminate()
         proc.wait()
-    sql("UPDATE platform_settings SET signups_open=false,trial_days=14")
+    links = [{"label": "Terms", "url": "/legal/terms.html"}, {"label": "Privacy", "url": "https://example.test/privacy"}]
+    sql(f"UPDATE platform_settings SET signups_open=false,trial_days=14,legal_links='{json.dumps(links)}'")
     proc = start(FAY_MODE="saas", FAY_PUBLIC_URL=PUBLIC, FAY_SYSTEM_SEND_KEY=sender)
     try:
         token, first = create("Guest@Invited.test")
@@ -1276,6 +1277,8 @@ def signup_invites():
             browser = p.chromium.launch(executable_path=shutil.which("chromium") or shutil.which("google-chrome"))
             page = browser.new_page()
             page.goto(f"http://127.0.0.1:{os.environ['FAY_API_PORT']}/app#/invite/{token}")
+            policies = page.get_by_role("navigation", name="Policies")
+            assert [a.get_attribute("href") for a in policies.get_by_role("link").all()] == ["/legal/terms.html", "https://example.test/privacy"]
             page.get_by_label("Your email").fill("someone@else.test")
             page.get_by_role("button", name="Continue").click()
             page.get_by_text("This invite does not work for that address").wait_for()
@@ -1284,6 +1287,10 @@ def signup_invites():
             page.get_by_label("Your email").fill("guest@invited.test")
             page.get_by_role("button", name="Continue").click()
             page.get_by_text("Check your inbox").wait_for()
+            sql("UPDATE platform_settings SET legal_links='[]'")
+            page.reload()
+            page.get_by_label("Your email").wait_for()
+            assert policies.count() == 0
             browser.close()
         joined = api("POST", "signup/complete", {"token": link("guest@invited.test", "join"), "name": "Guest", "password": "a long enough phrase"})[0]
         tenant = joined["tenant_id"]
