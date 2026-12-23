@@ -68,12 +68,12 @@ jobs:
       - if: matrix.suite == 'dashboard'
         run: npm ci --prefix web
       # The deployment suites test this image. Building it here reuses layers
-      # cached by earlier runs.
+      # cached by earlier runs. Only a failed cache write is ignored.
       - if: steps.scope.outputs.run == 'true' && startsWith(matrix.suite, 'deploy')
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - if: steps.scope.outputs.run == 'true' && startsWith(matrix.suite, 'deploy')
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
-        with: {context: ., load: true, tags: "faymail:test", cache-from: "type=gha,scope=image-amd64", cache-to: "type=gha,mode=max,scope=image-amd64"}
+        with: {context: ., load: true, tags: "faymail:test", cache-from: "type=gha,scope=image-amd64", cache-to: "type=gha,mode=max,scope=image-amd64,ignore-error=true"}
       - if: steps.scope.outputs.run == 'true' && startsWith(matrix.suite, 'deploy')
         run: echo FAY_TEST_IMAGE_BUILT=1 >>"$GITHUB_ENV"
       - name: Run the suite
