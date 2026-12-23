@@ -268,7 +268,7 @@ def checks():
         wait_for(lambda: Path(".local/sockets/inbox.sock").exists())
         exercise()
     finally:
-        lab("down")
+        lab("down", "-v")
         for proc in [receiver, api]:
             proc.terminate()
             proc.wait()

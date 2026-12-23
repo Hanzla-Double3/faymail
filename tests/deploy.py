@@ -361,7 +361,7 @@ def own_edge():
             print(sp.run(["docker", "logs", "--tail", "20", names[kind]], stdout=sp.PIPE, stderr=sp.STDOUT, text=True).stdout)
         raise
     finally:
-        sp.run(["docker", "rm", "-f", names["proxy"], names["maddy"]], stdout=sp.DEVNULL, stderr=sp.DEVNULL)
+        sp.run(["docker", "rm", "-fv", names["proxy"], names["maddy"]], stdout=sp.DEVNULL, stderr=sp.DEVNULL)
         sp.run(["./deploy", "compose", "down", "-v", "--remove-orphans"], stdout=sp.DEVNULL, stderr=sp.DEVNULL)
         sp.run(["docker", "network", "rm", names["net"]], stdout=sp.DEVNULL, stderr=sp.DEVNULL)
 
@@ -482,17 +482,23 @@ def checks(database):
 
 
 if __name__ == "__main__":
+    # CI builds the image beforehand with its layer cache.
+    built = os.environ.get("FAY_TEST_IMAGE_BUILT")
     for var in list(os.environ):
         if var.startswith(("FAY_", "PG", "COMPOSE_", "S3_")) or var in ("DATABASE_URL", "MIGRATION_DATABASE_URL"):
             del os.environ[var]
-    # CI builds the image beforehand with its layer cache.
-    if not os.environ.get("FAY_TEST_IMAGE_BUILT"):
+    if not built:
         sp.run(["docker", "build", "-q", "-t", IMAGE, "."], cwd=ROOT, check=True)
     # Optionally name one mode.
     modes = {"local": "local PostgreSQL 17", "external": "external PostgreSQL 16", "own": "separate proxy and Maddy"}
-    for mode in sys.argv[1:] or modes:
-        print("--", modes[mode])
-        with tempfile.TemporaryDirectory(prefix="fay-deploy-") as tmp:
-            os.chdir(tmp)
-            own_edge() if mode == "own" else checks(mode == "external")
-            os.chdir(ROOT)
+    try:
+        for mode in sys.argv[1:] or modes:
+            print("--", modes[mode])
+            with tempfile.TemporaryDirectory(prefix="fay-deploy-") as tmp:
+                os.chdir(tmp)
+                own_edge() if mode == "own" else checks(mode == "external")
+                os.chdir(ROOT)
+    finally:
+        # The build cache keeps the layers, so the next build is still quick.
+        if not built:
+            sp.run(["docker", "image", "rm", IMAGE], stdout=sp.DEVNULL)

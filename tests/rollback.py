@@ -105,7 +105,14 @@ def exercise(old, new):
         print(sp.run(["./deploy", "compose", "logs", "--tail", "25"], capture_output=True, text=True).stdout[-9000:])
         raise
     finally:
+        # Up to 0.1.34 Maddy had an unnamed volume. Compose keeps it when it replaces
+        # the container, and then "down -v" leaves it.
+        maddy = sp.run(["./deploy", "compose", "ps", "-aq", "maddy"], capture_output=True, text=True).stdout.split()
+        volumes = sp.run(["docker", "inspect", "-f", '{{range .Mounts}}{{if eq .Type "volume"}}{{.Name}} {{end}}{{end}}', *maddy],
+                         capture_output=True, text=True).stdout.split() if maddy else []
         sp.run(["./deploy", "compose", "down", "-v", "--remove-orphans"], stdout=sp.DEVNULL, stderr=sp.DEVNULL)
+        if volumes:
+            sp.run(["docker", "volume", "rm", "-f", *volumes], stdout=sp.DEVNULL, stderr=sp.DEVNULL)
 
 
 if __name__ == "__main__":

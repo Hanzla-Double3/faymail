@@ -587,7 +587,7 @@ def checks():
             wait_for(lambda: socket.socket().connect_ex((host, int(p))) == 0)
         exercise()
     finally:
-        lab("down")
+        lab("down", "-v")
         for proc in procs:
             proc.terminate()
             proc.wait()
