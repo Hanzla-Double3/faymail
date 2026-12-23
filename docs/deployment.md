@@ -144,6 +144,8 @@ Use a network with a fixed subnet, because Docker can assign another one when it
 
 The mail server must run with the same user ID as FayMail, since only that user can open the socket. Keep a queue in front of it, so that mail waits while FayMail restarts. Your server also decides which senders to refuse. FayMail has no junk folder and delivers everything it receives.
 
+**Sender checks.** FayMail shows the SPF, DKIM and DMARC results that your mail server writes in `Authentication-Results`, above its own `Received` line. With `FAY_EDGE=own`, set `FAY_EDGE_HOSTNAME` to the name at the start of that header, which for Maddy is its `hostname`, unless it equals `FAY_HOSTNAME`. With another name the results stay empty.
+
 **IMAP.** The bundled Caddy normally supplies the certificate for IMAP. With `FAY_EDGE=own`, put your own certificate and key under `.local`, readable by FayMail's user, and name them in `.env`. The paths are relative to the FayMail directory. FayMail picks up renewed files by itself.
 
 ```sh

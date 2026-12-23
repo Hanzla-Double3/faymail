@@ -144,7 +144,9 @@ def external_database(number):
         sp.run(["docker", "exec", name, "psql", "-U", "postgres", "-v", "ON_ERROR_STOP=1", "-c", line], check=True, stdout=sp.DEVNULL)
     base = f"127.0.0.1:{number}/faymail"
     Path(".env").write_text(f"DATABASE_URL=postgres://app:{secret}@{base}\nMIGRATION_DATABASE_URL=postgres://owner:{secret}@{base}\n"
-                            f"FAY_MASTER_KEY={secrets.token_hex(32)}\nFAY_HOSTNAME={HOST}\n")
+                            f"FAY_MASTER_KEY={secrets.token_hex(32)}\nFAY_HOSTNAME={HOST}\n"
+                            # Maddy signs its findings with its own name, not this one.
+                            "FAY_MX_HOST=mx.fay.test\n")
     return name
 
 
@@ -166,6 +168,9 @@ def restore_drill(site, admin, reader, sender, database):
     site.send("After the backup")
     wait_for(lambda: len(site.sync(reader)) == len(before) + 1)
     newest = site.sync(reader)[-1]["id"]
+    # The bundled Maddy's own findings, not a header the sender wrote.
+    checked = site.call(reader, "GET", "mail/" + newest)["authentication"]
+    assert checked and checked["dmarc"] != "pass" and checked["spf"], checked
 
     deploy("compose", "down", "-v", "--remove-orphans")
     shutil.rmtree(".local")

@@ -2,7 +2,8 @@ use super::*;
 use crate::{inbox, storage::Object};
 use axum::extract::Query;
 
-const UNAVAILABLE: Error = Error(StatusCode::SERVICE_UNAVAILABLE, "mail_storage_unavailable");
+pub(super) const UNAVAILABLE: Error =
+    Error(StatusCode::SERVICE_UNAVAILABLE, "mail_storage_unavailable");
 
 macro_rules! summary {
     () => {
@@ -121,14 +122,23 @@ struct Record {
     backend: String,
     checksum: Vec<u8>,
     metadata: Value,
+    /// Arrived with an empty return path, as bounces do. Mail that an app
+    /// saved or that was moved has none either, but has a date of its own.
+    bounce: bool,
 }
 
-async fn load(mut g: Grant, app: &App, id: i64) -> Result<(Value, Vec<u8>), Error> {
+/// A message's metadata and bytes, and whether it is a bounce.
+pub(super) async fn load(
+    mut g: Grant,
+    app: &App,
+    id: i64,
+) -> Result<(Value, Vec<u8>, bool), Error> {
     let mailbox = g.inbox()?;
     let record: Record = sqlx::query_as(
         "SELECT object_id,backend,checksum,
         metadata || jsonb_build_object('id',email_id::text,'received_at',coalesce(internal_date,received_at),
-        'size_bytes',size_bytes,'envelope_from',envelope_from,'folder_id',folder_id) AS metadata
+        'size_bytes',size_bytes,'envelope_from',envelope_from,'folder_id',folder_id) AS metadata,
+        envelope_from='' AND internal_date IS NULL AS bounce
         FROM mail WHERE tenant_id=$1 AND mailbox_id=$2 AND email_id=$3 AND state='ready'",
     )
     .bind(g.tenant)
@@ -149,33 +159,27 @@ async fn load(mut g: Grant, app: &App, id: i64) -> Result<(Value, Vec<u8>), Erro
     if Sha256::digest(&bytes)[..] != record.checksum {
         return Err(UNAVAILABLE);
     }
-    Ok((record.metadata, bytes))
+    Ok((record.metadata, bytes, record.bounce))
 }
 
 pub(super) async fn detail(g: Grant, State(app): State<App>, Path(id): Path<i64>) -> Reply {
-    let (mut meta, bytes) = load(g, &app, id).await?;
-    let ((text, html), references) =
-        tokio::task::spawn_blocking(move || (bodies(&bytes), references(&bytes)))
-            .await
-            .map_err(|_| UNAVAILABLE)?;
+    let (mut meta, bytes, _) = load(g, &app, id).await?;
+    let edge = app.site.edge.clone();
+    let ((text, html), references, authentication) = tokio::task::spawn_blocking(move || {
+        let references = super::answer::references(&bytes);
+        (
+            bodies(&bytes),
+            references,
+            super::answer::authentication(&bytes, edge.as_deref()),
+        )
+    })
+    .await
+    .map_err(|_| UNAVAILABLE)?;
+    meta["authentication"] = authentication;
     meta["references"] = json!(references);
     meta["text"] = json!(text);
     meta["html"] = json!(html);
     Ok(Json(meta))
-}
-
-/// The thread before this message, oldest first. RFC 5322 falls back to
-/// In-Reply-To when it names exactly one message.
-fn references(raw: &[u8]) -> Vec<String> {
-    let Some(message) = inbox::parse(raw) else {
-        return vec![];
-    };
-    let list = super::send::message_ids(message.references());
-    if !list.is_empty() {
-        return list;
-    }
-    let parent = super::send::message_ids(message.in_reply_to());
-    if parent.len() == 1 { parent } else { vec![] }
 }
 
 fn download(bytes: Vec<u8>, filename: String) -> Response {
@@ -199,7 +203,7 @@ pub(super) async fn raw(
     State(app): State<App>,
     Path(id): Path<i64>,
 ) -> Result<Response, Error> {
-    let (_, bytes) = load(g, &app, id).await?;
+    let (_, bytes, _) = load(g, &app, id).await?;
     Ok(download(bytes, format!("mail-{id}.eml")))
 }
 
@@ -208,7 +212,7 @@ pub(super) async fn attachment(
     State(app): State<App>,
     Path((id, part)): Path<(i64, usize)>,
 ) -> Result<Response, Error> {
-    let (meta, bytes) = load(g, &app, id).await?;
+    let (meta, bytes, _) = load(g, &app, id).await?;
     if meta["attachments"].get(part).is_none() {
         return Err(MISSING);
     }

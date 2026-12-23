@@ -387,6 +387,21 @@ Mail apps can file mail into folders, and copies of what the API sends can be ke
 
 **Evidence** — The [IMAP suite](tests/imap.py), with local and S3 storage, lists the special-use folders, creates nested folders and refuses clashes and bad names, checks STATUS, LIST patterns and LSUB, copies with COPYUID and counts the storage, keeps copies out of the API and its events, moves with the date and flags kept and EXPUNGE in both sessions, appends with flags and a date, expunges inside one folder, refuses APPEND and COPY past the quota with nothing left behind, renames a folder with its children and contents, protects special folders, and returns storage when a folder is deleted. The [sending suite](tests/sending.py) checks that nothing is copied while copies are off, that an accepted send is copied once with Cc and HTML and no provider headers, stays out of the INBOX, and is skipped when storage is full. The IMAP suite also creates, renames and protects folders over the API with names mail apps read, moves a message with a new ID while an IMAP session gets its EXPUNGE, marks it read and unread, deletes only from Trash, moves in a full mailbox from the API and over IMAP, and empties Trash of mail older than 30 days. The [dashboard suite](tests/dashboard.py) opens folders from the sidebar with the open one marked, reads a message and marks it unread, moves it, deletes it to Trash and for good, creates, renames and deletes a folder, uses the menu on a phone-sized screen, and turns sent copies on and off. Unit tests cover the folder name rules, modified UTF-7, the new commands and dates, and uploads that end in a line break. Real mail clients are still to be tested.
 
+## Phase 37 · Replies only · Complete locally
+
+A key for an AI assistant that can answer the people who write, and nobody else. Anyone can send mail to a mailbox, and a hostile message could otherwise trick an assistant into passing on what it has read.
+
+- A key with the scope `mail:reply` reads its one mailbox. It sends only answers: `answers` on `POST /v1/send`, or `in_reply_to` on the MCP tool, names the received message, and the one recipient is its Reply-To or else its From address. Other recipients, Cc, a Reply-To of its own and batches are refused by the server. It cancels only sends of its own. On the Keys page **Replies only** is ticked when **Read and send mail** is chosen.
+- It does not answer automatic replies (`Auto-Submitted`), bounces (an empty return path or a delivery report), mailing lists (`List-Id`, `Precedence`), no-reply addresses or its own address.
+- In 24 hours it answers one message at most 5 times and one address at most 20 times, counted for the mailbox. The second limit is needed because two programs writing to each other make a new message each time. Its mail also says `Auto-Submitted: auto-replied`, so well-behaved programs, other reply keys included, do not answer it.
+- `answers` works with every key that may read, and sets the thread. With `mail:read_send` the recipient stays free.
+- `GET /v1/mail/{id}` and `read_message` return `authentication`: the SPF, DKIM and DMARC results of this server's mail edge, or null. Only a header above the edge's own Received line counts, since a sender can write one too. It must also carry the edge's own name (`FAY_EDGE_HOSTNAME`), so imported mail gets null and mail moved to a folder keeps its results.
+- Migration 0035 allows the scope and records on a send which message it answers. The scope is new rather than a flag, so 0.1.32 refuses such a key after a rollback instead of letting it write to anyone.
+
+**Evidence** — The [MCP suite](tests/mcp.py) tries other recipients, Cc, Reply-To, batches, cancelling another key's send, six kinds of automatic mail and a bounce, and runs into both limits. The [foundation suite](tests/foundation.py) checks the scope, the [hosted suite](tests/saas.py) a paused account, the [dashboard suite](tests/dashboard.py) the tick, and the [deployment suite](tests/deploy.py) the results that the bundled Maddy records. Unit tests cover forged result headers.
+
+**Operational limits** — Such a key still reads the whole mailbox, and a sender can trick an assistant into telling them what is in other mail there, so give an assistant a mailbox of its own. It sees the mailbox's send log, as it sees the mail. From can be forged, and a sender chooses Reply-To: an answer may reach someone who did not write, which is why the results are shown. Signed in to the dashboard, the key opens the mailbox to read only. An own mail server (`FAY_EDGE=own`) must add its results above its Received line, under the name in `FAY_EDGE_HOSTNAME`, to be shown.
+
 ## Phase 36 · Assistants that answer mail · Complete locally
 
 An AI assistant can read a mailbox and answer in the same thread, with one key.
@@ -398,7 +413,7 @@ An AI assistant can read a mailbox and answer in the same thread, with one key.
 
 **Evidence** — The [MCP suite](tests/mcp.py) answers messages with a thread, without one, with only In-Reply-To and with 60 references; refuses a message without a Message-ID, an unknown one, another mailbox's and a send key; and repeats a request without sending twice. The [foundation suite](tests/foundation.py) checks the key's scope, the [hosted suite](tests/saas.py) a paused account, and the [dashboard suite](tests/dashboard.py) creates the key and answers a message in its thread.
 
-**Operational limits** — One key opens one mailbox, so an assistant for several mailboxes needs one connection each. Anyone can write to a mailbox, and an assistant can be tricked by what it reads: the server tells it to treat mail as data, but does not limit whom it writes to. Not yet tried with live assistant clients.
+**Operational limits** — One key opens one mailbox, so an assistant for several mailboxes needs one connection each. Anyone can write to a mailbox, and an assistant can be tricked by what it reads: the server tells it to treat mail as data, but does not limit whom such a key writes to; Phase 37 adds a key that does. Not yet tried with live assistant clients.
 
 ## Phase 35 · Operator overview · Complete locally
 

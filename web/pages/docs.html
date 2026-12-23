@@ -29,7 +29,7 @@
   <p>A signed webhook can tell your server about new mail and about sends whose status changed. It carries IDs only, never an address, a subject or content. Check the <code>FayMail-Signature</code> header before you trust it.</p>
 
   <h2>Can an AI assistant use it?</h2>
-  <p>Yes. <code>{{url}}/mcp</code> is a Model Context Protocol server over streamable HTTP. It takes the same keys as the API, so an assistant can do only what its key allows. A key that reads and sends opens one mailbox and lets the assistant answer mail in the same thread. Anyone can write to a mailbox, so check what the assistant sends.</p>
+  <p>Yes. <code>{{url}}/mcp</code> is a Model Context Protocol server over streamable HTTP. It takes the same keys as the API, so an assistant can do only what its key allows. For an assistant that answers mail, make a key with <strong>Replies only</strong>: it reads one mailbox and can answer the sender of a message in the same thread, but cannot write to anyone else. It can still read the whole mailbox and could be tricked into telling a sender what is in it, so give an assistant a mailbox of its own.</p>
   {{mail_apps}}
   <h2>Where are the details?</h2>
   <p>The <a href="/openapi.yaml">OpenAPI file</a> lists every route, field and error. Example clients in Python and Node.js are in the <a href="https://github.com/Hanzla-Double3/faymail/tree/main/examples">source repository</a>.</p>

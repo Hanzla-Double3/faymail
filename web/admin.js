@@ -8,7 +8,7 @@ import { importPage, importSection } from "./imports.js";
 
 const MB = 1048576;
 const live = (k) => !k.revoked_at && (!k.expires_at || new Date(k.expires_at) > new Date());
-const access = (k) => k.scope === "admin" ? "Admin" : k.scope === "mail:send" ? "Send" : k.scope === "mail:read_send" ? "Read and send" : k.scope === "mail:imap" ? (k.can_send ? "Mail app" : "Mail app, read only") : k.push_register ? "Read and push" : "Read";
+const access = (k) => k.scope === "admin" ? "Admin" : k.scope === "mail:send" ? "Send" : k.scope === "mail:read_send" ? "Read and send" : k.scope === "mail:reply" ? "Read, replies only" : k.scope === "mail:imap" ? (k.can_send ? "Mail app" : "Mail app, read only") : k.push_register ? "Read and push" : "Read";
 const PLANS = { trial: "Trial", free: "Free", custom: "Custom" };
 const modes = { off: "Off", push: "Push", webhook: "Webhook" };
 /** Keep the exact byte count unless someone edits the rounded number. */
@@ -511,21 +511,28 @@ function keyTable(keys, d, { change, data = d }) {
 function issueForm(boxes, call, signIn) {
   const shown = h("div", {});
   const all = [["read", "Read mail"], ["push", "Read mail and register for push"], ["send", "Send mail"], ["both", "Read and send mail"]];
-  const access = field({ label: "Access", name: "access", hint: boxes.some((m) => m.receives) && "For an AI assistant that answers mail, choose Read and send mail. Anyone can write to a mailbox, so check what the assistant sends.", options: boxes[0].receives ? all : [["send", "Send mail"]] });
+  const access = field({ label: "Access", name: "access", onchange: () => draw(),
+    hint: boxes.some((m) => m.receives) && "For an AI assistant that answers mail, choose Read and send mail.", options: boxes[0].receives ? all : [["send", "Send mail"]] });
+  const only = h("input", { type: "checkbox", name: "only", value: "on", checked: true, class: "mt-1 shrink-0" });
+  const replies = h("label", { class: "flex items-start gap-3", hidden: true }, only,
+    h("span", {}, h("span", { class: "block font-medium" }, "Replies only"),
+      h("span", { class: "text-muted" }, "It can answer the sender of a received message and write to nobody else. It can still read the whole mailbox and could be tricked into telling a sender what is in it, so give an assistant a mailbox of its own.")));
+  const draw = () => { replies.hidden = access.querySelector("select").value !== "both"; };
   // A send-only address takes send keys only.
   const pick = (id) => {
     const box = boxes.find((m) => m.mailbox_id === id);
     access.querySelector("select").replaceChildren(...(box.receives ? all : [["send", "Send mail"]]).map(([v, t]) => h("option", { value: v }, t)));
+    draw();
   };
   const node = form({ action: "Create key",
     fields: [
       boxes.length > 1 && field({ label: "Mailbox", name: "mailbox", options: boxes.map((m) => [m.mailbox_id, m.address + (m.receives ? "" : " (send only)")]),
         onchange: (e) => pick(e.target.value) }),
-      access,
+      access, replies,
       field({ label: "Expires", name: "expires", options: [["", "Never"], ["86400", "In 1 day"], ["2592000", "In 30 days"], ["31536000", "In 1 year"]] }),
     ].filter(Boolean),
-    save: async ({ mailbox = boxes[0].mailbox_id, access, expires }) => {
-      const key = await call("POST", "/keys", { mailbox_id: mailbox, scope: { send: "mail:send", both: "mail:read_send" }[access] ?? "mail:read",
+    save: async ({ mailbox = boxes[0].mailbox_id, access, only, expires }) => {
+      const key = await call("POST", "/keys", { mailbox_id: mailbox, scope: { send: "mail:send", both: only ? "mail:reply" : "mail:read_send" }[access] ?? "mail:read",
         push_register: access === "push", ...(expires && { expires_in_seconds: Number(expires) }) });
       shown.replaceChildren(secret({ title: "New key", value: key.token, text: "Copy it now. It is not shown again.",
         extra: button("Open in this dashboard", () => signIn(key.token)) }));

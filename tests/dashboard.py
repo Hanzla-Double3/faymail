@@ -347,7 +347,8 @@ def browse(page, view, a, box, reader, sender, base):
                             {"name": "old.eml", "mimeType": "message/rfc822", "buffer": b"Subject: x\n\nx"}])
     picker.set_input_files({"name": "wrong.txt", "mimeType": "text/plain", "buffer": b"wrong"})
     page.get_by_role("button", name="Remove wrong.txt").click()
-    picker.set_input_files({"name": "huge.bin", "mimeType": "", "buffer": bytes(10 * 1024 * 1024)})
+    Path("huge.bin").write_bytes(bytes(10 * 1024 * 1024))
+    picker.set_input_files("huge.bin")
     expect(page.get_by_role("alert")).to_contain_text("10 MB")
     expect(page.locator("form li")).to_have_count(2)
     # Leaving the page keeps the draft, including its files.
@@ -540,12 +541,19 @@ def scheduled_ui(page, view, tenant, a, box, sender):
     page.get_by_role("heading", name="Create a mailbox key").evaluate("e => e.scrollIntoView()")
     view.show("key-read-send", size=(390, 780))
     page.set_viewport_size({"width": 1280, "height": 820})
-    page.get_by_role("button", name="Create key", exact=True).click()
-    expect(page.get_by_text("Copy it now. It is not shown again.")).to_be_visible()
-    assert sql("SELECT count(*) FROM api_keys WHERE scope='mail:read_send'") == "1"
+    only = page.get_by_role("checkbox", name="Replies only")
+    expect(only).to_be_checked()
+    for scope in ("mail:reply", "mail:read_send"):
+        page.get_by_role("button", name="Create key", exact=True).click()
+        expect(page.get_by_text("Copy it now. It is not shown again.")).to_be_visible()
+        wait_for(lambda: sql(f"SELECT count(*) FROM api_keys WHERE scope='{scope}'") == "1")
+        only.uncheck()
+    page.get_by_label("Access", exact=True).select_option(label="Send mail")
+    expect(only).to_be_hidden()
     view.go(f"#/admin/{tenant}/overview")
     view.go(f"#/admin/{tenant}/keys")
     expect(page.get_by_role("cell", name="Read and send", exact=True)).to_be_visible()
+    expect(page.get_by_role("cell", name="Read, replies only", exact=True)).to_be_visible()
     view.go(f"#/admin/{tenant}/overview")
 
     # Revoking a key offers to cancel what it scheduled, ticked at first.
@@ -652,7 +660,9 @@ def checks():
         with sync_playwright() as p:
             browser = p.chromium.launch(executable_path=shutil.which("chromium") or shutil.which("google-chrome"))
             page = browser.new_page(timezone_id="Asia/Karachi")
-            page.set_default_timeout(8000)
+            # Long enough for a busy machine. A step that works does not wait.
+            page.set_default_timeout(30000)
+            expect.set_options(timeout=20000)
             view = Pages(page, SHOTS)
             try:
                 browse(page, view, a, box, reader, sender, base)

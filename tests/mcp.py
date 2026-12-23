@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import subprocess as sp
+import time
 import urllib.error
 import urllib.request
 
@@ -98,10 +99,99 @@ def threads(admin, box, sender):
     print("PASS one key reads and answers in the thread, for its own mailbox only, and a send key cannot name mail it may not read")
 
 
+def replies(admin, box):
+    """A key that may only answer the sender, whatever an assistant is talked into."""
+    key = tool(admin, "create_key", mailbox_id=box, access="reply")["structuredContent"]["token"]
+    [schema] = [t["inputSchema"] for t in rpc(key, "tools/list")["result"]["tools"] if t["name"] == "send_email"]
+    assert schema["required"] == ["in_reply_to", "subject"] and not {"to", "cc", "reply_to"} & set(schema["properties"]), schema
+    number = [5]
+
+    def arrive(head="", sender="ann@out.test"):
+        number[0] += 1
+        n = number[0]
+        deliver(f"From: {sender}\r\nSubject: Q{n}\r\nMessage-ID: <m{n}@out.test>\r\n{head}\r\nHello?\r\n".encode(), to="hello@one.test")
+        return str(n)
+
+    def post(body, status=202, name=None):
+        name = name or f"r{time.time_ns()}"
+        return call(key, "POST", "send", {"subject": "Re: Q", "text": "Yes.", **body}, status, headers={"Idempotency-Key": name})
+
+    def last():
+        return json.loads(sql("SELECT jsonb_build_object('to',recipients,'parent',content->'in_reply_to','answers',answers) "
+                              "FROM sends ORDER BY created_at DESC LIMIT 1"))
+    plain, desk = arrive(), arrive("Reply-To: Desk <Desk@shop.test>, other@shop.test\r\n")
+    post({"answers": plain})
+    assert last() == {"to": ["ann@out.test"], "parent": f"m{plain}@out.test", "answers": int(plain)}, last()
+    post({"answers": desk, "to": ["desk@SHOP.test"]})
+    assert last()["to"] == ["desk@shop.test"]
+    sent = tool(key, "send_email", in_reply_to=int(desk), subject="Re: Q", text="More")
+    assert not sent["isError"] and last()["to"] == ["Desk@shop.test"], sent
+    count = sql("SELECT count(*) FROM sends")
+    for body in [{"to": ["eve@bad.test"]}, {"answers": plain, "to": ["eve@bad.test"]}, {"answers": plain, "to": ["ann@out.test", "eve@bad.test"]},
+                 {"answers": plain, "cc": ["eve@bad.test"]}, {"answers": plain, "reply_to": "eve@bad.test"},
+                 {"answers": desk, "to": ["ann@out.test"]}, {"to": ["ann@out.test"], "in_reply_to": f"<m{plain}@out.test>"}]:
+        assert post(body, 403)["error"] == "replies_only", body
+    post({"answers": plain, "bcc": ["eve@bad.test"]}, 400)
+    post({"answers": plain, "in_reply_to": "x@y.test"}, 400)
+    post({"answers": "x"}, 400)
+    post({"answers": "999"}, 404)
+    one = [{"to": ["ann@out.test"], "subject": "x", "text": "x"}]
+    assert call(key, "POST", "send/batch", one, 403, headers={"Idempotency-Key": "b"})["error"] == "replies_only"
+    call(key, "POST", "send/batch", [dict(one[0], answers=plain)], 400, headers={"Idempotency-Key": "c"})
+    for head, sender in [("Auto-Submitted: auto-replied\r\n", "ann@out.test"), ("List-Id: <news.out.test>\r\n", "ann@out.test"),
+                         ("Precedence: bulk\r\n", "ann@out.test"), ("", "no-reply@out.test"), ("", "hello@one.test"),
+                         ("Reply-To: noreply@out.test\r\n", "ann@out.test")]:
+        assert post({"answers": arrive(head, sender)}, 422)["error"] == "message_is_automatic", (head, sender)
+    # A bounce has an empty return path, also after it was moved to a folder.
+    bounce = arrive()
+    sql(f"UPDATE mail SET envelope_from='' WHERE email_id={bounce} AND mailbox_id='{box}'")
+    refused = tool(key, "send_email", in_reply_to=bounce, subject="Re: Q", text="Yes")
+    assert refused["isError"] and "came from a program, a bounce" in refused["content"][0]["text"], refused
+    assert sql("SELECT count(*) FROM sends") == count
+
+    # Five answers to one message, repeats aside, and twenty to one address.
+    again = post({"answers": plain}, name="again")
+    assert post({"answers": plain}, name="again")["id"] == again["id"]
+    for _ in range(3):
+        post({"answers": plain})
+    assert post({"answers": plain}, 429)["error"] == "answer_limit"
+    assert post({"answers": plain}, name="again")["id"] == again["id"]
+    call(key, "POST", f"send/{again['id']}/cancel")
+    post({"answers": plain})
+    for _ in range(15):
+        post({"answers": arrive()})
+    assert post({"answers": arrive()}, 429)["error"] == "answer_limit"
+    post({"answers": arrive("", "bob@out.test")})
+    sql("UPDATE sends SET created_at=created_at-interval '25 hours' WHERE answers IS NOT NULL")
+    post({"answers": plain})
+
+    # Another key may name anyone, and gets the thread from the same field.
+    free = tool(admin, "create_key", mailbox_id=box, access="read_send")["structuredContent"]["token"]
+    call(free, "POST", "send", {"answers": plain, "to": ["eve@out.test"], "subject": "Fwd", "text": "x"}, 202, headers={"Idempotency-Key": "f"})
+    assert last() == {"to": ["eve@out.test"], "parent": f"m{plain}@out.test", "answers": None}, last()
+    # Nor may an assistant be talked into stopping what others scheduled.
+    later = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + 86400))
+    planned = call(free, "POST", "send", {"to": ["ann@out.test"], "subject": "Later", "text": "x", "send_at": later}, 202, headers={"Idempotency-Key": "g"})["id"]
+    call(key, "POST", f"send/{planned}/cancel", None, 404)
+    assert tool(key, "cancel_send", id=planned)["isError"]
+    assert sql(f"SELECT status FROM sends WHERE send_id='{planned}'") == "queued"
+    call(free, "POST", f"send/{planned}/cancel")
+    # The mail edge writes its findings above its Received line. Below that, it is only the sender's claim.
+    found, by = "Authentication-Results: edge.example.test; spf=pass; dmarc=fail\r\n", "Received: from x by y\r\n"
+    for head, shown in [(found + by, {"spf": "pass", "dkim": None, "dmarc": "fail"}), (by + found, None)]:
+        assert tool(key, "read_message", id=int(arrive(head)))["structuredContent"]["authentication"] == shown, head
+    # Imported mail names the server that received it first.
+    # The name in MX records does not count when the edge has its own.
+    for name in ["mx.other.test", "mail.example.test"]:
+        other = found.replace("edge.example.test", name)
+        assert tool(key, "read_message", id=int(arrive(other + by)))["structuredContent"]["authentication"] is None, name
+    print("PASS a reply key answers the sender only, never robots, and stops at its limits")
+
+
 def checks():
     cli("migrate")
     admin = json.loads(cli("tenant-create", "One", "1000000"))["token"]
-    api = sp.Popen([BIN, "api"], env=dict(os.environ, FAY_MX_HOST="Mail.Example.test.", FAY_PUBLIC_URL=PUBLIC))
+    api = sp.Popen([BIN, "api"], env=dict(os.environ, FAY_MX_HOST="Mail.Example.test.", FAY_EDGE_HOSTNAME="Edge.Example.test.", FAY_PUBLIC_URL=PUBLIC))
     receiver = sp.Popen([BIN, "receive"])
     try:
         wait_for(lambda: Path(".local/sockets/inbox.sock").exists())
@@ -166,6 +256,7 @@ def checks():
         assert tool(reader["token"], "list_messages")["structuredContent"]["emails"] == []
         assert tool(reader["token"], "read_message", id=1)["isError"]
         threads(admin, box, sender["token"])
+        replies(admin, box)
         assert not tool(admin, "revoke_key", key_id=reader["key_id"])["isError"]
         mcp(reader["token"], {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}, 401)
         print("PASS send and read tools go through the REST rules, and revoked keys stop at once")

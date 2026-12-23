@@ -37,6 +37,8 @@ services:
       FAY_ACCESS:
       FAY_IMAP_HOST: ${FAY_IMAP_HOST:-${FAY_HOSTNAME:-}}
       FAY_MX_HOST: ${FAY_MX_HOST:-${FAY_HOSTNAME:-}}
+      # The bundled Maddy signs its findings with FAY_HOSTNAME.
+      FAY_EDGE_HOSTNAME: ${FAY_EDGE_HOSTNAME:-${FAY_HOSTNAME:-}}
       FAY_IMAP_PUBLIC_PORT: ${FAY_IMAP_PORT:-993}
       FAY_IMAP_PUBLIC_TLS: "true"
       FAY_SMTP_ADDR: &smtp ${FAY_SMTP_ADDR:-0.0.0.0:465}

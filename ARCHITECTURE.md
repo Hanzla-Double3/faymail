@@ -61,7 +61,8 @@ An operator runs `tenant-create` to set a tenant name and byte limit and issue i
 | Tenant admin key | Domains, mailbox settings, quotas, held mail recovery, relay and callback settings, send limits, suppressions, unknown sends, scoped keys, notification settings and history, and audit history | None |
 | Mailbox read key | Sync, message detail, raw mail and attachments. Browser push registration with the optional `push_register` grant | None |
 | Mailbox send key | Send from the bound mailbox, with Cc, Reply-To and attachments, and inspect its submissions | None |
-| Mailbox read and send key | Everything the two keys above do for the bound mailbox, except push registration. For an assistant that answers mail | None |
+| Mailbox read and send key | Everything the two keys above do for the bound mailbox, except push registration. Can write to anyone | None |
+| Mailbox reply key | Read the bound mailbox, and answer a received message to its Reply-To or else its From address. No other recipient, automatic mail or batches, 5 answers to a message and 20 to an address in 24 hours. For an assistant that answers mail | None |
 | Mailbox IMAP key | The IMAP password for one mailbox, when the operator offers IMAP and the admin turned it on for that mailbox. It opens no HTTP route | None |
 | Platform key | The operator's console: sign-up, trial and free allowances, the product page's plan cards and footer links, and each tenant's plan, limits and suspension. It cannot read mail or tenant settings | None |
 
@@ -193,7 +194,7 @@ The [setup guide](SETUP.md) lists the administration and key routes. Invalid key
 
 ### AI assistants
 
-`POST /mcp` serves the Model Context Protocol, stateless over streamable HTTP, with a FayMail key as the Bearer token. Its tools depend on the key's scope and call the REST routes above inside the process with that key, so they add no new permissions. `send_email` takes the id of a received message as `in_reply_to`; it reads that message with the same key, so only mail the key may read can be answered, and copies its thread into the headers. `faymail mcp --url` bridges stdio clients to it.
+`POST /mcp` serves the Model Context Protocol, stateless over streamable HTTP, with a FayMail key as the Bearer token. Its tools depend on the key's scope and call the REST routes above inside the process with that key, so they add no new permissions. `send_email` takes the id of a received message as `in_reply_to`; it passes it on as `answers` of `POST /v1/send`, which reads that message with the same key, so only mail the key may read can be answered, and copies its thread into the headers. `faymail mcp --url` bridges stdio clients to it.
 
 ## 5. Notifications
 
@@ -309,6 +310,7 @@ The receiver holds over-quota copies and deliveries to disabled addresses separa
 | 24 · Complete locally · Platform sending through Resend | `FAY_PLATFORM_PROVIDER=resend` sends platform mail through the operator's Resend account, a Resend domain per verified domain | Records shown, readiness, the sending key, signed events kept to platform tenants, 429 waits, refusals alert once and retry, foreign domains untouched, key files private. A live Resend account is still to be tested |
 | 25 · Complete locally · Budget packs | Paid accounts may let FayMail add recipient or storage packs at a limit, up to a monthly cap their owner agrees to; billing reads the packs | Off by default and on paid plans only, owner-only consent stored, packs at the monthly limit and for new mail, the cap refuses, monthly renewal and lapse with notices, billing listing |
 | 26 · Complete locally · Folders and a Sent folder | IMAP folders with special use, APPEND, COPY and MOVE, copies of API sends in Sent, folders in the API and web inbox | Copies count toward storage and stay out of the API and webhooks, nothing partial past the quota, special folders protected, a sent copy once and only with room. Real mail clients are still to be tested |
+| 37 · Complete locally · Replies only | A `mail:reply` key that reads a mailbox and answers only the sender of a received message; SPF, DKIM and DMARC results with each message | The server refuses other recipients over REST, MCP and batches, automatic mail, and answers past the limits; an earlier release refuses the key. Live assistant clients are still to be tested |
 | 36 · Complete locally · Assistants that answer mail | A `mail:read_send` key for one mailbox, threaded answers over MCP and from the dashboard | Threads follow Message-ID and References, other mailboxes and unreadable mail are refused, a paused account reads but does not send. Live assistant clients are still to be tested |
 | 35 · Complete locally · Operator overview | Daily counts across accounts in the console and API, from existing rows plus a sealed table for failed sign-ins and queue peaks | Numbers match the rows behind them, other keys are refused, no addresses or content, light, dark and phone |
 | 34 · Complete locally · Public pages | Server-rendered home, pricing, API guide and self-hosting pages with share tags and structured data from this installation's settings | Raw HTML carries tags and content, structured data matches the visible text, nothing is indexed unless the operator opts in, private pages never are, no way in while sign-up is closed |

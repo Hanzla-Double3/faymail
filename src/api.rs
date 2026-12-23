@@ -1,5 +1,6 @@
 mod accounts;
 mod admin;
+mod answer;
 mod budget;
 mod callbacks;
 mod connect;
@@ -75,6 +76,9 @@ struct Site {
     smtp: (Option<u16>, Option<u16>),
     /// The host that domains' MX records name, when known.
     mx: Option<String>,
+    /// The name the mail edge writes in Authentication-Results. Without the
+    /// right one, no result is shown.
+    edge: Option<String>,
     /// Whether a pasted key may still start a dashboard session.
     key_signin: bool,
     public: pages::Public,
@@ -110,16 +114,23 @@ impl Site {
                 );
             }
         }
+        let host = |name: &str| {
+            env::var(name)
+                .ok()
+                .map(|v| v.trim().trim_end_matches('.').to_ascii_lowercase())
+                .filter(|v| crate::valid_address(&format!("mx@{v}")))
+        };
         Ok(Self {
             saas,
             public: pages::Public::configured(saas)?,
             name: env::var("FAY_PRODUCT_NAME").unwrap_or_else(|_| "FayMail".into()),
             public_url,
             system_key,
-            mx: env::var("FAY_MX_HOST")
-                .ok()
-                .map(|v| v.trim().trim_end_matches('.').to_ascii_lowercase())
-                .filter(|v| crate::valid_address(&format!("mx@{v}"))),
+            mx: host("FAY_MX_HOST"),
+            edge: match env::var("FAY_EDGE_HOSTNAME").as_deref() {
+                Err(_) | Ok("") => host("FAY_MX_HOST"),
+                Ok(_) => host("FAY_EDGE_HOSTNAME"),
+            },
             key_signin: match env::var("FAY_KEY_SIGNIN").as_deref() {
                 Err(_) | Ok("" | "on") => true,
                 Ok("off") => false,
@@ -213,7 +224,10 @@ impl Pause {
             Pause::No => true,
             _ if always => true,
             // A key that reads and sends follows the rule for what it is doing.
-            _ if scope == "mail:read" || (scope == READ_SEND && !path.starts_with("/v1/send")) => {
+            _ if scope == "mail:read"
+                || (matches!(scope, READ_SEND | answer::REPLY)
+                    && !path.starts_with("/v1/send")) =>
+            {
                 self == Pause::Reading
             }
             _ => method == Method::GET,
@@ -344,7 +358,9 @@ impl Grant {
         if self.mailbox != Some(mailbox) {
             return Err(MISSING);
         }
-        let both = self.scope == READ_SEND && matches!(scope, "mail:read" | "mail:send");
+        // What a key that may only answer can send is checked when it queues.
+        let both = matches!(&*self.scope, READ_SEND | answer::REPLY)
+            && matches!(scope, "mail:read" | "mail:send");
         if self.scope != scope && !both && !(scope == "push:register" && self.push) {
             return Err(DENIED);
         }

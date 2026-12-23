@@ -34,12 +34,12 @@ def cli(*args):
     return sp.check_output([BIN, *args], text=True)
 
 
-def call(key, method, path, body=None, status=200):
+def call(key, method, path, body=None, status=200, headers=None):
     req = urllib.request.Request(
         f"http://127.0.0.1:{os.environ['FAY_API_PORT']}/v1/{path}",
         method=method,
         data=json.dumps(body).encode() if body is not None else None,
-        headers={"Authorization": "Bearer " + key, "Content-Type": "application/json"},
+        headers={"Authorization": "Bearer " + key, "Content-Type": "application/json", **(headers or {})},
     )
     try:
         res = urllib.request.urlopen(req, timeout=10)
@@ -141,12 +141,13 @@ def verify():
         access = f"mailboxes/{m}/access"
         call(a, "POST", "admin/keys", {"mailbox_id": m, "scope": "mail:read_send", "push_register": True}, 400)
         both = call(a, "POST", "admin/keys", {"mailbox_id": m, "scope": "mail:read_send"})
-        for key, scope in ((r, "mail:read"), (s, "mail:send"), (both, "mail:read_send")):
+        only = call(a, "POST", "admin/keys", {"mailbox_id": m, "scope": "mail:reply"})
+        for key, scope in ((r, "mail:read"), (s, "mail:send"), (both, "mail:read_send"), (only, "mail:reply")):
             call(key["token"], "GET", "admin", status=403)
             for want in ["mail:read", "mail:send", "push:register"]:
-                ok = want == scope or (want != "push:register" and key == both) or (want == "push:register" and key == r)
+                ok = want == scope or (want != "push:register" and key in (both, only)) or (want == "push:register" and key == r)
                 call(key["token"], "POST", access, {"scope": want}, 200 if ok else 403)
-            call(key["token"], "POST", f"mailboxes/{other}/access", {"scope": "mail:read" if key == both else scope}, 404)
+            call(key["token"], "POST", f"mailboxes/{other}/access", {"scope": "mail:read" if key in (both, only) else scope}, 404)
         call(b, "DELETE", "admin/keys/" + s["key_id"], status=404)
         call(a, "DELETE", "admin/keys/" + s["key_id"])
         call(s["token"], "GET", "me", status=401)
@@ -164,7 +165,7 @@ def verify():
         codes = call(b, "POST", "admin/mailboxes", {"address": "codes@two.test", "receives": False})["mailbox_id"]
         listed = {x["address"]: x["receives"] for x in call(b, "GET", "admin")["mailboxes"]}
         assert listed == {"bob@two.test": True, "codes@two.test": False}, listed
-        for scope in ("mail:read", "mail:imap", "mail:read_send"):
+        for scope in ("mail:read", "mail:imap", "mail:read_send", "mail:reply"):
             call(b, "POST", "admin/keys", {"mailbox_id": codes, "scope": scope}, 409)
         call(b, "PUT", "admin/mailboxes/" + codes, {"active": True, "quota_bytes": 1000}, 409)
         call(b, "PUT", "admin/mailboxes/" + codes, {"active": True})
