@@ -118,6 +118,11 @@ def reminder(shop, tenant):
     sql("UPDATE domains SET verified_at=now()-interval '2 hours' WHERE domain='shop.test'")
     time.sleep(3)
     assert told() == "", "all records are there, so there is nothing to ask for"
+    # One name server does not answer, for a record that may well be there.
+    zone({**dict(list(DKIM.items())[:1]), ("CNAME", "k3._domainkey.shop.test"): None})
+    time.sleep(3)
+    assert told() == "", "without an answer from DNS nobody is told that a record is missing"
+    assert sql("SELECT setup_noticed_at IS NULL FROM domains WHERE domain='shop.test'") == "t", "it is looked at again"
     zone({})
     wait_for(lambda: told())
     text = told()

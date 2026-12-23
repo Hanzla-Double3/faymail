@@ -380,25 +380,27 @@ async fn remind(app: &App) -> anyhow::Result<()> {
         let row = json!({"domain":n.domain,"verified_at":true,"ses_dkim":n.ses_dkim,"ses_state":n.ses_state,
             "resend_records":n.resend_records,"resend_state":n.resend_state});
         let checked = check(describe(None, Some("service"), &row)).await;
-        // Everything is there: the provider just has not looked yet.
-        let required = checked["records"].as_array().into_iter().flatten();
-        if required
+        let found: Vec<_> = checked["records"]
+            .as_array()
+            .into_iter()
+            .flatten()
             .filter(|r| r["required"] == true)
-            .all(|r| r["found"] == true)
-        {
+            .map(|r| r["found"].as_bool())
+            .collect();
+        // Nothing to ask for when everything is there and the provider just has
+        // not looked yet. Without an answer from DNS, look again next time.
+        if found.contains(&None) || !found.contains(&Some(false)) {
             continue;
         }
         let subject = format!("One step left for {}", n.domain);
         let text = words(&app.site, n.tenant_id, &checked);
         let key = format!("faymail-setup-{}-{}", n.tenant_id, n.domain);
-        match send::system(app, &n.owner_email, &subject, &text, key).await {
-            // Reused: this domain had its email, before it was removed and
-            // added again or before a crash. One is enough.
-            Ok(()) | Err(Error(_, send::REUSED)) => {}
-            Err(Error(code, e)) => {
-                eprintln!("Setup notice not sent: {code} {e}");
-                continue;
-            }
+        // Once per domain, also when it was removed and added again.
+        if let Err(Error(code, e)) =
+            send::system_once(app, &n.owner_email, &subject, &text, key).await
+        {
+            eprintln!("Setup notice not sent: {code} {e}");
+            continue;
         }
         sqlx::query("SELECT fay_setup_noticed($1,$2)")
             .bind(n.tenant_id)
