@@ -24,6 +24,11 @@ if git rev-parse --quiet --verify "refs/tags/$tag" >/dev/null || git ls-remote -
     exit 1
 fi
 
+# The release workflow checks this too, but a tag can never be moved afterwards.
+ci=$(gh run list --workflow ci.yml --branch main --event push --commit "$commit" --limit 1 --json status,conclusion \
+    --jq '.[0] | if .status == "completed" then .conclusion else .status end')
+[[ $ci == success ]] || { echo "CI on main for $commit: ${ci:-no run found}. Tag only when it is success." >&2; exit 1; }
+
 git tag -a "$tag" -m "FayMail $version" "$commit"
 git push origin "refs/tags/$tag"
 echo "Tagged $tag at $commit. The release workflow now waits for CI on main."

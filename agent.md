@@ -81,7 +81,7 @@ Pull requests run the deploy and rollback suites only when they touch deployment
 
 ## Release
 
-Release only when the owner asks. Set the version in `Cargo.toml` and `Cargo.lock` and merge that to `main`. Then run `scripts/release-tag 0.1.0` as a command on its own, not chained after the merge: it checks that `origin/main` carries that version in both files and that the tag is new, then pushes the tag. Note anything unusual about a release in [CHANGELOG.md](CHANGELOG.md). The [release workflow](.github/workflows/release.yml) waits for CI on `main` to pass for that commit instead of repeating it, publishes the image to GitHub's registry and creates the release. Never move a published tag.
+Release only when the owner asks. Set the version in `Cargo.toml` and `Cargo.lock` and merge that to `main`. Then run `scripts/release-tag 0.1.0` as a command on its own, not chained after the merge: it checks that `origin/main` carries that version in both files, that the tag is new and that CI on `main` passed for that commit, then pushes the tag. Note anything unusual about a release in [CHANGELOG.md](CHANGELOG.md). The [release workflow](.github/workflows/release.yml) waits for CI on `main` to pass for that commit instead of repeating it, publishes the image to GitHub's registry and creates the release. Never move a published tag.
 
 ## Next implementation
 
