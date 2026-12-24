@@ -989,6 +989,8 @@ def exercise(worker, sns_paths, ses, lock):
     print("PASS monthly recipient limit and its reset at the start of a month")
 
     batches(b, bob, reader)
+    urgent_sends(a, b, alice, bob, worker)
+    large_sends(a, b, alice, bob, worker)
 
     platform(ses, lock)
     return alice, early
@@ -1049,6 +1051,135 @@ def batches(b, bob, reader):
     assert queued() == "3" and call(b, "GET", "admin")["tenant"]["sent_recipients"] == spent
     call(b, "PUT", "admin/sending", {"daily_recipients": 1000})
     print("PASS a batch is queued whole or not at all, and names the failing message")
+
+
+def together(copies):
+    """The most copies that the provider was busy with at the same moment."""
+    return max(sum(c["started"] <= x["started"] < c["ended"] for c in copies) for x in copies)
+
+
+def urgent_sends(a, b, alice, bob, worker):
+    """Codes pass a queue of news, and one account's queue does not hold up another."""
+    code = {"to": ["code@c.test"], "subject": "Your code", "text": "123456", "priority": "urgent"}
+    submit(alice, "p", 400, "urgent_needs_one_recipient", **{**code, "to": ["a@c.test", "b@c.test"]})
+    submit(alice, "p", 400, "urgent_needs_one_recipient", **code, cc=["b@c.test"])
+    submit(alice, "p", 400, "bulk_mail_not_urgent", **code, unsubscribe=True)
+    submit(alice, "p", 400, **{**code, "priority": "high"})
+    # The priority is not part of the message: a repeated key returns the first job.
+    plain = submit(alice, "priority", to=["a@c.test"])
+    assert submit(alice, "priority", to=["a@c.test"], priority="normal") == plain
+    assert settled(alice, plain, "accepted")["priority"] == "normal"
+
+    for admin in (a, b):
+        call(admin, "PUT", "admin/sending", {"daily_recipients": 1000})
+    worker.kill()
+    for name, value in [("FAY_SEND_WORKERS", "2"), ("FAY_SEND_WORKERS", "x"), ("FAY_PLATFORM_SEND_PER_SECOND", "0.1")]:
+        refused = sp.run([BIN, "send-worker"], env={**os.environ, "FAY_SEND_PER_ACCOUNT": "4", name: value},
+                         capture_output=True, text=True, timeout=30)
+        assert refused.returncode and "FAY_" in refused.stderr, refused.stderr
+    news = lambda who, n: [{"to": [f"{who}{i}@c.test"], "subject": f"News {i}", "text": "News"} for i in range(n)]
+    ids = lambda sent: [m["id"] for m in sent["data"]]
+    long = ids(batch(a, alice, idem="news", messages=news("one", 40)))
+    short = ids(batch(b, bob, idem="news", messages=news("two", 4)))
+    codes = ids(batch(a, alice, idem="codes", messages=[code] * 6))
+    assert call(alice, "GET", "send/" + codes[0])["priority"] == "urgent"
+    fault("slow")
+    os.environ.update(FAY_SEND_WORKERS="6", FAY_SEND_PER_ACCOUNT="4")
+    try:
+        worker.start()
+        copy = lambda job: received(job)[0]
+        wait_for(lambda: sum(bool(received(j)) for j in long) >= 6, 60)
+        # The queue runs with every normal place taken. A late code uses the free one.
+        late = submit(alice, "late", **code)
+        wait_for(lambda: received(late), 30)
+        for job in [*long, *short, *codes, late]:
+            settled(alice if job not in short else bob, job, "accepted", 60)
+    finally:
+        fault()
+        worker.kill()
+        del os.environ["FAY_SEND_WORKERS"], os.environ["FAY_SEND_PER_ACCOUNT"]
+        worker.start()
+    one = [copy(j) for j in [*long, *codes, late]]
+    normal = [copy(j) for j in long]
+    first = sorted(c["started"] for c in normal)
+    assert all(len(received(j)) == 1 for j in [*long, *short, *codes, late])
+    assert max(copy(j)["started"] for j in codes) < first[3], "codes waited behind news"
+    assert copy(late)["started"] < first[-12], "a late code waited for the queue"
+    assert max(copy(j)["started"] for j in short) < first[12], "a long queue held up another account"
+    # Never more than its places, all of them used, the last one only by codes.
+    assert together(one) == 4 and together(normal) == 3, (together(one), together(normal))
+    print("PASS urgent sends pass a queue of 40 on a slow provider, a second account is not held up, places are kept")
+
+    # An earlier release's worker still finds its work.
+    worker.kill()
+    old = submit(alice, "old-worker", to=["a@c.test"], priority="urgent")
+    assert sql("SELECT send FROM fay_claim_send(true)") == old
+    sql(f"UPDATE sends SET lease_expires_at=now() WHERE send_id='{old}'")
+    worker.start()
+    settled(alice, old, "accepted")
+    print("PASS an earlier release claims urgent sends, and an expired claim is taken over")
+
+
+def large_sends(a, b, alice, bob, worker):
+    """Many full-size messages at once stay within a small container's memory, and codes pass them."""
+    tenants = "(SELECT tenant_id FROM domains WHERE domain IN ('one.test','two.test'))"
+    before = sql(f"SELECT json_agg(json_build_array(tenant_id,quota_bytes)) FROM tenants WHERE tenant_id IN {tenants}")
+    boxes = sql(f"SELECT json_agg(json_build_array(mailbox_id,keep_sent)) FROM mailboxes WHERE tenant_id IN {tenants}")
+    sql(f"UPDATE tenants SET quota_bytes=1000000000 WHERE tenant_id IN {tenants}; UPDATE mailboxes SET keep_sent=receives WHERE tenant_id IN {tenants}")
+    worker.kill()
+    big = b64(os.urandom(10 * 1024 * 1024 - 1000))
+    keys = [alice, bob] * 4
+    jobs = [(key, submit(key, f"big-{n}", to=["big@c.test"], attachments=[{"name": "a.bin", "content": big}])) for n, key in enumerate(keys)]
+    fault("slow")
+    changes = {"FAY_SEND_WORKERS": "16", "FAY_SEND_PER_ACCOUNT": "8", "MALLOC_ARENA_MAX": "2", "MALLOC_MMAP_THRESHOLD_": "262144"}
+    os.environ.update(changes)
+    top, code = 0, None
+    try:
+        worker.start()
+        status = Path(f"/proc/{worker.proc.pid}/status")
+        end = time.monotonic() + 120
+        while sql("SELECT count(*) FROM sends WHERE status IN ('queued','submitting')") != "0" or not code:
+            assert time.monotonic() < end and worker.proc.poll() is None, "large sends did not finish"
+            top = max(top, *(int(line.split()[1]) for line in status.read_text().splitlines() if line.startswith("RssAnon")))
+            if not code and received(jobs[0][1]):
+                code = submit(alice, "big-code", to=["code@c.test"], text="1", priority="urgent")
+            time.sleep(.02)
+    finally:
+        fault()
+        worker.kill()
+        for name in changes:
+            del os.environ[name]
+        worker.start()
+    copies = [received(job)[0] for _, job in jobs]
+    assert all(call(key, "GET", "send/" + job)["status"] == "accepted" for key, job in jobs)
+    assert received(code)[0]["started"] < sorted(c["started"] for c in copies)[-2], "a code waited for large sends"
+    assert top < 100 * 1024, f"{top} KiB"
+    for tenant, quota in json.loads(before):
+        sql(f"UPDATE tenants SET quota_bytes={quota} WHERE tenant_id='{tenant}'")
+    for box, keep in json.loads(boxes):
+        sql(f"UPDATE mailboxes SET keep_sent={keep} WHERE mailbox_id='{box}'")
+    print(f"PASS eight 10 MB messages on 16 workers need {top // 1024} MB, and a code passes them")
+
+
+def pace(key, worker):
+    """The platform's limit counts recipients, whatever the number of workers."""
+    worker.kill()
+    os.environ.update(FAY_SEND_WORKERS="8", FAY_SEND_PER_ACCOUNT="8", FAY_PLATFORM_SEND_PER_SECOND="2")
+    try:
+        body = lambda n: {"to": [f"p{n}-{i}@c.test" for i in range(2)], "subject": f"Pace {n}", "text": "Pace"}
+        jobs = [submit(key, f"pace-{n}", **body(n)) for n in range(6)]
+        worker.start()
+        for job in jobs:
+            settled(key, job, "accepted")
+    finally:
+        worker.kill()
+        for name in ["FAY_SEND_WORKERS", "FAY_SEND_PER_ACCOUNT", "FAY_PLATFORM_SEND_PER_SECOND"]:
+            del os.environ[name]
+        worker.start()
+    times = sorted(received(j)[0]["started"] for j in jobs)
+    # Six messages with two recipients each: one a second, less a little jitter.
+    assert times[-1] - times[0] > 4, times
+    print("PASS platform sending keeps to its recipients a second")
 
 
 def platform(ses, lock):
@@ -1145,7 +1276,7 @@ def platform_hook(secret, kind, job, to=USER, status=200, key=None, **data):
     return request("callbacks/resend-platform", body, headers, status)
 
 
-def resend_platform(rs, lock, secret, other_job):
+def resend_platform(rs, lock, secret, other_job, worker):
     """With FAY_PLATFORM_PROVIDER=resend, platform tenants send through the operator's Resend account."""
     admin = json.loads(cli("tenant-create", "four.test", "5000000"))["token"]
     tenant = call(admin, "GET", "me")["tenant_id"]
@@ -1176,6 +1307,7 @@ def resend_platform(rs, lock, secret, other_job):
     assert (copy["host"], copy["login"]) == ("smtp.resend.com", ["resend", "re_platform_send"]), copy
     assert f"<{job}@four.test>" in copy["raw"] and "X-SES-" not in copy["raw"], copy["raw"]
     print("PASS platform Resend domain, its records, readiness and the platform relay with the sending key")
+    pace(key, worker)
 
     platform_hook(secret, "delivered", job, key=b"wrong key 123456", status=401)
     assert platform_hook(secret, "delivered", job)["matched"]
@@ -1334,7 +1466,7 @@ def checks():
             api = sp.Popen([BIN, "api"], env=dict(os.environ, FAY_PLATFORM_RESEND_ENDPOINT=resend_api,
                                                   FAY_RESEND_SYNC_SECONDS="1", FAY_SYSTEM_SEND_KEY=alice))
             wait_for(up)
-            resend_platform(rs, rlock, secret, other_job)
+            resend_platform(rs, rlock, secret, other_job, worker)
         except BaseException:
             sp.run(["./relay", "logs", "--tail", "60"])
             raise

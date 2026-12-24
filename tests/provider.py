@@ -63,12 +63,16 @@ class Session(socketserver.BaseRequestHandler):
                         return
                     parts.append(part.removeprefix(b"."))
                 body = b"".join(parts)
+                started = time.time()
+                if fault == "slow":
+                    time.sleep(1)
                 if fault in ("defer", "reject"):
                     self.say("451 4.3.0 busy" if fault == "defer" else "554 5.7.1 content refused")
                     continue
                 out = LAB / "out" / f"{time.time_ns()}-{uuid.uuid4()}"
                 out.with_suffix(".tmp").write_text(json.dumps(
-                    {"host": host, "login": login, "from": sender, "to": rcpts, "raw": body.decode()}))
+                    {"host": host, "login": login, "from": sender, "to": rcpts, "raw": body.decode(),
+                     "started": started, "ended": time.time()}))
                 os.rename(out.with_suffix(".tmp"), out.with_suffix(".json"))
                 if fault == "drop":
                     self.sock.close()

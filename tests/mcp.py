@@ -169,6 +169,8 @@ def replies(admin, box):
     free = tool(admin, "create_key", mailbox_id=box, access="read_send")["structuredContent"]["token"]
     call(free, "POST", "send", {"answers": plain, "to": ["eve@out.test"], "subject": "Fwd", "text": "x"}, 202, headers={"Idempotency-Key": "f"})
     assert last() == {"to": ["eve@out.test"], "parent": f"m{plain}@out.test", "answers": None}, last()
+    sent = tool(free, "send_email", to=["ann@out.test"], subject="Code", text="123", priority="urgent")
+    assert call(free, "GET", "send/" + sent["structuredContent"]["id"])["priority"] == "urgent", sent
     # Nor may an assistant be talked into stopping what others scheduled.
     later = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + 86400))
     planned = call(free, "POST", "send", {"to": ["ann@out.test"], "subject": "Later", "text": "x", "send_at": later}, 202, headers={"Idempotency-Key": "g"})["id"]
