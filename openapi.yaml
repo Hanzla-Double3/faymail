@@ -1924,7 +1924,9 @@ components:
         400 invalid request, 401 invalid key, 402 account_paused (a paused
         account may sign in, look and, during its grace period, read mail, but
         not send or change anything), 403 wrong scope or sending_held (too many
-        bounces or complaints, or held by the operator), 404 not found or not
+        bounces or complaints, or held by the operator; nothing was stored and
+        the address is not at fault, so keep the message and send it again later
+        with the same Idempotency-Key), 404 not found or not
         yours, 409 conflict (sending_domain_pending until SES finds a platform
         domain's DKIM records), 422 suppressed recipient, no_such_domain (a
         recipient's domain does not exist: show it at the address field) or
