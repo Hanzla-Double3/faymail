@@ -500,6 +500,15 @@ paths:
                     limits when it is scheduled; blocked recipients are checked again when it is due.
                     400 invalid_send_at.
                   examples: ["2026-12-24T09:00:00+01:00"]
+                priority:
+                  type: string
+                  enum: [normal, urgent]
+                  default: normal
+                  description: |
+                    `urgent` goes before the account's other waiting mail. For sign-in codes and links that
+                    someone is waiting for. Needs exactly one recipient and cannot be combined with
+                    `unsubscribe`. Not part of the idempotency check: a repeated key keeps the first
+                    priority. 400 urgent_needs_one_recipient or bulk_mail_not_urgent.
                 unsubscribe:
                   type: boolean
                   default: false
@@ -1996,6 +2005,7 @@ components:
         updated_at: {type: string, format: date-time}
         next_attempt_at: {type: [string, "null"], format: date-time}
         send_at: {type: [string, "null"], format: date-time, description: When a scheduled send is due.}
+        priority: {type: string, enum: [normal, urgent]}
         subject: {type: [string, "null"], description: "Null once the outcome is final, like reply_to and attachments."}
         reply_to: {type: [string, "null"]}
         from: {type: string, format: email}

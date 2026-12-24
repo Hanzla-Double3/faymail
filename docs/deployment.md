@@ -227,6 +227,20 @@ FAY_PLATFORM_SES_KEYS_FILE=.local/platform-ses/keys.json
 
 Then run `./deploy up` and `./deploy relay`. Run `./deploy relay` again after rotating the SMTP credentials. A tenant that saves its own relay settings sends through them instead. FayMail never takes over a domain that is already an SES identity in your account: the dashboard shows it as unable to send. When SES pauses a tenant, FayMail holds its sending with the reason SES gives, and emails the owner and **Alert address**. FayMail releases that hold when SES lifts the pause, but never releases a hold you or the bounce checks set. Deleting a domain or an account removes what FayMail made in SES.
 
+### Sending speed
+
+A message takes as long as the provider needs to answer, often a few seconds, so speed comes from sending several at once. Set these in `.env` and run `./deploy up`:
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `FAY_SEND_WORKERS` | 4 | Messages in progress on the whole server, 1 to 64 |
+| `FAY_SEND_PER_ACCOUNT` | 2 | Messages in progress for one account. From 3, the last place is kept for urgent sends |
+| `FAY_PLATFORM_SEND_PER_SECOND` | no limit | Recipients a second through your own SES or Resend, for all accounts together |
+
+At 3.5 seconds a message, 8 places for one account send about 135 messages a minute. Keep more workers than places for one account, so another account always finds a free one. SES counts recipients, not messages: set the limit a little below your account's sending rate. It applies to one send worker, so do not run several. Accounts that send through a provider of their own are not limited by it.
+
+Sends with `"priority": "urgent"` go before the account's other mail. Between accounts, the one with the fewest messages in progress goes first, so neither a long queue nor many urgent sends hold up others.
+
 ### Or send for your tenants through your own Resend
 
 Set `FAY_PLATFORM_PROVIDER=resend` to send platform mail through your Resend account instead of SES. FayMail adds each verified domain of a tenant on platform sending to Resend, with tracking off, and shows Resend's records on the tenant's Domains page: a DKIM TXT record at `resend._domainkey`, and an MX and an SPF TXT record at `send.`. A domain sends once Resend finds them. Until then the API answers `409 sending_domain_pending`.

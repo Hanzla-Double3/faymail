@@ -171,7 +171,7 @@ pub(super) async fn sign_up(
         ),
     };
     let key = format!("faymail-signup-{}", hex::encode(&digest[..16]));
-    send::system(&app, &address, &subject, &text, key).await?;
+    send::system_urgent(&app, &address, &subject, &text, key).await?;
     Ok((StatusCode::ACCEPTED, Json(json!({"sent":true}))))
 }
 

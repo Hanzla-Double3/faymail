@@ -5,23 +5,102 @@ use crate::{
     relay,
     storage::Store,
 };
-use anyhow::{Result, bail, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use mail_builder::{MessageBuilder, mime::MimePart};
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
-use std::{env, sync::atomic::Ordering, time::Duration};
+use std::{
+    env,
+    sync::{Arc, Mutex, atomic::Ordering},
+    time::Duration,
+};
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     net::UnixStream,
-    time::{sleep, timeout},
+    time::{Instant, sleep, sleep_until, timeout},
 };
 use uuid::Uuid;
 
-const WORKERS: usize = 4;
 // Both stages together stay below the ten-minute lease set by fay_claim_send.
 const SETUP: Duration = Duration::from_secs(240);
 const RESPONSE: Duration = Duration::from_secs(300);
+
+/// Most recipients of one message, as the API allows.
+const MOST: f64 = 50.0;
+
+/// How much is sent at once.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Pace {
+    workers: usize,
+    /// Sends in progress for one account.
+    slots: usize,
+    /// Recipients a second through the operator's provider, for all accounts.
+    per_second: Option<f64>,
+}
+
+impl Pace {
+    fn configured() -> Result<Self> {
+        let read = |name| env::var(name).ok().filter(|v| !v.trim().is_empty());
+        Self::read(
+            read("FAY_SEND_WORKERS"),
+            read("FAY_SEND_PER_ACCOUNT"),
+            read("FAY_PLATFORM_SEND_PER_SECOND"),
+        )
+    }
+
+    fn read(
+        workers: Option<String>,
+        slots: Option<String>,
+        per_second: Option<String>,
+    ) -> Result<Self> {
+        let number = |v: Option<String>, or: usize| v.map_or(Ok(or), |v| v.trim().parse());
+        let workers = number(workers, 4).context("invalid FAY_SEND_WORKERS")?;
+        ensure!(
+            (1..=64).contains(&workers),
+            "FAY_SEND_WORKERS must be between 1 and 64"
+        );
+        let slots = number(slots, 2.min(workers)).context("invalid FAY_SEND_PER_ACCOUNT")?;
+        ensure!(
+            (1..=workers).contains(&slots),
+            "FAY_SEND_PER_ACCOUNT must be between 1 and FAY_SEND_WORKERS ({workers})"
+        );
+        let per_second: Option<f64> = per_second
+            .map(|v| v.trim().parse())
+            .transpose()
+            .context("invalid FAY_PLATFORM_SEND_PER_SECOND")?;
+        // Every worker may hold a full message. Its wait and SETUP must fit in the lease.
+        let least = workers as f64 * MOST / 200.0;
+        ensure!(
+            per_second.is_none_or(|n| n >= least && n <= 10000.0),
+            "FAY_PLATFORM_SEND_PER_SECOND must be at least {least} with {workers} workers"
+        );
+        Ok(Self {
+            workers,
+            slots,
+            per_second,
+        })
+    }
+}
+
+/// Spreads recipients over time, for one send worker process.
+struct Limiter {
+    per_second: Option<f64>,
+    free: Mutex<Instant>,
+}
+
+impl Limiter {
+    /// When a message for this many recipients may go. Takes its place.
+    fn reserve(&self, recipients: usize, now: Instant) -> Instant {
+        let Some(rate) = self.per_second else {
+            return now;
+        };
+        let mut free = self.free.lock().unwrap_or_else(|e| e.into_inner());
+        let at = (*free).max(now);
+        *free = at + Duration::from_secs_f64(recipients as f64 / rate);
+        at
+    }
+}
 
 /// Exponential from the base delay, capped at an hour, with jitter.
 pub fn backoff(base: f64, attempts: i32) -> f64 {
@@ -436,6 +515,8 @@ struct Worker {
     pool: PgPool,
     store: std::sync::Arc<Store>,
     retry_seconds: f64,
+    slots: i32,
+    limiter: Arc<Limiter>,
 }
 
 impl Worker {
@@ -537,6 +618,10 @@ impl Worker {
         } else {
             relay::socket(tenant, version)
         };
+        if platform {
+            let count = job.recipients.len() + job.bcc.len();
+            sleep_until(self.limiter.reserve(count, Instant::now())).await;
+        }
         // A missing socket means these credentials are not deployed yet.
         let Ok(stream) = UnixStream::connect(path).await else {
             return done(Retry("relay_not_deployed", None));
@@ -668,7 +753,8 @@ impl Worker {
 
     async fn step(&self) -> Result<bool> {
         let Some((tenant, id, lease)) =
-            sqlx::query_as::<_, (Uuid, Uuid, Uuid)>("SELECT * FROM fay_claim_send(true)")
+            sqlx::query_as::<_, (Uuid, Uuid, Uuid)>("SELECT * FROM fay_claim_next($1)")
+                .bind(self.slots)
                 .fetch_optional(&self.pool)
                 .await?
         else {
@@ -714,14 +800,21 @@ pub async fn run() -> Result<()> {
         (0.1..=3600.0).contains(&retry_seconds),
         "invalid FAY_SEND_RETRY_SECONDS"
     );
+    let pace = Pace::configured()?;
+    let limiter = Arc::new(Limiter {
+        per_second: pace.per_second,
+        free: Mutex::new(Instant::now()),
+    });
     let pool = db::runtime().await?;
     let store = std::sync::Arc::new(Store::configured()?);
     let mut tasks = tokio::task::JoinSet::new();
-    for _ in 0..WORKERS {
+    for _ in 0..pace.workers {
         let worker = Worker {
             pool: pool.clone(),
             store: store.clone(),
             retry_seconds,
+            slots: pace.slots as i32,
+            limiter: limiter.clone(),
         };
         tasks.spawn(async move {
             while !crate::STOPPING.load(Ordering::Relaxed) {
@@ -745,13 +838,57 @@ pub async fn run() -> Result<()> {
             }
         });
     }
-    println!("Send worker ready");
+    println!(
+        "Send worker ready: {} at once, {} for one account",
+        pace.workers, pace.slots
+    );
     crate::drain(tasks).await
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pace_is_checked() {
+        let read = |w: &str, s: &str, r: &str| {
+            let some = |v: &str| (!v.is_empty()).then(|| v.to_string());
+            Pace::read(some(w), some(s), some(r))
+        };
+        let pace = read("", "", "").unwrap();
+        assert_eq!((pace.workers, pace.slots, pace.per_second), (4, 2, None));
+        assert_eq!(read("1", "", "").unwrap().slots, 1);
+        assert_eq!(read("32", "8", "12").unwrap().per_second, Some(12.0));
+        for (w, s, r) in [
+            ("0", "", ""),
+            ("65", "", ""),
+            ("4", "5", ""),
+            ("4", "0", ""),
+            ("x", "", ""),
+            ("32", "8", "7"),
+            ("4", "", "0"),
+            ("4", "", "NaN"),
+        ] {
+            assert!(read(w, s, r).is_err(), "{w} {s} {r}");
+        }
+    }
+
+    #[test]
+    fn recipients_are_spread_over_time() {
+        let now = Instant::now();
+        let limiter = Limiter {
+            per_second: Some(10.0),
+            free: Mutex::new(now),
+        };
+        let after = |n: usize, at: Instant| limiter.reserve(n, at).duration_since(now);
+        assert_eq!(after(5, now), Duration::ZERO);
+        assert_eq!(after(1, now), Duration::from_millis(500));
+        assert_eq!(after(1, now), Duration::from_millis(600));
+        // Quiet time is not saved up for a burst.
+        let later = now + Duration::from_secs(60);
+        assert_eq!(after(1, later), Duration::from_secs(60));
+        assert_eq!(after(1, later), Duration::from_millis(60100));
+    }
 
     fn reply(code: i32, text: &str) -> Reply {
         Reply {

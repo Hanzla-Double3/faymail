@@ -142,6 +142,7 @@ const TOOLS: &[Tool] = &[
             "reply_to":{"type":"string"},
             "in_reply_to":{"type":"integer","minimum":1,"description":"The id of the received message this answers, from list_messages. The answer joins its thread and goes to its Reply-To or else its From address, unless to says otherwise. Set subject too, usually the same with Re: in front."},
             "send_at":{"type":"string","format":"date-time","description":"Send later: an RFC 3339 time with an offset, at most 30 days ahead."},
+            "priority":{"type":"string","enum":["normal","urgent"],"description":"urgent only for codes and links someone is waiting for. It goes before the account's other waiting mail."},
             "idempotency_key":{"type":"string","description":"Up to 255 printable characters. One is made up when missing, so a retry may send again."}}})
         },
         read_only: false,
@@ -434,7 +435,9 @@ async fn run(
         }
         "send_email" => {
             let mut body = json!({"subject":args["subject"]});
-            for field in ["to", "cc", "text", "html", "reply_to", "send_at"] {
+            for field in [
+                "to", "cc", "text", "html", "reply_to", "send_at", "priority",
+            ] {
                 if !args[field].is_null() {
                     body[field] = args[field].clone();
                 }

@@ -2,6 +2,14 @@
 
 Each release's notes are on its [GitHub release](https://github.com/Hanzla-Double3/faymail/releases). This file records what those pages cannot.
 
+## 0.1.38
+
+- Send API: `"priority": "urgent"` puts sign-in codes and links before the account's other waiting mail. One recipient only, and not together with `unsubscribe`. Sends show their `priority`. FayMail's own codes and links are urgent.
+- `FAY_SEND_WORKERS` (4) and `FAY_SEND_PER_ACCOUNT` (2) set how many messages are sent at once. From 3 per account, one place is kept for urgent sends. `FAY_PLATFORM_SEND_PER_SECOND` limits recipients a second through the operator's own SES or Resend; without it there is no limit, as before.
+- Accounts now take turns: the one with the fewest messages in progress goes first.
+
+Migration 0039 adds a column, an index and a function. An earlier release still runs on the database, without the priority.
+
 ## 0.1.37
 
 - Auto-forward: an outside address that confirmed for one mailbox of an account can be asked for another one at once, so one person can take the mail of several mailboxes the same day. Each mailbox still needs its own confirmation, an address that has not confirmed is still asked once a day, and one that declined is never asked. The refusals `asked_today` and `too_many_confirmations` say when to try again (`again_at`, `Retry-After`).

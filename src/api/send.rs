@@ -35,6 +35,15 @@ const HELD: Error = Error(StatusCode::FORBIDDEN, "sending_held");
 /// Not a time with an offset, already past, or too far ahead.
 const SEND_AT: Error = Error(StatusCode::BAD_REQUEST, "invalid_send_at");
 
+/// Urgent sends go before the account's other waiting mail.
+#[derive(Deserialize, Default, Clone, Copy, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub(super) enum Priority {
+    #[default]
+    Normal,
+    Urgent,
+}
+
 #[derive(Deserialize, Default)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Message<'a> {
@@ -66,6 +75,8 @@ pub(super) struct Message<'a> {
     /// When to send it, in RFC 3339 with an offset. Omitted sends it now.
     #[serde(default)]
     pub send_at: Option<String>,
+    #[serde(default)]
+    pub priority: Priority,
     /// From mail apps only. The API has no blind copies.
     #[serde(skip)]
     pub bcc: Vec<String>,
@@ -99,6 +110,7 @@ pub(super) struct Validated {
     pub track: bool,
     pub unsubscribe: bool,
     pub send_at: Option<String>,
+    pub priority: Priority,
     /// The message answered, from a key that may only answer. Such a send has
     /// one recipient, which `answer::Original::permits` checked.
     answers: Option<i64>,
@@ -296,6 +308,14 @@ impl Message<'_> {
                 "unsubscribe_needs_one_recipient",
             ));
         }
+        // The flag for bulk mail and the one for codes contradict each other.
+        if self.unsubscribe && self.priority == Priority::Urgent {
+            return Err(Error(StatusCode::BAD_REQUEST, "bulk_mail_not_urgent"));
+        }
+        // For codes and links, which go to one person.
+        if self.priority == Priority::Urgent && count != 1 {
+            return Err(Error(StatusCode::BAD_REQUEST, "urgent_needs_one_recipient"));
+        }
         if self.send_at.as_deref().is_some_and(|t| !rfc3339(t)) {
             return Err(SEND_AT);
         }
@@ -390,6 +410,7 @@ impl Message<'_> {
             track: self.track_opens != Some(false),
             unsubscribe: self.unsubscribe,
             send_at: self.send_at,
+            priority: self.priority,
             answers: None,
         })
     }
@@ -490,6 +511,7 @@ pub(super) async fn submit(State(app): State<App>, request: Request) -> Accepted
         track,
         unsubscribe,
         send_at,
+        priority,
         ..
     } = message.validate(false)?;
     drop(bytes);
@@ -505,6 +527,7 @@ pub(super) async fn submit(State(app): State<App>, request: Request) -> Accepted
         track,
         unsubscribe,
         send_at,
+        priority,
         answers,
     };
     enqueue(g, key, digest, validated, "api", Some(&app)).await
@@ -566,6 +589,7 @@ pub(super) async fn forward(app: &App, f: Forward<'_>) -> Result<Uuid, Error> {
         track: false,
         unsubscribe: false,
         send_at: None,
+        priority: Priority::Normal,
         answers: None,
     };
     let key = format!("forward:{}:{}", f.target, f.object);
@@ -613,6 +637,21 @@ pub(super) async fn system(
     system_with(&app.pool, token, to, subject, text, key).await
 }
 
+/// Like `system`, for codes and links that someone is waiting for.
+pub(super) async fn system_urgent(
+    app: &App,
+    to: &str,
+    subject: &str,
+    text: &str,
+    key: String,
+) -> Result<(), Error> {
+    let token = app.site.system_key.as_deref().ok_or(SYSTEM_UNAVAILABLE)?;
+    match queue_system(&app.pool, token, to, subject, text, key, "urgent").await {
+        Err(Error(_, REUSED)) => Err(SYSTEM_UNAVAILABLE),
+        other => other,
+    }
+}
+
 /// Like `system`, for a notice that goes out once for its key, whatever its
 /// text. A key that was used before counts as sent.
 pub(super) async fn system_once(
@@ -623,7 +662,7 @@ pub(super) async fn system_once(
     key: String,
 ) -> Result<(), Error> {
     let token = app.site.system_key.as_deref().ok_or(SYSTEM_UNAVAILABLE)?;
-    match queue_system(&app.pool, token, to, subject, text, key).await {
+    match queue_system(&app.pool, token, to, subject, text, key, "normal").await {
         Err(Error(_, REUSED)) => Ok(()),
         other => other,
     }
@@ -644,7 +683,7 @@ pub(super) async fn system_with(
     text: &str,
     key: String,
 ) -> Result<(), Error> {
-    match queue_system(pool, token, to, subject, text, key).await {
+    match queue_system(pool, token, to, subject, text, key, "normal").await {
         Err(Error(_, REUSED)) => Err(SYSTEM_UNAVAILABLE),
         other => other,
     }
@@ -657,11 +696,13 @@ async fn queue_system(
     subject: &str,
     text: &str,
     key: String,
+    priority: &str,
 ) -> Result<(), Error> {
     const UNAVAILABLE: Error = SYSTEM_UNAVAILABLE;
-    let body =
-        serde_json::to_vec(&json!({"to":[to],"subject":subject,"text":text,"track_opens":false}))
-            .map_err(|_| INVALID)?;
+    let body = serde_json::to_vec(
+        &json!({"to":[to],"subject":subject,"text":text,"track_opens":false,"priority":priority}),
+    )
+    .map_err(|_| INVALID)?;
     let message: Message = serde_json::from_slice(&body).map_err(|_| INVALID)?;
     let validated = message.validate(false)?;
     let canonical =
@@ -716,6 +757,7 @@ async fn queue(
         track,
         unsubscribe,
         send_at,
+        priority,
         answers,
     } = validated;
     let attached: usize = files.iter().map(Vec::len).sum();
@@ -877,8 +919,8 @@ async fn queue(
     };
     let id: Uuid = sqlx::query_scalar(
         "INSERT INTO sends(tenant_id,mailbox_id,key_id,idempotency_key,request_digest,recipients,content,cc,attachments,attachment_bytes,bcc,origin,
-            send_id,open_image,unsubscribe,answers,send_at,next_attempt_at,expires_at)
-        SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$17,t.at,greatest(now.t,t.at),greatest(now.t,t.at)+interval '24 hours'
+            send_id,open_image,unsubscribe,answers,urgent,send_at,next_attempt_at,expires_at)
+        SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$17,$18,t.at,greatest(now.t,t.at),greatest(now.t,t.at)+interval '24 hours'
         FROM (SELECT $16::text::timestamptz AS at) t,(SELECT clock_timestamp() AS t) now RETURNING send_id",
     )
     .bind(g.tenant)
@@ -898,6 +940,7 @@ async fn queue(
     .bind(leave)
     .bind(&send_at)
     .bind(answers)
+    .bind(priority == Priority::Urgent)
     .fetch_one(&mut *g.tx)
     .await?;
     Ok(json!({"id":id,"status":"queued","message_id":null}))
@@ -1096,6 +1139,7 @@ pub(super) async fn view(
     let value: Option<Value> = sqlx::query_scalar(
         "SELECT jsonb_build_object('id',send_id,'status',status,'message_id',message_id,'error',error,'smtp_code',smtp_code,
         'attempts',attempts,'created_at',created_at,'updated_at',updated_at,'send_at',send_at,
+        'priority',CASE WHEN urgent THEN 'urgent' ELSE 'normal' END,
         'next_attempt_at',CASE WHEN status='queued' THEN next_attempt_at END,
         'subject',content->'subject','reply_to',content->'reply_to',
         'from',(SELECT address FROM mailboxes m WHERE m.tenant_id=s.tenant_id AND m.mailbox_id=s.mailbox_id),
@@ -1133,6 +1177,7 @@ pub(super) async fn list(mut g: Grant, Query(page): Query<Page>) -> Reply {
     let mut rows: Vec<Value> = sqlx::query_scalar(
         "SELECT jsonb_build_object('id',send_id,'status',status,'message_id',message_id,'error',error,'recipients',recipients||bcc,
         'subject',content->'subject','created_at',created_at,'updated_at',updated_at,'send_at',send_at,
+        'priority',CASE WHEN urgent THEN 'urgent' ELSE 'normal' END,
         'track_opens',open_image IS NOT NULL,'opened_at',opened_at,'opens',opens)
         FROM sends WHERE tenant_id=$1 AND mailbox_id=$2
         AND ($3::uuid IS NULL OR (created_at,send_id)<(SELECT created_at,send_id FROM sends

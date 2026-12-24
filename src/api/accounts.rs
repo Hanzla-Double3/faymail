@@ -521,7 +521,7 @@ pub(super) async fn forgot(
                 false,
             );
             let key = format!("faymail-password-{}", hex::encode(&digest[..16]));
-            send::system(&app, &to, &subject, &text, key).await?;
+            send::system_urgent(&app, &to, &subject, &text, key).await?;
         }
         _ => (),
     }

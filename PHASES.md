@@ -387,6 +387,19 @@ Mail apps can file mail into folders, and copies of what the API sends can be ke
 
 **Evidence** — The [IMAP suite](tests/imap.py), with local and S3 storage, lists the special-use folders, creates nested folders and refuses clashes and bad names, checks STATUS, LIST patterns and LSUB, copies with COPYUID and counts the storage, keeps copies out of the API and its events, moves with the date and flags kept and EXPUNGE in both sessions, appends with flags and a date, expunges inside one folder, refuses APPEND and COPY past the quota with nothing left behind, renames a folder with its children and contents, protects special folders, and returns storage when a folder is deleted. The [sending suite](tests/sending.py) checks that nothing is copied while copies are off, that an accepted send is copied once with Cc and HTML and no provider headers, stays out of the INBOX, and is skipped when storage is full. The IMAP suite also creates, renames and protects folders over the API with names mail apps read, moves a message with a new ID while an IMAP session gets its EXPUNGE, marks it read and unread, deletes only from Trash, moves in a full mailbox from the API and over IMAP, and empties Trash of mail older than 30 days. The [dashboard suite](tests/dashboard.py) opens folders from the sidebar with the open one marked, reads a message and marks it unread, moves it, deletes it to Trash and for good, creates, renames and deletes a folder, uses the menu on a phone-sized screen, and turns sent copies on and off. Unit tests cover the folder name rules, modified UTF-7, the new commands and dates, and uploads that end in a line break. Real mail clients are still to be tested.
 
+## Phase 41 · Sending speed and urgent mail · Complete locally
+
+One account's mail went out two at a time, first come first served, so sign-in codes waited behind a newsletter.
+
+- `FAY_SEND_WORKERS` and `FAY_SEND_PER_ACCOUNT` set how much is sent at once. The defaults are what earlier releases did: 4 and 2.
+- `FAY_PLATFORM_SEND_PER_SECOND` keeps the operator's own SES or Resend below its limit, counted in recipients for all accounts together. Off by default.
+- `"priority": "urgent"` on the send API, in batches and over MCP puts a message before the account's other waiting mail. Only for one recipient, and not for mail with an unsubscribe link. FayMail's own codes and links are urgent.
+- Accounts take turns by the number of messages in progress, so neither a queue nor many urgent sends of one hold up another.
+
+**Evidence** — The [sending suite](tests/sending.py) runs a provider that needs a second for each message: codes pass a queue of 40, a second account is served meanwhile, the places per account are never exceeded and the last one stays free for codes, and platform sending keeps to its rate.
+
+**Operational limits** — The rate holds for one send worker process. Real SES speed was not measured.
+
 ## Phase 40 · DNS setup in two steps · Complete locally
 
 People verified a domain and thought they were done, because the sending records appeared only afterwards and nothing asked for them.

@@ -282,6 +282,7 @@ pub(super) fn read<'a>(
         track_opens: Some(false),
         unsubscribe: false,
         send_at: None,
+        priority: send::Priority::Normal,
     })
 }
 

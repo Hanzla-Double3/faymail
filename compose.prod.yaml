@@ -118,6 +118,9 @@ services:
     environment:
       DATABASE_URL:
       FAY_SEND_RETRY_SECONDS:
+      FAY_SEND_WORKERS:
+      FAY_SEND_PER_ACCOUNT:
+      FAY_PLATFORM_SEND_PER_SECOND:
       # Copies of API sends go to the Sent folder.
       FAY_STORAGE: *storage
       S3_BUCKET:

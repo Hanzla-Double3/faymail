@@ -192,6 +192,7 @@ Supply `text`, `html` or both, up to 1 MiB together. `Idempotency-Key` is requir
 | `reply_to` | One address that receives replies instead of the mailbox |
 | `in_reply_to` | The `message_id` of the message you are answering, with or without angle brackets |
 | `references` | Up to 50 earlier Message-IDs of the thread, oldest first. `in_reply_to` is added if it is missing |
+| `priority` | `urgent` for sign-in codes and links: they go before the account's other waiting mail. One recipient only, not with `unsubscribe`. Otherwise `normal` |
 | `attachments` | Up to 20 files, 10 MiB together. Each has a `name`, base64 `content` and an optional `content_type` |
 
 ```bash
@@ -222,7 +223,7 @@ FayMail deletes its copy of the files once the outcome is final. Providers have 
 | 429 `attachment_backlog_full` | The tenant has 250 MiB of files in unfinished sends. Settle unknown sends or wait |
 | 429 `too_many_uploads` | The tenant has four requests over 3 MiB in progress. Try again shortly |
 
-The [architecture](ARCHITECTURE.md#6-sending-through-maddy) describes each status. Retries start after `FAY_SEND_RETRY_SECONDS`, double up to an hour and stop after 24 hours.
+The [architecture](ARCHITECTURE.md#6-sending-through-maddy) describes each status. Retries start after `FAY_SEND_RETRY_SECONDS`, double up to an hour and stop after 24 hours. [How much is sent at once](docs/deployment.md#sending-speed) is a setting.
 
 ### Sending administration
 

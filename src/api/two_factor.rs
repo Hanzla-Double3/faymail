@@ -146,7 +146,7 @@ pub(super) async fn send_code(
             )
         };
         let key = format!("faymail-code-{}", hex::encode(&digest[..16]));
-        match send::system(app, to, &subject, &text, key).await {
+        match send::system_urgent(app, to, &subject, &text, key).await {
             Ok(()) => None,
             Err(Error(code, e)) => {
                 eprintln!("Sign-in code not queued: {code} {e}");
