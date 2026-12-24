@@ -167,6 +167,8 @@ fn owner_text(name: &str, url: &str, account: &str, hold: &Value) -> (String, St
             format!(
                 "{why}\n\nTo protect delivery for everyone, normal mail from {account} is held. Urgent \
                 sends, such as sign-in codes, still go out. If more mail bounces, those stop too. Mail \
+                already waiting is not lost: it goes out after the release. New normal mail is refused \
+                until then. Mail \
                 keeps arriving and you can still read it. Contact us once the cause is fixed and we \
                 will release it.\n\nYour dashboard: {url}/app"
             ),
@@ -175,7 +177,8 @@ fn owner_text(name: &str, url: &str, account: &str, hold: &Value) -> (String, St
     (
         format!("Sending is held for {account}"),
         format!(
-            "{why}\n\nTo protect delivery for everyone, sending from {account} is held. Mail keeps \
+            "{why}\n\nTo protect delivery for everyone, sending from {account} is held. Mail \
+            already waiting is not lost: it goes out after the release. Mail keeps \
             arriving and you can still read it. Contact us once the cause is fixed and we will \
             release it.\n\nYour dashboard: {url}/app"
         ),

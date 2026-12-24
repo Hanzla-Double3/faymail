@@ -207,6 +207,21 @@ BEGIN
         RETURNING s.tenant_id,s.send_id,s.lease_id,pick.bytes;
 END $$;
 
+-- Sends give up 24 hours after they were due. The time their account was held
+-- does not count, whichever way the hold ends or changes.
+CREATE FUNCTION fay_extend_held() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $$
+BEGIN
+    UPDATE public.sends SET expires_at = expires_at
+        + greatest(interval '0', clock_timestamp() - greatest(OLD.send_held_at, created_at, send_at))
+        WHERE tenant_id = NEW.tenant_id AND status = 'queued';
+    RETURN NULL;
+END $$;
+REVOKE ALL ON FUNCTION fay_extend_held() FROM PUBLIC;
+CREATE TRIGGER extend_held AFTER UPDATE OF send_held_at ON tenants FOR EACH ROW
+    WHEN (OLD.send_held_at IS NOT NULL AND NEW.send_held_at IS DISTINCT FROM OLD.send_held_at)
+    EXECUTE FUNCTION fay_extend_held();
+
 -- Hard bounces of all mail through the operator's own provider in 7 days, when
 -- they pass the operator's limit. A provider judges the whole account, and a
 -- release does not reset what it counted. One row, or none.

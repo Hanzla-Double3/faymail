@@ -982,7 +982,15 @@ def holds(bearer, ops):
     print("PASS too many hard bounces hold sending, queued mail waits, and the owner and operator are told")
 
     # Releasing starts the count again, so the same bounces do not hold twice.
+    # Two days on hold do not count towards the 24 hours a send may wait.
+    sql(f"""UPDATE sends SET created_at=created_at-interval '2 days',expires_at=expires_at-interval '2 days' WHERE send_id='{code}';
+        ALTER TABLE tenants DISABLE TRIGGER extend_held;
+        UPDATE tenants SET send_held_at=send_held_at-interval '47 hours' WHERE tenant_id='{tenant}';
+        ALTER TABLE tenants ENABLE TRIGGER extend_held""")
+    left = lambda: float(sql(f"SELECT extract(epoch FROM expires_at-now())/3600 FROM sends WHERE send_id='{code}'"))
+    assert left() < -23, left()
     api("PUT", path, {"send_held": False}, headers=bearer)
+    assert 22.9 < left() < 23.1, left()
     assert held() is None
     assert claimable() != "0"
     send(key, "After release", 202)

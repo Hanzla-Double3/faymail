@@ -444,7 +444,7 @@ function holdBanner(key) {
       h("span", { class: "block font-medium" }, held.urgent_allowed
         ? "Normal mail is held. Urgent sends, such as sign-in codes, still go out."
         : "Sending is held. Mail keeps arriving and you can still read it."),
-      h("span", { class: "text-muted" }, `${why} Remove addresses that bounce, then contact the service to release sending.`)));
+      h("span", { class: "text-muted" }, `${why} Mail already waiting is not lost: it goes out when sending is released. New ${held.urgent_allowed ? "normal " : ""}mail is refused until then. Remove addresses that bounce, then contact the service to release sending.`)));
 }
 
 /** Draws the sidebar again, for the open page and new folder counts. */

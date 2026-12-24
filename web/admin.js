@@ -663,8 +663,8 @@ async function activity(key, _, { reload }) {
   const person = new Map((d.members ?? []).flatMap((p) => p.key_ids.map((id) => [id, p.email])));
   const subject = (a) => d.mailboxes.find((m) => m.mailbox_id === a.subject)?.address ?? (prefix.has(a.subject) ? prefix.get(a.subject) + "…" : /^(tenant|platform)\.|^forward\.outside/.test(a.action) ? "" : a.subject);
   return { node: page("Activity", h("p", { class: "-mt-5 mb-6 text-muted" }, "The last 50 changes to this tenant."),
-    table(["Change", "Subject", "By", "When"], d.audit.map((a) => [ACTIONS[a.action] ?? a.action, h("span", { class: "break-all" }, subject(a)),
-      a.actor ? (person.has(a.actor) ? h("span", { class: "break-all" }, person.get(a.actor)) : h("span", { class: "code" }, (prefix.get(a.actor) ?? "Unknown") + "…")) : ["suppression.unsubscribed", "forward.confirmed", "forward.stopped"].includes(a.action) ? "The recipient" : a.action === "forward.paused" ? "FayMail" : "Operator", when(a.occurred_at)]), "No changes yet.")) };
+    table(["Change", "Subject", "By", "When"], d.audit.map((a) => [ACTIONS[a.action] ?? a.action, h("span", { class: "wrap-anywhere" }, subject(a)),
+      a.actor ? (person.has(a.actor) ? h("span", { class: "break-all" }, person.get(a.actor)) : h("span", { class: "code" }, (prefix.get(a.actor) ?? "Unknown") + "…")) : ["suppression.unsubscribed", "forward.confirmed", "forward.stopped"].includes(a.action) ? "The recipient" : a.action === "forward.paused" ? "FayMail" : a.action.startsWith("sending.") ? "Automatic" : "Operator", when(a.occurred_at)]), "No changes yet.")) };
 }
 
 /** Self-hosted only: what this server runs, and the commands that apply changes. */
