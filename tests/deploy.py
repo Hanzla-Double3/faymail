@@ -61,7 +61,8 @@ def local_dns():
         "dns": {"profiles": ["edge"], "image": "python:3.12-slim-bookworm", "init": True, "network_mode": "service:maddy",
                 "command": ["python", "/resolver.py"], "volumes": [f"{files}/resolver.py:/resolver.py:ro"]}}}))
     with open(".env", "a") as env:
-        env.write(f"FAY_COMPOSE_OVERRIDE={files}/dns.yaml\n")
+        # Real DNS says that .test domains do not exist, so sends to them would be refused.
+        env.write(f"FAY_COMPOSE_OVERRIDE={files}/dns.yaml\nFAY_CHECK_RECIPIENT_DOMAINS=off\n")
 
 
 def container(service):
