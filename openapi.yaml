@@ -129,7 +129,7 @@ paths:
     get:
       tags: [keys]
       summary: Describe the key in use
-      description: "`paused` is null, or the pause's start, the end of reading (`reading_until`), whether reading still works, the upgrade link and when the account will be deleted (`deletes_at`, null when it will not). `sending_held` is null, or why sending is held: `reason` (bounces, complaints or operator), `since` and, for automatic holds, the 7-day `recipients`, `bounces` and `complaints`. Session lists carry the same fields per key."
+      description: "`paused` is null, or the pause's start, the end of reading (`reading_until`), whether reading still works, the upgrade link and when the account will be deleted (`deletes_at`, null when it will not). `sending_held` is null, or why sending is held: `reason` (bounces, complaints or operator), `since` and, for automatic holds, the 7-day `recipients`, `bounces` and `complaints`. With `urgent_allowed: true` only normal mail is held, and sends with `priority: urgent` go on. Session lists carry the same fields per key."
       responses: &read
         "200": {$ref: "#/components/responses/Done"}
         default: {$ref: "#/components/responses/Error"}
@@ -1926,7 +1926,9 @@ components:
         not send or change anything), 403 wrong scope or sending_held (too many
         bounces or complaints, or held by the operator), 404 not found or not
         yours, 409 conflict (sending_domain_pending until SES finds a platform
-        domain's DKIM records), 422 suppressed recipient, 429 limit reached, 503 a
+        domain's DKIM records), 422 suppressed recipient, no_such_domain (a
+        recipient's domain does not exist: show it at the address field) or
+        domain_takes_no_mail, 429 limit reached, 503 a
         dependency is down.
       content:
         application/json:

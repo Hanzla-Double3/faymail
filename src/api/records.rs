@@ -321,6 +321,34 @@ pub(super) async fn policy(domain: &str) -> Answer {
 /// from "the name server failed".
 async fn lookup(kind: &str, name: &str) -> Answer {
     let _slot = LOOKUPS.acquire().await.ok()?;
+    parse(kind, &dig(kind, name).await?)
+}
+
+/// What a name takes mail with.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Takes {
+    Mail,
+    /// The name does not exist.
+    Nothing,
+    /// RFC 7505: the only MX is ".".
+    NoMail,
+}
+
+/// None when DNS gave no clear answer. The caller limits how many run.
+pub(super) async fn takes(domain: &str) -> Option<Takes> {
+    taken(&dig("MX", domain).await?)
+}
+
+fn taken(output: &str) -> Option<Takes> {
+    let found = parse("MX", output)?;
+    Some(match &found[..] {
+        [] if output.contains("status: NXDOMAIN") => Takes::Nothing,
+        [only] if only.split_whitespace().nth(1) == Some(".") => Takes::NoMail,
+        _ => Takes::Mail,
+    })
+}
+
+async fn dig(kind: &str, name: &str) -> Option<String> {
     let mut cmd = Command::new("dig");
     cmd.env_clear()
         .env("PATH", env::var_os("PATH").unwrap_or_default())
@@ -335,7 +363,7 @@ async fn lookup(kind: &str, name: &str) -> Answer {
     if !output.status.success() {
         return None;
     }
-    parse(kind, &String::from_utf8_lossy(&output.stdout))
+    Some(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
 fn parse(kind: &str, output: &str) -> Answer {
@@ -563,6 +591,23 @@ mod tests {
             None
         );
         assert_eq!(parse("MX", ";; connection timed out\n"), None);
+        let answer = |status: &str, mx: &str| {
+            taken(&format!(
+                ";; ->>HEADER<<- opcode: QUERY, status: {status}, id: 1\n{mx}"
+            ))
+        };
+        assert_eq!(answer("NXDOMAIN", ""), Some(Takes::Nothing));
+        // Without MX, mail goes to the address record.
+        assert_eq!(answer("NOERROR", ""), Some(Takes::Mail));
+        assert_eq!(
+            answer("NOERROR", "a.test. 60 IN MX 0 .\n"),
+            Some(Takes::NoMail)
+        );
+        assert_eq!(
+            answer("NOERROR", "a.test. 60 IN MX 5 mx.a.test.\n"),
+            Some(Takes::Mail)
+        );
+        assert_eq!(answer("SERVFAIL", ""), None);
     }
 
     #[test]

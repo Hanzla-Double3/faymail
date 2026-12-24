@@ -49,6 +49,7 @@ services:
       FAY_SYSTEM_SEND_KEY:
       FAY_KEY_SIGNIN:
       FAY_FORWARD_DAILY:
+      FAY_CHECK_RECIPIENT_DOMAINS: &domains ${FAY_CHECK_RECIPIENT_DOMAINS:-on}
       FAY_RECOVERY_BYTES:
       # The public pages of hosted mode.
       FAY_INDEX:
@@ -187,6 +188,7 @@ services:
       FAY_IMAP_HOST: ${FAY_IMAP_HOST:-${FAY_HOSTNAME:-}}
       FAY_SMTP_ADDR: *smtp
       FAY_SUBMISSION_ADDR: *submission
+      FAY_CHECK_RECIPIENT_DOMAINS: *domains
       FAY_IMAP_TLS_CERT: ${FAY_IMAP_TLS_CERT:-/certs/caddy/certificates/${FAY_CERT_ISSUER:-acme-v02.api.letsencrypt.org-directory}/${FAY_HOSTNAME}/${FAY_HOSTNAME}.crt}
       FAY_IMAP_TLS_KEY: ${FAY_IMAP_TLS_KEY:-/certs/caddy/certificates/${FAY_CERT_ISSUER:-acme-v02.api.letsencrypt.org-directory}/${FAY_HOSTNAME}/${FAY_HOSTNAME}.key}
       FAY_STORAGE: *storage
