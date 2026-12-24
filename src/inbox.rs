@@ -356,12 +356,14 @@ async fn store_in(
         mailbox,
         id: Uuid::new_v4(),
     };
-    let mut tx = begin(pool, tenant).await?;
+    // Reading a large message takes a while, so not in a transaction.
     let meta = metadata(raw);
+    let sum = Sha256::digest(raw).to_vec();
+    let mut tx = begin(pool, tenant).await?;
     sqlx::query("INSERT INTO mail(tenant_id,mailbox_id,object_id,backend,size_bytes,checksum,envelope_from,metadata,folder_id,flags,internal_date,message_id)
         VALUES($1,$2,$3,$4,$5,$6,'',$7,$8,$9,to_timestamp($10),$11)")
         .bind(tenant).bind(mailbox).bind(obj.id).bind(store.name()).bind(raw.len() as i64)
-        .bind(Sha256::digest(raw).to_vec()).bind(&meta).bind(folder).bind(flags as i16 & 31)
+        .bind(sum).bind(&meta).bind(folder).bind(flags as i16 & 31)
         .bind(date.map(|d| d as f64)).bind(message_id(&meta)).execute(&mut *tx).await?;
     tx.commit().await?;
     // A failed upload leaves an 'uploading' row, which cleanup discards later.

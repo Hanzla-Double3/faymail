@@ -600,7 +600,9 @@ pub(super) async fn forward(app: &App, f: Forward<'_>) -> Result<Uuid, Error> {
         .and_then(|id| id.parse().ok())
         .ok_or(INVALID)?;
     sqlx::query(
-        "UPDATE sends SET forward_target=$3,forward_object=$4,forward_stop=$5 WHERE tenant_id=$1 AND send_id=$2",
+        "UPDATE sends SET forward_target=$3,forward_object=$4,forward_stop=$5,
+        size_bytes=coalesce((SELECT least(m.size_bytes,2147483647) FROM mail m WHERE m.tenant_id=$1 AND m.object_id=$4),0)
+        WHERE tenant_id=$1 AND send_id=$2",
     )
     .bind(f.tenant)
     .bind(id)
@@ -761,6 +763,8 @@ async fn queue(
         answers,
     } = validated;
     let attached: usize = files.iter().map(Vec::len).sum();
+    let written = |part: &Option<String>| part.as_ref().map_or(0, String::len);
+    let size = attached + written(&content.text) + written(&content.html);
     type Usage = (i32, i32, Option<i32>, bool, bool);
     let (spent, month_spent, monthly, paused, held): Usage = sqlx::query_as(
         "SELECT CASE WHEN sent_on=(clock_timestamp() AT TIME ZONE 'UTC')::date THEN sent_recipients ELSE 0 END,
@@ -919,8 +923,8 @@ async fn queue(
     };
     let id: Uuid = sqlx::query_scalar(
         "INSERT INTO sends(tenant_id,mailbox_id,key_id,idempotency_key,request_digest,recipients,content,cc,attachments,attachment_bytes,bcc,origin,
-            send_id,open_image,unsubscribe,answers,urgent,send_at,next_attempt_at,expires_at)
-        SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$17,$18,t.at,greatest(now.t,t.at),greatest(now.t,t.at)+interval '24 hours'
+            send_id,open_image,unsubscribe,answers,urgent,size_bytes,send_at,next_attempt_at,expires_at)
+        SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$17,$18,$19,t.at,greatest(now.t,t.at),greatest(now.t,t.at)+interval '24 hours'
         FROM (SELECT $16::text::timestamptz AS at) t,(SELECT clock_timestamp() AS t) now RETURNING send_id",
     )
     .bind(g.tenant)
@@ -941,6 +945,7 @@ async fn queue(
     .bind(&send_at)
     .bind(answers)
     .bind(priority == Priority::Urgent)
+    .bind(size as i32)
     .fetch_one(&mut *g.tx)
     .await?;
     Ok(json!({"id":id,"status":"queued","message_id":null}))

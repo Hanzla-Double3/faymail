@@ -239,6 +239,8 @@ A message takes as long as the provider needs to answer, often a few seconds, so
 
 At 3.5 seconds a message, 8 places for one account send about 135 messages a minute. Keep more workers than places for one account, so another account always finds a free one. SES counts recipients, not messages: set the limit a little below your account's sending rate. It applies to one send worker, so do not run several. Accounts that send through a provider of their own are not limited by it.
 
+The send worker runs in 128 MB of memory with any of these settings. Messages with large files share it and take turns, usually one or two at a time; small ones do not wait for them.
+
 Sends with `"priority": "urgent"` go before the account's other mail. Between accounts, the one with the fewest messages in progress goes first, so neither a long queue nor many urgent sends hold up others.
 
 ### Or send for your tenants through your own Resend

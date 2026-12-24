@@ -394,6 +394,7 @@ One account's mail went out two at a time, first come first served, so sign-in c
 - `FAY_SEND_WORKERS` and `FAY_SEND_PER_ACCOUNT` set how much is sent at once. The defaults are what earlier releases did: 4 and 2.
 - `FAY_PLATFORM_SEND_PER_SECOND` keeps the operator's own SES or Resend below its limit, counted in recipients for all accounts together. Off by default.
 - `"priority": "urgent"` on the send API, in batches and over MCP puts a message before the account's other waiting mail. Only for one recipient, and not for mail with an unsubscribe link. FayMail's own codes and links are urgent.
+- Large messages share a memory budget, so 16 at once with 10 MB of files fit in 128 MB. Before, four at once did not.
 - Accounts take turns by the number of messages in progress, so neither a queue nor many urgent sends of one hold up another.
 
 **Evidence** — The [sending suite](tests/sending.py) runs a provider that needs a second for each message: codes pass a queue of 40, a second account is served meanwhile, the places per account are never exceeded and the last one stays free for codes, and platform sending keeps to its rate.

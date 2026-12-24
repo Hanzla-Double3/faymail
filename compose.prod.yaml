@@ -121,6 +121,9 @@ services:
       FAY_SEND_WORKERS:
       FAY_SEND_PER_ACCOUNT:
       FAY_PLATFORM_SEND_PER_SECOND:
+      # Memory of large messages goes back at once, so 128 MB is enough.
+      MALLOC_ARENA_MAX: "2"
+      MALLOC_MMAP_THRESHOLD_: "262144"
       # Copies of API sends go to the Sent folder.
       FAY_STORAGE: *storage
       S3_BUCKET:

@@ -990,6 +990,7 @@ def exercise(worker, sns_paths, ses, lock):
 
     batches(b, bob, reader)
     urgent_sends(a, b, alice, bob, worker)
+    large_sends(a, b, alice, bob, worker)
 
     platform(ses, lock)
     return alice, early
@@ -1117,6 +1118,47 @@ def urgent_sends(a, b, alice, bob, worker):
     worker.start()
     settled(alice, old, "accepted")
     print("PASS an earlier release claims urgent sends, and an expired claim is taken over")
+
+
+def large_sends(a, b, alice, bob, worker):
+    """Many full-size messages at once stay within a small container's memory, and codes pass them."""
+    tenants = "(SELECT tenant_id FROM domains WHERE domain IN ('one.test','two.test'))"
+    before = sql(f"SELECT json_agg(json_build_array(tenant_id,quota_bytes)) FROM tenants WHERE tenant_id IN {tenants}")
+    boxes = sql(f"SELECT json_agg(json_build_array(mailbox_id,keep_sent)) FROM mailboxes WHERE tenant_id IN {tenants}")
+    sql(f"UPDATE tenants SET quota_bytes=1000000000 WHERE tenant_id IN {tenants}; UPDATE mailboxes SET keep_sent=receives WHERE tenant_id IN {tenants}")
+    worker.kill()
+    big = b64(os.urandom(10 * 1024 * 1024 - 1000))
+    keys = [alice, bob] * 4
+    jobs = [(key, submit(key, f"big-{n}", to=["big@c.test"], attachments=[{"name": "a.bin", "content": big}])) for n, key in enumerate(keys)]
+    fault("slow")
+    changes = {"FAY_SEND_WORKERS": "16", "FAY_SEND_PER_ACCOUNT": "8", "MALLOC_ARENA_MAX": "2", "MALLOC_MMAP_THRESHOLD_": "262144"}
+    os.environ.update(changes)
+    top, code = 0, None
+    try:
+        worker.start()
+        status = Path(f"/proc/{worker.proc.pid}/status")
+        end = time.monotonic() + 120
+        while sql("SELECT count(*) FROM sends WHERE status IN ('queued','submitting')") != "0" or not code:
+            assert time.monotonic() < end and worker.proc.poll() is None, "large sends did not finish"
+            top = max(top, *(int(line.split()[1]) for line in status.read_text().splitlines() if line.startswith("RssAnon")))
+            if not code and received(jobs[0][1]):
+                code = submit(alice, "big-code", to=["code@c.test"], text="1", priority="urgent")
+            time.sleep(.02)
+    finally:
+        fault()
+        worker.kill()
+        for name in changes:
+            del os.environ[name]
+        worker.start()
+    copies = [received(job)[0] for _, job in jobs]
+    assert all(call(key, "GET", "send/" + job)["status"] == "accepted" for key, job in jobs)
+    assert received(code)[0]["started"] < sorted(c["started"] for c in copies)[-2], "a code waited for large sends"
+    assert top < 100 * 1024, f"{top} KiB"
+    for tenant, quota in json.loads(before):
+        sql(f"UPDATE tenants SET quota_bytes={quota} WHERE tenant_id='{tenant}'")
+    for box, keep in json.loads(boxes):
+        sql(f"UPDATE mailboxes SET keep_sent={keep} WHERE mailbox_id='{box}'")
+    print(f"PASS eight 10 MB messages on 16 workers need {top // 1024} MB, and a code passes them")
 
 
 def pace(key, worker):

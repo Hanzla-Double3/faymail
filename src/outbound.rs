@@ -18,6 +18,7 @@ use std::{
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     net::UnixStream,
+    sync::{OwnedSemaphorePermit, Semaphore},
     time::{Instant, sleep, sleep_until, timeout},
 };
 use uuid::Uuid;
@@ -80,6 +81,58 @@ impl Pace {
             slots,
             per_second,
         })
+    }
+}
+
+/// Memory for messages in progress, for all workers together. A message exists
+/// several times while it is built: its files, their base64, the message, its
+/// SMTP form and the Sent copy. A container with 128 MB must hold them all.
+struct Memory {
+    free: Arc<Semaphore>,
+    /// Claims go one by one, so the room a claim was given is still there after it.
+    claim: tokio::sync::Mutex<()>,
+}
+
+impl Memory {
+    const KIB: usize = 72 * 1024;
+    /// Memory needed for each byte of a message while it is built, and once it
+    /// only waits for the provider.
+    const BUILD: usize = 7;
+    const WAIT: usize = 3;
+    /// Messages up to this size, codes among them, never wait for room.
+    const SMALL: usize = 64 * 1024;
+
+    fn new() -> Self {
+        Self {
+            free: Arc::new(Semaphore::new(Self::KIB)),
+            claim: tokio::sync::Mutex::new(()),
+        }
+    }
+
+    /// The largest message there is room for. One alone always fits.
+    fn room(&self) -> i64 {
+        match self.free.available_permits() {
+            Self::KIB => i64::MAX,
+            free => (free * 1024 / Self::BUILD) as i64,
+        }
+    }
+
+    fn cost(size: usize, copies: usize) -> usize {
+        match size <= Self::SMALL {
+            true => 0,
+            false => (size * copies).div_ceil(1024).min(Self::KIB),
+        }
+    }
+
+    fn take(&self, size: usize) -> Option<OwnedSemaphorePermit> {
+        let cost = Self::cost(size, Self::BUILD) as u32;
+        self.free.clone().try_acquire_many_owned(cost).ok()
+    }
+
+    /// Gives back what only building needed.
+    fn built(size: usize, held: &mut OwnedSemaphorePermit) {
+        let keep = Self::cost(size, Self::WAIT);
+        drop(held.split(held.num_permits().saturating_sub(keep)));
     }
 }
 
@@ -517,6 +570,7 @@ struct Worker {
     retry_seconds: f64,
     slots: i32,
     limiter: Arc<Limiter>,
+    memory: Arc<Memory>,
 }
 
 impl Worker {
@@ -526,6 +580,8 @@ impl Worker {
         tenant: Uuid,
         id: Uuid,
         lease: Uuid,
+        size: usize,
+        room: &mut OwnedSemaphorePermit,
     ) -> Result<(Outcome, i32, Option<Vec<u8>>)> {
         let mut tx = begin(&self.pool, tenant).await?;
         let mut job: Job = sqlx::query_as(
@@ -551,6 +607,9 @@ impl Worker {
         .bind(lease)
         .fetch_one(&mut *tx)
         .await?;
+        // A connection keeps the buffer its largest row needed, and the pool
+        // has several.
+        sqlx::Connection::shrink_buffers(&mut *tx);
         tx.commit().await?;
         let attempts = job.attempts;
         let done = |outcome| Ok((outcome, attempts, None));
@@ -613,6 +672,7 @@ impl Worker {
         };
         // Free the files before waiting on the network.
         job.attachments = None;
+        Memory::built(size, room);
         let path = if platform {
             relay::platform_socket(version)
         } else {
@@ -752,15 +812,22 @@ impl Worker {
     }
 
     async fn step(&self) -> Result<bool> {
-        let Some((tenant, id, lease)) =
-            sqlx::query_as::<_, (Uuid, Uuid, Uuid)>("SELECT * FROM fay_claim_next($1)")
+        let turn = self.memory.claim.lock().await;
+        let claimed: Option<(Uuid, Uuid, Uuid, i64)> =
+            sqlx::query_as("SELECT * FROM fay_claim_next($1,$2,$3)")
                 .bind(self.slots)
+                .bind(self.memory.room())
+                .bind(Memory::SMALL as i64)
                 .fetch_optional(&self.pool)
-                .await?
-        else {
+                .await?;
+        let Some((tenant, id, lease, size)) = claimed else {
             return Ok(false);
         };
-        let (outcome, attempts, copy) = self.submit(tenant, id, lease).await?;
+        let size = size as usize;
+        // Held until the Sent copy is stored.
+        let mut room = self.memory.take(size).context("no room for a message")?;
+        drop(turn);
+        let (outcome, attempts, copy) = self.submit(tenant, id, lease, size, &mut room).await?;
         if !matches!(outcome, Accepted(_)) {
             eprintln!("Send {id}: {outcome:?}");
         }
@@ -805,6 +872,7 @@ pub async fn run() -> Result<()> {
         per_second: pace.per_second,
         free: Mutex::new(Instant::now()),
     });
+    let memory = Arc::new(Memory::new());
     let pool = db::runtime().await?;
     let store = std::sync::Arc::new(Store::configured()?);
     let mut tasks = tokio::task::JoinSet::new();
@@ -815,6 +883,7 @@ pub async fn run() -> Result<()> {
             retry_seconds,
             slots: pace.slots as i32,
             limiter: limiter.clone(),
+            memory: memory.clone(),
         };
         tasks.spawn(async move {
             while !crate::STOPPING.load(Ordering::Relaxed) {
@@ -871,6 +940,27 @@ mod tests {
         ] {
             assert!(read(w, s, r).is_err(), "{w} {s} {r}");
         }
+    }
+
+    #[test]
+    fn large_messages_share_the_memory() {
+        let memory = Memory::new();
+        assert_eq!(memory.room(), i64::MAX);
+        // The largest message fits alone, and small ones still go beside it.
+        let mut large = memory.take(20 << 20).unwrap();
+        assert_eq!(memory.room(), 0);
+        assert!(memory.take(Memory::SMALL).is_some());
+        assert!(memory.take(Memory::SMALL + 1).is_none());
+        drop(large);
+        large = memory.take(8 << 20).unwrap();
+        Memory::built(8 << 20, &mut large);
+        // What it gave back is room for the next one, and a claim within the
+        // room always gets it.
+        let room = memory.room() as usize;
+        assert!(room > 6 << 20 && room < 8 << 20);
+        let next = memory.take(room).unwrap();
+        drop((large, next));
+        assert_eq!(memory.room(), i64::MAX);
     }
 
     #[test]
