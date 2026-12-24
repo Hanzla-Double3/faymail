@@ -114,6 +114,15 @@ pub(super) struct Validated {
     /// The message answered, from a key that may only answer. Such a send has
     /// one recipient, which `answer::Original::permits` checked.
     answers: Option<i64>,
+    /// A recipient's domain cannot get mail, as found by `look_up`.
+    unreachable: Option<Error>,
+}
+
+impl Validated {
+    /// Asks DNS about the recipients' domains. Not inside a transaction.
+    pub(super) async fn look_up(&mut self) {
+        self.unreachable = super::reachable::check(self.recipients.iter().chain(&self.bcc)).await;
+    }
 }
 
 /// Stops at `MAX` items, before a hostile list can use much memory.
@@ -412,6 +421,7 @@ impl Message<'_> {
             send_at: self.send_at,
             priority: self.priority,
             answers: None,
+            unreachable: None,
         })
     }
 }
@@ -516,9 +526,7 @@ pub(super) async fn submit(State(app): State<App>, request: Request) -> Accepted
     } = message.validate(false)?;
     drop(bytes);
     let digest = digest(&recipients, &content, cc, send_at.as_deref())?;
-    // The key may have been revoked during the upload.
-    let g = Grant::from_request_parts(&mut parts, &app).await?;
-    let validated = Validated {
+    let mut validated = Validated {
         recipients,
         cc,
         bcc,
@@ -529,7 +537,11 @@ pub(super) async fn submit(State(app): State<App>, request: Request) -> Accepted
         send_at,
         priority,
         answers,
+        unreachable: None,
     };
+    validated.look_up().await;
+    // The key may have been revoked during the upload.
+    let g = Grant::from_request_parts(&mut parts, &app).await?;
     enqueue(g, key, digest, validated, "api", Some(&app)).await
 }
 
@@ -591,6 +603,7 @@ pub(super) async fn forward(app: &App, f: Forward<'_>) -> Result<Uuid, Error> {
         send_at: None,
         priority: Priority::Normal,
         answers: None,
+        unreachable: None,
     };
     let key = format!("forward:{}:{}", f.target, f.object);
     let digest = Sha256::digest(key.as_bytes()).to_vec();
@@ -761,6 +774,7 @@ async fn queue(
         send_at,
         priority,
         answers,
+        unreachable,
     } = validated;
     let attached: usize = files.iter().map(Vec::len).sum();
     let written = |part: &Option<String>| part.as_ref().map_or(0, String::len);
@@ -769,10 +783,12 @@ async fn queue(
     let (spent, month_spent, monthly, paused, held): Usage = sqlx::query_as(
         "SELECT CASE WHEN sent_on=(clock_timestamp() AT TIME ZONE 'UTC')::date THEN sent_recipients ELSE 0 END,
         CASE WHEN sent_month=date_trunc('month',clock_timestamp() AT TIME ZONE 'UTC')::date THEN month_recipients ELSE 0 END,
-        monthly_recipients,paused_at IS NOT NULL,send_held_at IS NOT NULL
+        monthly_recipients,paused_at IS NOT NULL,
+        send_held_at IS NOT NULL AND NOT ($2 AND send_hold ? 'urgent_allowed')
         FROM tenants WHERE tenant_id=$1 FOR UPDATE",
     )
     .bind(g.tenant)
+    .bind(priority == Priority::Urgent)
     .fetch_one(&mut *g.tx)
     .await?;
     let earlier: Option<(Uuid, String, Vec<u8>, Option<String>)> = sqlx::query_as(
@@ -822,6 +838,9 @@ async fn queue(
     }
     if held {
         return Err(HELD);
+    }
+    if let Some(e) = unreachable {
+        return Err(e);
     }
     type Checks = (bool, bool, bool, bool, i32, i64, Option<String>);
     let (relay, platform, ready, blocked, limit, waiting, from_name): Checks = sqlx::query_as(
@@ -1102,13 +1121,23 @@ async fn queue_batch(
         ready.push((validated, digest));
     }
     drop(bytes);
+    // All at once: messages to the same domain share one lookup.
+    let mut tasks = tokio::task::JoinSet::new();
+    for (index, (mut validated, digest)) in ready.into_iter().enumerate() {
+        tasks.spawn(async move {
+            validated.look_up().await;
+            (index, validated, digest)
+        });
+    }
+    let mut ready = tasks.join_all().await;
+    ready.sort_by_key(|(index, ..)| *index);
     // The key may have been revoked while the body arrived.
     let mut g = Grant::from_request_parts(&mut parts, &app)
         .await
         .map_err(whole)?;
     let mailbox = g.outbox().map_err(whole)?;
     let mut sent = Vec::with_capacity(ready.len());
-    for (index, (validated, digest)) in ready.into_iter().enumerate() {
+    for (index, validated, digest) in ready {
         let item = format!("{key}/{index}");
         let value = queue(
             &mut g,

@@ -27,7 +27,7 @@ import urllib.parse
 import uuid
 import urllib.request
 
-from foundation import BIN, ROOT, call, cli, prepare, run
+from foundation import BIN, ROOT, call, cli, prepare, run, zone
 from inbox import download, provision, sync
 from transport import ALICE, BOB, wait_for
 
@@ -989,6 +989,7 @@ def exercise(worker, sns_paths, ses, lock):
     print("PASS monthly recipient limit and its reset at the start of a month")
 
     batches(b, bob, reader)
+    recipient_domains(a, alice)
     urgent_sends(a, b, alice, bob, worker)
     large_sends(a, b, alice, bob, worker)
 
@@ -1056,6 +1057,31 @@ def batches(b, bob, reader):
 def together(copies):
     """The most copies that the provider was busy with at the same moment."""
     return max(sum(c["started"] <= x["started"] < c["ended"] for c in copies) for x in copies)
+
+
+def recipient_domains(a, alice):
+    """Only a clear answer from DNS refuses a recipient."""
+    submit(alice, "typo", to=["a@gone.test"])  # DNS did not answer, so it passes.
+    zone({("MX", "good.test"): ["10 mx.good.test."], ("MX", "null.test"): ["0 ."], ("MX", "down.test"): None})
+    dig = Path("dig")
+    known = dig.read_text()
+    dig.write_text(known.replace("status=NOERROR\n", "status=NOERROR\ncase \"$6\" in missing*) status=NXDOMAIN;; slow.test.) sleep 9;; esac\n"))
+    try:
+        for n, domain in enumerate(["good.test", "plain.test", "down.test"]):
+            submit(alice, f"domain-{n}", to=[f"a@{domain}"])
+        submit(alice, "domain-x", 422, "no_such_domain", to=["a@MISSING.test"])
+        submit(alice, "domain-x", 422, "no_such_domain", to=["a@good.test"], cc=["b@missing.test"])
+        submit(alice, "domain-x", 422, "domain_takes_no_mail", to=["a@null.test"])
+        start = time.monotonic()
+        submit(alice, "domain-slow", to=["a@slow.test"])
+        assert time.monotonic() - start < 5
+        one = lambda to: {"to": [to], "subject": "Hello", "text": "Hi"}
+        refused = batch(a, alice, 422, idem="domains", messages=[one("a@good.test"), one("a@missing2.test")])
+        assert refused == {"error": "no_such_domain", "index": 1}, refused
+        assert sql("SELECT count(*) FROM sends WHERE idempotency_key='domain-x'") == "0"
+    finally:
+        dig.write_text(known)
+    print("PASS a domain that does not exist or takes no mail is refused, and a DNS failure or delay is not")
 
 
 def urgent_sends(a, b, alice, bob, worker):

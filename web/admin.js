@@ -644,7 +644,7 @@ const ACTIONS = {
   "mailbox.recovered": "Held mail released", "mailbox.notifications.off": "Notifications turned off", "mailbox.notifications.push": "Push notifications turned on",
   "mailbox.notifications.webhook": "Webhook saved", "notification.replayed": "Notification replayed", "relay.updated": "Sending provider changed",
   "send.resolved.accepted": "Unknown send marked accepted", "send.resolved.failed": "Unknown send marked failed", "send.resolved.retry": "Unknown send queued again",
-  "admin.email_sign_in": "Signed in by email link", "platform.updated": "Account changed by the service", "relay.removed": "Moved to the service's sending",
+  "admin.email_sign_in": "Signed in by email link", "platform.updated": "Account changed by the service", "sending.held": "All sending held", "sending.normal_held": "Normal mail held", "relay.removed": "Moved to the service's sending",
   "platform.trial_ended": "Trial ended", "tenant.signed_up": "Account created",
   "suppression.added": "Address blocked", "suppression.removed": "Address unblocked", "tenant.quota": "Storage limit changed", "tenant.sending": "Daily limit changed",
   "budget.changed": "Budget packs changed", "mailbox.opens.on": "Open tracking turned on", "mailbox.opens.off": "Open tracking turned off", "suppression.unsubscribed": "Recipient unsubscribed",
@@ -663,8 +663,8 @@ async function activity(key, _, { reload }) {
   const person = new Map((d.members ?? []).flatMap((p) => p.key_ids.map((id) => [id, p.email])));
   const subject = (a) => d.mailboxes.find((m) => m.mailbox_id === a.subject)?.address ?? (prefix.has(a.subject) ? prefix.get(a.subject) + "…" : /^(tenant|platform)\.|^forward\.outside/.test(a.action) ? "" : a.subject);
   return { node: page("Activity", h("p", { class: "-mt-5 mb-6 text-muted" }, "The last 50 changes to this tenant."),
-    table(["Change", "Subject", "By", "When"], d.audit.map((a) => [ACTIONS[a.action] ?? a.action, h("span", { class: "break-all" }, subject(a)),
-      a.actor ? (person.has(a.actor) ? h("span", { class: "break-all" }, person.get(a.actor)) : h("span", { class: "code" }, (prefix.get(a.actor) ?? "Unknown") + "…")) : ["suppression.unsubscribed", "forward.confirmed", "forward.stopped"].includes(a.action) ? "The recipient" : a.action === "forward.paused" ? "FayMail" : "Operator", when(a.occurred_at)]), "No changes yet.")) };
+    table(["Change", "Subject", "By", "When"], d.audit.map((a) => [ACTIONS[a.action] ?? a.action, h("span", { class: "wrap-anywhere" }, subject(a)),
+      a.actor ? (person.has(a.actor) ? h("span", { class: "break-all" }, person.get(a.actor)) : h("span", { class: "code" }, (prefix.get(a.actor) ?? "Unknown") + "…")) : ["suppression.unsubscribed", "forward.confirmed", "forward.stopped"].includes(a.action) ? "The recipient" : a.action === "forward.paused" ? "FayMail" : a.action.startsWith("sending.") ? "Automatic" : "Operator", when(a.occurred_at)]), "No changes yet.")) };
 }
 
 /** Self-hosted only: what this server runs, and the commands that apply changes. */

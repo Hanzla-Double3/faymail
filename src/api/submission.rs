@@ -326,6 +326,16 @@ fn refusal(error: Error) -> Refusal {
         "invalid_request" => Refusal(554, "5.6.0", "The message could not be sent as written"),
         "account_suspended" => Refusal(554, "5.7.1", "This account is suspended"),
         "account_paused" => Refusal(554, "5.7.1", PAUSED_TEXT),
+        "no_such_domain" => Refusal(
+            550,
+            "5.1.2",
+            "A recipient's domain does not exist. Check the address",
+        ),
+        "domain_takes_no_mail" => Refusal(
+            550,
+            "5.1.10",
+            "A recipient's domain does not take mail. Check the address",
+        ),
         "sending_held" => Refusal(
             554,
             "5.7.1",
@@ -348,7 +358,8 @@ pub async fn queue(
     rcpts: &[String],
     raw: &[u8],
 ) -> Result<Uuid, Refusal> {
-    let validated = read(login, rcpts, raw)?.validate(true).map_err(refusal)?;
+    let mut validated = read(login, rcpts, raw)?.validate(true).map_err(refusal)?;
+    validated.look_up().await;
     let key = match &validated.content.message_id {
         Some(id) if id.len() <= 250 => format!("smtp:{id}"),
         _ => format!("smtp:sha256:{}", hex::encode(Sha256::digest(raw))),

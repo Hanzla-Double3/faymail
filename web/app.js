@@ -441,8 +441,10 @@ function holdBanner(key) {
   }[held.reason] ?? "The service has held sending for this account.";
   return h("div", { class: "border-b border-line bg-bad-tint px-6 py-3 md:px-12", role: "status" },
     h("p", { class: "max-w-5xl" },
-      h("span", { class: "block font-medium" }, "Sending is held. Mail keeps arriving and you can still read it."),
-      h("span", { class: "text-muted" }, `${why} Remove addresses that bounce, then contact the service to release sending.`)));
+      h("span", { class: "block font-medium" }, held.urgent_allowed
+        ? "Normal mail is held. Urgent sends, such as sign-in codes, still go out."
+        : "Sending is held. Mail keeps arriving and you can still read it."),
+      h("span", { class: "text-muted" }, `${why} Mail already waiting is not lost: it goes out when sending is released. New ${held.urgent_allowed ? "normal " : ""}mail is refused until then. Remove addresses that bounce, then contact the service to release sending.`)));
 }
 
 /** Draws the sidebar again, for the open page and new folder counts. */

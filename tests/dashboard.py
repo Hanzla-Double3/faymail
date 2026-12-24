@@ -885,6 +885,43 @@ def operator_overview(page, view, tenant, a, box, base):
     print("PASS the operator's overview: counts per day, range limits, charts by keyboard and pointer, table, light, dark and 390 pixels")
 
 
+def holds_ui(page, view, tenant, console):
+    """Both stages of a bounce hold, for the account and the operator."""
+    def shots(name):
+        for scheme, width in [("light", 1280), ("light", 390), ("dark", 1280), ("dark", 390)]:
+            page.emulate_media(color_scheme=scheme)
+            view.show(f"{'dark-' if scheme == 'dark' else ''}{name}", size=(width, 820))
+        page.emulate_media(color_scheme="light")
+        page.set_viewport_size({"width": 1280, "height": 820})
+
+    sql(f"""UPDATE tenants SET send_held_at=now(),
+        send_hold='{{"reason":"bounces","recipients":320,"bounces":17,"complaints":0,"urgent_allowed":true}}' WHERE tenant_id='{tenant}';
+        INSERT INTO audit_events(tenant_id,action,subject) VALUES('{tenant}','sending.normal_held','17 of 320 recipients bounced, 0 complained')""")
+    page.reload()
+    banner = page.get_by_role("status").filter(has_text="is held")
+    view.go(f"#/admin/{tenant}/activity")
+    expect(banner).to_contain_text("Urgent sends, such as sign-in codes, still go out")
+    expect(banner).to_contain_text("is not lost: it goes out when sending is released. New normal mail is refused")
+    expect(page.get_by_role("row").filter(has_text="Normal mail held")).to_contain_text("Automatic")
+    shots("hold-normal-account")
+    view.go(f"{console}/tenants")
+    expect(page.get_by_text("Normal mail held", exact=True)).to_be_visible()
+    shots("hold-normal-tenants")
+    view.go(f"{console}/tenants/{tenant}")
+    part = page.locator("section", has=page.get_by_role("heading", name="Normal mail held"))
+    expect(part).to_contain_text("17 hard bounces")
+    part.scroll_into_view_if_needed()
+    shots("hold-normal-operator")
+    part.get_by_role("button", name="Hold urgent sends too").click()
+    full = page.locator("section", has=page.get_by_role("heading", name="Sending held"))
+    expect(full).to_contain_text("you held it")
+    full.get_by_role("button", name="Release sending").click()
+    expect(page.get_by_role("heading", name="Sending", exact=True)).to_be_visible()
+    assert sql(f"SELECT send_held_at IS NULL FROM tenants WHERE tenant_id='{tenant}'") == "t"
+    assert view.problems == [], view.problems
+    print("PASS a normal-mail hold in the browser: banner, tenant list, full hold and release")
+
+
 def forwarding_ui(page, view, tenant, a, box, base):
     """Setting it up, the recipient's page and the operator's switch. Both accounts are signed in."""
     def shots(name, part=None):
@@ -1013,6 +1050,7 @@ def forwarding_ui(page, view, tenant, a, box, base):
     expect(page.get_by_role("cell", name="Forwarding outside the account switched off")).to_be_visible()
     view.show("forwarding-activity")
     assert view.problems == [], view.problems
+    holds_ui(page, view, tenant, console)
     print("PASS forwarding in the browser: set-up, confirmation, states, keep switch, operator's switch, stop and decline")
 
 

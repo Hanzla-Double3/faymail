@@ -2,6 +2,15 @@
 
 Each release's notes are on its [GitHub release](https://github.com/Hanzla-Double3/faymail/releases). This file records what those pages cannot.
 
+## 0.1.39
+
+- Bounce holds have two stages. Over the limit, normal mail is held and `"priority": "urgent"` goes on (`urgent_allowed` in `sending_held`). At twice the limit with at least 20 bounces, everything is held. Complaints, SES pauses and operator holds stop everything, as before.
+- Fixed: the time an account is held no longer counts towards the 24 hours after which a waiting send gives up. Before, a forward that waited longer was dropped on release, and other mail failed at the first temporary refusal.
+- The alert address hears daily while the mail of all accounts through the operator's own provider is together above the bounce limit.
+- Sends to a domain that does not exist are refused with `422 no_such_domain`, and to one with a null MX with `422 domain_takes_no_mail`. If DNS fails, the mail is accepted. `FAY_CHECK_RECIPIENT_DOMAINS=off` turns this off.
+
+Migration 0040 changes functions and adds a trigger. An earlier release still runs on the database; there a first-stage hold stops urgent sends too.
+
 ## 0.1.38
 
 - Send API: `"priority": "urgent"` puts sign-in codes and links before the account's other waiting mail. One recipient only, and not together with `unsubscribe`. Sends show their `priority`. FayMail's own codes and links are urgent.

@@ -218,7 +218,9 @@ FayMail deletes its copy of the files once the outcome is final. Providers have 
 | 409 `relay_not_configured` | The tenant has no relay settings and the operator offers no platform sending |
 | 409 `sending_domain_pending` | The tenant sends through the operator's SES, and SES has not yet found the domain's DKIM records |
 | 422 `recipient_suppressed` | A recipient bounced, complained or was blocked |
-| 403 `sending_held` | Sending is held after too many bounces or complaints, or by the operator. Receiving and reading still work |
+| 422 `no_such_domain` | A recipient's domain does not exist, usually a typing mistake. Show it at the address field |
+| 422 `domain_takes_no_mail` | A recipient's domain says it takes no mail |
+| 403 `sending_held` | Sending is held after too many bounces or complaints, or by the operator. After bounces, sends with `"priority": "urgent"` may still go: `GET /v1/me` then shows `urgent_allowed`. This is about the account, not the address: nothing was stored, so keep the message and send it again later with the same `Idempotency-Key`. Receiving and reading still work |
 | 429 `daily_recipient_limit` | The tenant reached its UTC daily limit, which is lower for new accounts while a ramp is set |
 | 429 `attachment_backlog_full` | The tenant has 250 MiB of files in unfinished sends. Settle unknown sends or wait |
 | 429 `too_many_uploads` | The tenant has four requests over 3 MiB in progress. Try again shortly |

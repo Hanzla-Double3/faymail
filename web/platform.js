@@ -38,7 +38,7 @@ async function tenants(key, [id], { reload, info }) {
     table(["Tenant", "Plan", "Storage", "Sent today", "Mailboxes", "Created"], all.map((t) => [
       h("div", { class: "min-w-0" }, h("a", { class: "font-medium", href: `${base}/${t.tenant_id}` }, t.name),
         t.owner_email && h("div", { class: "hint break-all" }, t.owner_email)),
-      h("div", { class: "space-y-1" }, planBadge(t), t.send_held_at && badge("Sending held", "bad"),
+      h("div", { class: "space-y-1" }, planBadge(t), t.send_held_at && (t.send_hold?.urgent_allowed ? badge("Normal mail held", "warn") : badge("Sending held", "bad")),
         t.plan === "trial" && h("div", { class: "hint" }, "Ends ", when(t.trial_ends_at))),
       of(t.used_bytes, t.quota_bytes, bytes), of(t.sent_today, t.daily_recipients),
       of(t.mailboxes, t.max_mailboxes), when(t.created_at)]), "No tenants yet.")) };
@@ -222,10 +222,16 @@ function sending(t, save) {
       ? `SES gave this cause: ${hold.cause ?? "none"}. Resume the tenant in the SES console; the hold then ends within ten minutes. `
       : hold.reason !== "operator" && hold.recipients != null
       ? `At the time, ${hold.bounces.toLocaleString()} hard bounces and ${hold.complaints.toLocaleString()} spam complaints came from ${hold.recipients.toLocaleString()} recipients. ` : "";
+    const release = h("button", { class: "btn btn-primary", onclick: () => act({ send_held: false }, "Sending released") }, "Release sending");
+    if (hold.urgent_allowed) return section("Normal mail held", ["Since ", when(t.send_held_at), `, because ${REASONS[hold.reason] ?? "of a limit"}. `, counted,
+      "Urgent sends, such as sign-in codes, still go out. They stop too when bounces pass twice your limit, with at least 20 of them. ",
+      "Releasing starts the 7-day count again. ", ...stats],
+      h("div", { class: "flex flex-wrap gap-3" }, release,
+        h("button", { class: "btn btn-danger", onclick: () => act({ send_held: true }, "All sending held") }, "Hold urgent sends too"), lift));
     return section("Sending held", ["Since ", when(t.send_held_at), `, because ${REASONS[hold.reason] ?? "of a limit"}. `, counted,
       "It can still receive and read mail. Releasing starts the 7-day count again. ", ...stats],
       h("div", { class: "flex flex-wrap gap-3" },
-        h("button", { class: "btn btn-primary", onclick: () => act({ send_held: false }, "Sending released") }, "Release sending"), lift));
+        release, lift));
   }
   return section("Sending", stats, h("div", { class: "flex flex-wrap gap-3" },
     h("button", { class: "btn btn-danger", onclick: async () => {
@@ -291,7 +297,7 @@ async function settings(key, _, { reload, info }) {
         server.platform_sending?.provider === "resend" && s.hold_bounce_percent == null && s.hold_complaint_percent == null
           && h("p", { class: "notice notice-warn", role: "status" }, "You send through Resend, which counts every tenant against your one account. Set a bounce or complaint hold: holds are your only protection. Settings cannot be saved without one."),
         field({ label: "Hold at hard bounces, %", name: "hold_bounce_percent", type: "number", min: "0.01", max: "100", step: "0.01",
-          value: s.hold_bounce_percent == null ? "" : String(s.hold_bounce_percent), hint: "Leave empty for no bounce check." }),
+          value: s.hold_bounce_percent == null ? "" : String(s.hold_bounce_percent), hint: "Holds normal mail; urgent sends, such as sign-in codes, go on. At twice this rate and 20 bounces, everything is held. Leave empty for no bounce check." }),
         field({ label: "Hold at spam complaints, %", name: "hold_complaint_percent", type: "number", min: "0.001", max: "100", step: "0.001",
           value: s.hold_complaint_percent == null ? "" : String(s.hold_complaint_percent), hint: "Leave empty for no complaint check." }),
         field({ label: "Recipients before checking", name: "hold_min_recipients", type: "number", min: "1", step: "1", required: true,
@@ -299,7 +305,7 @@ async function settings(key, _, { reload, info }) {
         field({ label: "Complaints before checking", name: "hold_min_complaints", type: "number", min: "1", max: "1000", step: "1", required: true,
           value: String(s.hold_min_complaints) }),
         field({ label: "Alert address", name: "alert_email", type: "email", value: s.alert_email ?? "",
-          hint: "Told about every automatic hold. Needs the system send key." })]),
+          hint: "Told about every automatic hold, and daily while all accounts together are above your bounce limit. Needs the system send key." })]),
       group("Budget packs", "Accounts on the Custom plan can let the service add a pack at the monthly recipient limit or when storage is full, up to a monthly cap their owner agrees to. FayMail records each pack for your billing; it never charges.", [
         toggle("packs_enabled", "Offer budget packs", "Off until you turn it on. Billing reads the packs from /v1/platform/packs.", s.packs_enabled),
         field({ label: "Recipients in a pack", name: "pack_recipients", type: "number", min: "1", max: "10000000", step: "1", required: true, value: String(s.pack_recipients) }),

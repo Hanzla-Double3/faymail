@@ -1,6 +1,7 @@
 //! Sending holds. When an account's hard bounces or spam complaints pass the
-//! operator's limits, its sending stops until the operator releases it. The
-//! owner and the operator are told by email.
+//! operator's limits, its sending stops until the operator releases it. For
+//! bounces that has two stages: first only normal mail stops, and urgent sends
+//! go on. The owner and the operator are told by email.
 use super::{App, Error, send};
 use serde_json::Value;
 use uuid::Uuid;
@@ -58,7 +59,47 @@ async fn check(app: &App) -> Result<(), sqlx::Error> {
             .execute(&app.pool)
             .await?;
     }
+    service(app).await
+}
+
+/// Tells the operator, once a day, that all accounts together pass the limit.
+/// Nothing is held: the accounts behind it already are, or are too small to judge.
+async fn service(app: &App) -> Result<(), sqlx::Error> {
+    let over: Option<(i64, i64, String, String)> = sqlx::query_as(
+        "SELECT recipients,bounces,alert_email,(clock_timestamp() AT TIME ZONE 'UTC')::date::text FROM fay_service_bounces()",
+    )
+    .fetch_optional(&app.pool)
+    .await?;
+    let Some((recipients, bounces, alert, day)) = over else {
+        return Ok(());
+    };
+    let (subject, text) = service_text(
+        &app.site.name,
+        app.site.public_url.as_deref().unwrap_or_default(),
+        recipients,
+        bounces,
+    );
+    let key = format!("faymail-service-bounces-{day}");
+    // The numbers change during the day, the key does not.
+    if let Err(Error(code, e)) = send::system_once(app, &alert, &subject, &text, key).await {
+        eprintln!("Service bounce alert not sent: {code} {e}");
+    }
     Ok(())
+}
+
+fn service_text(name: &str, url: &str, recipients: i64, bounces: i64) -> (String, String) {
+    let percent = bounces as f64 * 100.0 / recipients.max(1) as f64;
+    (
+        format!("URGENT: {percent:.1}% of all mail from {name} bounces"),
+        format!(
+            "In the last 7 days, {bounces} of {recipients} recipients of mail through your sending \
+            provider bounced for good. That is {percent:.1}%, above your limit. Providers review or \
+            pause a whole account at about this rate, which would stop mail for everyone.\n\n\
+            Nothing was held because of this email. See which accounts bounce most on the Platform \
+            page and hold them if needed: {url}/app\n\nThis email repeats daily while the rate is above \
+            the limit."
+        ),
+    )
 }
 
 async fn notify(
@@ -76,19 +117,24 @@ async fn notify(
     if let Some(owner) = owner {
         let (subject, text) = owner_text(name, url, account, hold);
         let key = format!("faymail-hold-{tenant}-{stamp}");
-        send::system(app, &owner, &subject, &text, key).await?;
+        send::system_urgent(app, &owner, &subject, &text, key).await?;
     }
     // The operator made operator holds, so only automatic ones are reported.
     if let (Some(alert), true) = (alert, reason != "operator") {
         let (subject, text) = alert_text(name, url, tenant, account, hold);
         let key = format!("faymail-hold-alert-{tenant}-{stamp}");
-        send::system(app, &alert, &subject, &text, key).await?;
+        send::system_urgent(app, &alert, &subject, &text, key).await?;
     }
     Ok(())
 }
 
 fn count(hold: &Value, field: &str) -> i64 {
     hold[field].as_i64().unwrap_or_default()
+}
+
+/// The first stage: normal mail waits, urgent sends go on.
+fn normal_only(hold: &Value) -> bool {
+    hold["urgent_allowed"] == true
 }
 
 fn owner_text(name: &str, url: &str, account: &str, hold: &Value) -> (String, String) {
@@ -115,10 +161,24 @@ fn owner_text(name: &str, url: &str, account: &str, hold: &Value) -> (String, St
         ),
         _ => format!("The {name} team has held sending for {account}."),
     };
+    if normal_only(hold) {
+        return (
+            format!("Normal mail is held for {account}"),
+            format!(
+                "{why}\n\nTo protect delivery for everyone, normal mail from {account} is held. Urgent \
+                sends, such as sign-in codes, still go out. If more mail bounces, those stop too. Mail \
+                already waiting is not lost: it goes out after the release. New normal mail is refused \
+                until then. Mail \
+                keeps arriving and you can still read it. Contact us once the cause is fixed and we \
+                will release it.\n\nYour dashboard: {url}/app"
+            ),
+        );
+    }
     (
         format!("Sending is held for {account}"),
         format!(
-            "{why}\n\nTo protect delivery for everyone, sending from {account} is held. Mail keeps \
+            "{why}\n\nTo protect delivery for everyone, sending from {account} is held. Mail \
+            already waiting is not lost: it goes out after the release. Mail keeps \
             arriving and you can still read it. Contact us once the cause is fixed and we will \
             release it.\n\nYour dashboard: {url}/app"
         ),
@@ -144,11 +204,20 @@ fn alert_text(
             ),
         );
     }
+    let (title, what, more) = match normal_only(hold) {
+        true => (
+            "normal mail held",
+            "Normal mail",
+            "Urgent sends, such as sign-in codes, still go out. They stop too when bounces pass twice your \
+            limit, with at least 20 of them.\n\n",
+        ),
+        false => ("sending held", "Sending", ""),
+    };
     (
-        format!("{name}: sending held for {account}"),
+        format!("{name}: {title} for {account}"),
         format!(
-            "Sending for {account} ({tenant}) was held automatically for {reason}: {} hard bounces \
-            and {} spam complaints out of {} recipients in the last 7 days.\n\n\
+            "{what} for {account} ({tenant}) was held automatically for {reason}: {} hard bounces \
+            and {} spam complaints out of {} recipients in the last 7 days.\n\n{more}\
             Release it on the Platform page once the cause is fixed: {url}/app",
             count(hold, "bounces"),
             count(hold, "complaints"),
@@ -169,6 +238,16 @@ mod tests {
         assert_eq!(subject, "Sending is held for Acme");
         assert!(text.contains("5 of the 60 recipients"));
         assert!(text.contains("https://x.test/app"));
+        let first = json!({"reason":"bounces","recipients":60,"bounces":5,"complaints":0,"urgent_allowed":true});
+        let (subject, text) = owner_text("FayMail", "https://x.test", "Acme", &first);
+        assert_eq!(subject, "Normal mail is held for Acme");
+        assert!(text.contains("sign-in codes, still go out"));
+        let (subject, text) = alert_text("FayMail", "", Uuid::nil(), "Acme", &first);
+        assert_eq!(subject, "FayMail: normal mail held for Acme");
+        assert!(text.contains("twice your limit"));
+        let (subject, text) = service_text("FayMail", "https://x.test", 1000, 45);
+        assert_eq!(subject, "URGENT: 4.5% of all mail from FayMail bounces");
+        assert!(text.contains("45 of 1000 recipients"));
         let hold = json!({"reason":"complaints","recipients":100,"bounces":0,"complaints":2});
         assert!(
             owner_text("FayMail", "", "Acme", &hold)

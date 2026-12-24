@@ -387,6 +387,19 @@ Mail apps can file mail into folders, and copies of what the API sends can be ke
 
 **Evidence** — The [IMAP suite](tests/imap.py), with local and S3 storage, lists the special-use folders, creates nested folders and refuses clashes and bad names, checks STATUS, LIST patterns and LSUB, copies with COPYUID and counts the storage, keeps copies out of the API and its events, moves with the date and flags kept and EXPUNGE in both sessions, appends with flags and a date, expunges inside one folder, refuses APPEND and COPY past the quota with nothing left behind, renames a folder with its children and contents, protects special folders, and returns storage when a folder is deleted. The [sending suite](tests/sending.py) checks that nothing is copied while copies are off, that an accepted send is copied once with Cc and HTML and no provider headers, stays out of the INBOX, and is skipped when storage is full. The IMAP suite also creates, renames and protects folders over the API with names mail apps read, moves a message with a new ID while an IMAP session gets its EXPUNGE, marks it read and unread, deletes only from Trash, moves in a full mailbox from the API and over IMAP, and empties Trash of mail older than 30 days. The [dashboard suite](tests/dashboard.py) opens folders from the sidebar with the open one marked, reads a message and marks it unread, moves it, deletes it to Trash and for good, creates, renames and deletes a folder, uses the menu on a phone-sized screen, and turns sent copies on and off. Unit tests cover the folder name rules, modified UTF-7, the new commands and dates, and uploads that end in a line break. Real mail clients are still to be tested.
 
+## Phase 42 · Bounce holds in two stages · Complete locally
+
+A handful of mistyped addresses could stop all mail of an account, its sign-in codes too.
+
+- Over the operator's bounce limit, only normal mail is held. Urgent sends go on. The owner and the operator are emailed at once.
+- At twice the limit with at least 20 bounces, everything is held, and both are told again. Complaints, a pause by SES and the operator's own hold stop everything at once, as before.
+- The operator gets a daily alert while all accounts on the operator's own provider are together above the limit. It holds nothing.
+- A recipient whose domain does not exist (`no_such_domain`) or takes no mail (`domain_takes_no_mail`) is refused when the send is made, over the API, in batches and from mail apps. A DNS failure or delay lets the mail pass.
+
+**Evidence** — The [hosted suite](tests/saas.py) goes through both stages, the operator's step from the first to a full hold, complaints on top of the first stage and the service alert. The [sending suite](tests/sending.py) checks the domain refusals with a stand-in for DNS.
+
+**Operational limits** — Bounces are known only as fast as the provider reports them and holds are checked every five minutes, so a burst can pass the limits before a hold starts.
+
 ## Phase 41 · Sending speed and urgent mail · Complete locally
 
 One account's mail went out two at a time, first come first served, so sign-in codes waited behind a newsletter.

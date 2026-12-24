@@ -932,6 +932,10 @@ def holds(bearer, ops):
             UPDATE sends SET next_attempt_at=now() WHERE tenant_id='{tenant}' AND status='queued';
             SELECT count(*) FROM fay_claim_send();""").splitlines()[-1]
 
+    def next_send():
+        return sql(f"""BEGIN; UPDATE sends SET next_attempt_at=now()+interval '1 day' WHERE status='queued' AND tenant_id<>'{tenant}';
+            SELECT send FROM fay_claim_next(4,1000000,65536); ROLLBACK;""").splitlines()[-2]
+
     # Off by default, however bad the numbers.
     history("a", 60)
     event("a", [1, 2, 3, 4], "bounced", "permanent")
@@ -950,23 +954,73 @@ def holds(bearer, ops):
     wait_for(lambda: held() is not None, 20)
     hold = held()
     assert hold["reason"] == "bounces" and hold["bounces"] == 4 and hold["recipients"] == 60, hold
+    # The first stage: normal mail waits, urgent sends go on.
+    assert hold["urgent_allowed"] is True
+    urgent = lambda idem, status=202: api("POST", "send", {"to": ["code@far.test"], "subject": idem, "text": "1", "priority": "urgent"},
+        status, {"Authorization": "Bearer " + key, "Idempotency-Key": idem})[0]
     send(key, "While held", 403)
-    assert claimable() == "0"
+    code = urgent("code")["id"]
+    assert claimable() == "0" and next_send() == code, next_send()
     wait_for(lambda: mails(owner) == 1 and mails(ops) == 1, 20)
     assert "4 of the 60 recipients" in last_mail(owner)[0], last_mail(owner)
+    assert "sign-in codes, still go out" in last_mail(owner)[0]
     assert "4 hard bounces and 0 spam complaints out of 60 recipients" in last_mail(ops)[0], last_mail(ops)
+    # 19 of 60 is far over twice the limit, but 20 bounces are needed.
+    event("a", range(6, 21), "bounced", "permanent")
+    time.sleep(3)
+    assert held()["urgent_allowed"] is True and mails(ops) == 1
+    event("a", [21], "bounced", "permanent")
+    wait_for(lambda: "urgent_allowed" not in held(), 20)
+    assert held()["reason"] == "bounces" and held()["bounces"] == 20, held()
+    assert urgent("code-two", 403)["error"] == "sending_held"
+    assert next_send() != code
+    wait_for(lambda: mails(owner) == 2 and mails(ops) == 2, 20)
+    assert "sending from Sender is held" in last_mail(owner)[0], last_mail(owner)
+    print("PASS over the limit only normal mail waits, and at twice the limit with 20 bounces everything does")
     listed = next(t for t in api("GET", "platform/tenants", headers=bearer)[0]["tenants"] if t["tenant_id"] == tenant)
-    assert listed["send_hold"]["reason"] == "bounces" and listed["sending"]["bounces"] == 4, listed
+    assert listed["send_hold"]["reason"] == "bounces" and listed["sending"]["bounces"] == 20, listed
     print("PASS too many hard bounces hold sending, queued mail waits, and the owner and operator are told")
 
     # Releasing starts the count again, so the same bounces do not hold twice.
+    # Two days on hold do not count towards the 24 hours a send may wait.
+    sql(f"""UPDATE sends SET created_at=created_at-interval '2 days',expires_at=expires_at-interval '2 days' WHERE send_id='{code}';
+        ALTER TABLE tenants DISABLE TRIGGER extend_held;
+        UPDATE tenants SET send_held_at=send_held_at-interval '47 hours' WHERE tenant_id='{tenant}';
+        ALTER TABLE tenants ENABLE TRIGGER extend_held""")
+    left = lambda: float(sql(f"SELECT extract(epoch FROM expires_at-now())/3600 FROM sends WHERE send_id='{code}'"))
+    assert left() < -23, left()
     api("PUT", path, {"send_held": False}, headers=bearer)
+    assert 22.9 < left() < 23.1, left()
     assert held() is None
     assert claimable() != "0"
     send(key, "After release", 202)
     time.sleep(3)
     assert held() is None
-    assert mails(ops) == 1
+    assert mails(ops) == 2
+    # Many bounces that are not twice the limit stay in the first stage. The
+    # operator can stop the rest, and a complaint rate over its limit does.
+    history("c", 400)
+    event("c", range(1, 25), "bounced", "permanent")
+    wait_for(lambda: held() is not None, 20)
+    assert held()["bounces"] == 24 and held()["urgent_allowed"] is True, held()
+    api("PUT", path, {"send_held": True}, headers=bearer)
+    assert held()["reason"] == "operator" and "urgent_allowed" not in held(), held()
+    api("PUT", path, {"send_held": False}, headers=bearer)
+    history("d", 60)
+    event("d", range(1, 5), "bounced", "permanent")
+    wait_for(lambda: held() is not None, 20)
+    assert held()["urgent_allowed"] is True
+    event("d", [5, 6], "complained", "abuse")
+    wait_for(lambda: "urgent_allowed" not in held(), 20)
+    assert held()["reason"] == "complaints", held()
+    sql(f"UPDATE tenants SET send_hold=send_hold||'{{\"urgent_allowed\":true}}' WHERE tenant_id='{tenant}'")
+    assert sql(f"SELECT fay_ses_status('{tenant}','DISABLED','bounce rate')") == "t"
+    assert held()["reason"] == "provider" and "urgent_allowed" not in held(), held()
+    sql(f"SELECT fay_ses_status('{tenant}','ENABLED',NULL)")
+    assert held() is None
+    print("PASS the operator, complaints and an SES pause turn the first stage into a full hold")
+    time.sleep(3)
+    sent_owner, sent_ops = mails(owner), mails(ops)
 
     # Complaints: 2 in 60 is over 0.1%, and the minimum of 2 is met.
     history("b", 60)
@@ -977,19 +1031,35 @@ def holds(bearer, ops):
     event("b", [3], "complained", "abuse")
     wait_for(lambda: held() is not None, 20)
     assert held()["reason"] == "complaints" and held()["complaints"] == 2, held()
-    wait_for(lambda: mails(owner) == 2 and mails(ops) == 2, 20)
+    wait_for(lambda: mails(owner) == sent_owner + 1 and mails(ops) == sent_ops + 1, 20)
     assert "marked it as spam" in last_mail(owner)[0]
     # Released and held by the operator at once: the new hold gets its own
     # email, and no alert.
     api("PUT", path, {"send_held": False}, headers=bearer)
     api("PUT", path, {"send_held": True}, headers=bearer)
     assert held()["reason"] == "operator"
-    wait_for(lambda: mails(owner) == 3, 20)
+    wait_for(lambda: mails(owner) == sent_owner + 2, 20)
     assert "team has held sending" in last_mail(owner)[0]
     time.sleep(2)
-    assert mails(ops) == 2
+    assert mails(ops) == sent_ops + 1
     api("PUT", path, {"send_held": False}, headers=bearer)
     send(key, "Released again", 202)
+    # All accounts on the operator's own provider together: an alert, once a day.
+    # This account sends through its own, so its bounces do not count.
+    sent_ops = mails(ops)
+    sql("INSERT INTO platform_relay(provider,region,configuration_set,version) VALUES('ses','eu-west-1','faymail-platform',gen_random_uuid())")
+    time.sleep(3)
+    assert mails(ops) == sent_ops
+    api("PUT", path, {"send_held": True}, headers=bearer)
+    saved = sql(f"WITH x AS (DELETE FROM relay_settings WHERE tenant_id='{tenant}' RETURNING *) SELECT row_to_json(x) FROM x")
+    wait_for(lambda: mails(ops) == sent_ops + 1, 20)
+    subject = sql(f"SELECT content->>'subject' FROM sends WHERE recipients=ARRAY['{ops}'] ORDER BY created_at DESC LIMIT 1")
+    assert subject.startswith("URGENT: ") and "of all mail" in subject, subject
+    time.sleep(3)
+    assert mails(ops) == sent_ops + 1
+    sql(f"INSERT INTO relay_settings SELECT * FROM json_populate_record(NULL::relay_settings,'{saved}'); DELETE FROM platform_relay")
+    api("PUT", path, {"send_held": False}, headers=bearer)
+    print("PASS the operator hears once a day when all accounts together bounce too much")
     api("PUT", "platform/settings", {"hold_bounce_percent": None, "hold_complaint_percent": None,
                                      "alert_email": None}, headers=bearer)
     print("PASS complaint holds, release resets the count, operator holds notify only the owner")
