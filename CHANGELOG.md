@@ -6,7 +6,7 @@ Each release's notes are on its [GitHub release](https://github.com/Hanzla-Doubl
 
 - Send API: `"priority": "urgent"` puts sign-in codes and links before the account's other waiting mail. One recipient only, and not together with `unsubscribe`. Sends show their `priority`. FayMail's own codes and links are urgent.
 - `FAY_SEND_WORKERS` (4) and `FAY_SEND_PER_ACCOUNT` (2) set how many messages are sent at once. From 3 per account, one place is kept for urgent sends. `FAY_PLATFORM_SEND_PER_SECOND` limits recipients a second through the operator's own SES or Resend; without it there is no limit, as before.
-- Fixed: several sends with large attachments at once could push the send worker over a memory limit such as 128 MB, which ended every send in progress, some as `unknown`. Large messages now share a fixed budget and take turns, and small ones pass them.
+- Fixed: in earlier releases, several large messages at once could stop the send worker. With a memory limit of 128 MB, four messages with 10 MB of files were enough. Every send in progress was interrupted, and some could end as `unknown`. Large messages now share a fixed memory budget and take turns, and small ones pass them. This needs the new `compose.prod.yaml` as well as the image.
 - Accounts now take turns: the one with the fewest messages in progress goes first.
 
 Migration 0039 adds two columns, an index and a function. An earlier release still runs on the database, without the priority.
