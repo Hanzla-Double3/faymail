@@ -28,7 +28,7 @@ chacha20poly1305 = { version = "0.11", features = ["zeroize"] }
 url = "2"
 rust-s3 = { version = "0.39", default-features = false, features = ["fail-on-err","tokio-rustls-tls-ring"] }
 mail-builder = { version = "2", default-features = false }
-base64 = "0.22"
+base64 = "0.23"
 hmac = "0.13"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "rustls-tls-native-roots"] }
 webpki = { package = "rustls-webpki", version = "0.103", default-features = false, features = ["ring", "std"] }
