@@ -1,4 +1,4 @@
-FROM rust:1.100.1-slim-bookworm AS build
+FROM rust:1.101.0-slim-bookworm AS build
 WORKDIR /src
 # Dependencies get their own layer, built against an empty program, so a change
 # to FayMail alone reuses them from the layer cache.
